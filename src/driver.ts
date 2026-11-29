@@ -10,15 +10,16 @@ export const makePusherDriver = (
     const socket = new Pusher(app_key, configuration);
 
     return (payload$: Stream<PayloadInput>): PusherSource => {
+        const source = new MainPusherSource(socket);
         payload$.subscribe({
             next: (payload) => {
                 if (payload) {
-                    socket.channel(payload.channelName).trigger(payload.eventName, payload.data);
+                    source.send(payload);
                 }
             },
             error: (_) => {},
             complete: () => {}
         });
-        return new MainPusherSource(socket);
+        return source;
     };
 };

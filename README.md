@@ -9,10 +9,11 @@ cycle-pusher is pusher client for [cycle.js](https://cycle.js.org/)
 
 ### Types
 ```typescript
-const makePusherDirver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
+const makePusherDriver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
 
 interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
+    selectSendErrors(channelName: string): Stream<SendError>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
@@ -21,6 +22,13 @@ interface PusherSource {
 interface Member {
     id: string;
     info: any;
+}
+
+interface SendError {
+    payload: PayloadInput;
+    reason: "channel-not-registered" | "subscription-error" | "connection-unavailable"
+        | "trigger-rejected" | "trigger-error";
+    cause?: unknown;
 }
 
 interface PayloadOutput {
@@ -40,10 +48,10 @@ interface PayloadInput {
 
 ```typescript
 function main(sources) {
-    const content$ = sources.pusher.select("channel1", "event1") // Receive messages
+    const content$ = sources.pusher.select("private-channel1", "event1") // Receive messages
 
     const payload$ = Stream.of({ // Send messages
-        channelName: "channel1",
+        channelName: "private-channel1",
         eventName: "client-event1",
         data: { "key": "value" }
     });
@@ -59,10 +67,31 @@ const config = { // See pusher document
 };
 
 run(main, {
-    pusher: makePusherDirver(app_key, config)
+    pusher: makePusherDriver(app_key, config)
 });
 
 ```
+
+### Client events
+
+Register the target private or presence channel with a selector such as `select` before
+sending a `client-*` event. The driver queues sends until Pusher confirms the channel
+subscription, even if the sink completes first.
+
+Observe failures with `sources.pusher.selectSendErrors("private-channel1")`. The stream
+emits `SendError` values with the original `payload`, a `reason`, and a `cause` when
+available. Attach a listener before sending to observe every failure.
+
+| Reason | When it occurs |
+| --- | --- |
+| `channel-not-registered` | The target channel has not been registered. |
+| `subscription-error` | The channel subscription failed. Each queued send for that channel emits a failure. |
+| `connection-unavailable` | Pusher entered or is in the `unavailable`, `failed`, or `disconnected` state. Each queued send emits a failure. |
+| `trigger-rejected` | Pusher returned `false` when the driver attempted the send. |
+| `trigger-error` | Pusher threw while attempting the send. |
+
+Failed sends are removed from the queue. An accepted trigger indicates local transport
+acceptance. The driver has no delivery acknowledgement from the server.
 
 ### Presence channels
 

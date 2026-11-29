@@ -1,0 +1,145 @@
+const assert = require("node:assert/strict");
+const {EventEmitter} = require("node:events");
+const {test} = require("node:test");
+const Stream = require("xstream").default;
+
+const pusherModule = require.resolve("pusher-js");
+require("pusher-js");
+
+class FakePusher {
+    constructor() {
+        this.channels = new Map();
+        this.connection = new EventEmitter();
+        this.connection.bind = this.connection.on.bind(this.connection);
+        this.connection.state = "connecting";
+        FakePusher.instance = this;
+    }
+
+    channel(name) {
+        return this.channels.get(name);
+    }
+
+    subscribe(name) {
+        const channel = {
+            subscribed: false,
+            subscriptionPending: false,
+            sent: [],
+            bind_global(callback) { this.emit = callback; },
+            trigger(event, data) { this.sent.push([event, data]); return true; }
+        };
+        this.channels.set(name, channel);
+        return channel;
+    }
+}
+
+const originalPusher = require.cache[pusherModule].exports;
+require.cache[pusherModule].exports = FakePusher;
+const {makePusherDriver} = require("../dist");
+require.cache[pusherModule].exports = originalPusher;
+
+const payload = {channelName: "private-room", eventName: "client-message", data: {id: 1}};
+
+function setup() {
+    const sink = Stream.create();
+    const source = makePusherDriver("key", {})(sink);
+    const socket = FakePusher.instance;
+    source.select(payload.channelName, "message");
+    const errors = [];
+    source.selectSendErrors(payload.channelName).addListener({next: error => errors.push(error)});
+    return {sink, socket, channel: socket.channel(payload.channelName), errors};
+}
+
+function forward(input, sink) {
+    input.addListener({
+        next: value => sink.shamefullySendNext(value),
+        complete: () => sink.shamefullySendComplete()
+    });
+}
+
+function succeed(channel) {
+    channel.subscribed = true;
+    channel.emit("pusher:subscription_succeeded");
+}
+
+test("sends a completed one-shot sink after subscription succeeds", () => {
+    const {sink, socket, channel, errors} = setup();
+    forward(Stream.of(payload), sink);
+    assert.deepEqual(channel.sent, []);
+    socket.connection.state = "connected";
+    socket.connection.emit("connected");
+    assert.deepEqual(channel.sent, []);
+    succeed(channel);
+    succeed(channel);
+    assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
+    assert.deepEqual(errors, []);
+});
+
+test("reports each queued send on subscription error and clears the queue", () => {
+    const {sink, channel, errors} = setup();
+    const second = {...payload, data: {id: 2}};
+    forward(Stream.of(payload, second), sink);
+    const cause = {type: "AuthError", status: 403};
+    channel.emit("pusher:subscription_error", cause);
+    assert.deepEqual(errors, [payload, second].map(payload => ({payload, reason: "subscription-error", cause})));
+    succeed(channel);
+    assert.deepEqual(channel.sent, []);
+});
+
+test("reports both a rejected queued trigger and a thrown immediate trigger", () => {
+    const {sink, channel, errors} = setup();
+    sink.shamefullySendNext(payload);
+    channel.trigger = () => false;
+    succeed(channel);
+    const cause = new Error("Invalid event");
+    channel.trigger = () => { throw cause; };
+    sink.shamefullySendNext(payload);
+    assert.deepEqual(errors, [
+        {payload, reason: "trigger-rejected"},
+        {payload, reason: "trigger-error", cause}
+    ]);
+});
+
+test("reports a synchronous send to a channel that has not been registered", () => {
+    const source = makePusherDriver("key", {})(Stream.of(payload));
+    const errors = [];
+    source.selectSendErrors(payload.channelName).addListener({next: error => errors.push(error)});
+    assert.deepEqual(errors, [{payload, reason: "channel-not-registered"}]);
+});
+
+test("reports queued sends when the connection becomes unavailable", () => {
+    const {sink, socket, channel, errors} = setup();
+    sink.shamefullySendNext(payload);
+    socket.connection.state = "unavailable";
+    socket.connection.emit("unavailable");
+    assert.deepEqual(errors, [{payload, reason: "connection-unavailable", cause: "unavailable"}]);
+    succeed(channel);
+    assert.deepEqual(channel.sent, []);
+});
+
+test("scopes failure selection to the isolated channel", () => {
+    const sink = Stream.create();
+    const source = makePusherDriver("key", {})(sink);
+    const isolated = source.isolateSource(source, "component");
+    isolated.select("private-room", "message");
+    const errors = [];
+    isolated.selectSendErrors("private-room").addListener({next: error => errors.push(error)});
+    source.isolateSink(Stream.of(payload), "component").addListener({
+        next: scopedPayload => sink.shamefullySendNext(scopedPayload)
+    });
+    const channelName = "private-component.room";
+    FakePusher.instance.channel(channelName).emit("pusher:subscription_error");
+    assert.deepEqual(errors, [{
+        payload: {...payload, channelName},
+        reason: "subscription-error",
+        cause: undefined
+    }]);
+});
+
+test("reports a send after a subscription failed synchronously", () => {
+    const {sink, socket, channel, errors} = setup();
+    socket.connection.state = "connected";
+    channel.emit("pusher:subscription_error");
+    sink.shamefullySendNext(payload);
+    assert.deepEqual(errors, [{payload, reason: "subscription-error"}]);
+    assert.deepEqual(channel.sent, []);
+});
