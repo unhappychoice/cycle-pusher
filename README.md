@@ -7,6 +7,17 @@
 
 cycle-pusher is pusher client for [cycle.js](https://cycle.js.org/)
 
+### Installation
+
+Install the published npm package and its peer dependencies in your Cycle.js project:
+
+```sh
+npm install cycle-pusher@2.0.9 @cycle/run@3 xstream@11
+```
+
+The published `2.0.9` package requires `@cycle/run` 3.x. The current source in this
+repository targets `@cycle/run` 5.x.
+
 ### Types
 ```typescript
 const makePusherDirver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
