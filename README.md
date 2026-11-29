@@ -38,31 +38,60 @@ interface PayloadInput {
 
 ### Usage
 
-```typescript
-function main(sources) {
-    const content$ = sources.pusher.select("channel1", "event1") // Receive messages
+1. In your Pusher Channels app dashboard, open **Settings** and enable **Client Events**.
+2. Configure a server-side authorization endpoint for `private-channel1`. The endpoint must
+   authenticate the caller, check access to the channel, and return the signed authorization
+   response for the POSTed `socket_id` and `channel_name`. Keep the app secret on the server.
+   See the [Pusher authorization guide](https://pusher.com/docs/channels/server_api/authorizing-users/).
+3. Set your app key, cluster, and authorization endpoint below. The relative endpoint assumes
+   the page and auth route share an origin. For a separate auth server, use its full URL and
+   allow the page's origin via CORS. For header-based authentication, configure
+   `channelAuthorization.headers` (for example, with a user access token).
 
-    const payload$ = Stream.of({ // Send messages
-        channelName: "channel1",
-        eventName: "client-event1",
-        data: { "key": "value" }
-    });
+```typescript
+import {run} from "@cycle/run";
+import {makePusherDriver} from "cycle-pusher";
+import type {PusherSource} from "cycle-pusher";
+import type Stream from "xstream";
+
+function main(sources: {pusher: PusherSource}) {
+    const channelName = "private-channel1";
+    const eventName = "client-event1";
+    const subscribed$ = sources.pusher.select(channelName, "pusher:subscription_succeeded").take(1);
+    const received$ = sources.pusher.select(channelName, eventName);
 
     return {
-        pusher: payload$
+        log: received$,
+        pusher: subscribed$.mapTo({channelName, eventName, data: {key: "value"}})
     };
 }
 
-const app_key = "";
-const config = { // See pusher document
-    encrypted: true
-};
-
 run(main, {
-    pusher: makePusherDirver(app_key, config)
+    log: (received$: Stream<unknown>) => {
+        received$.addListener({next: data => console.log(data)});
+    },
+    pusher: makePusherDriver("YOUR_APP_KEY", {
+        cluster: "YOUR_APP_CLUSTER",
+        forceTLS: true,
+        channelAuthorization: {
+            endpoint: "/pusher/auth",
+            transport: "ajax"
+        }
+    })
 });
-
 ```
+
+Each client sends once after its subscription succeeds. Pusher delivers
+[client events](https://pusher.com/docs/channels/using_channels/events/#triggering-client-events)
+to the other subscribers on the channel.
+
+To try the bundled example, set the same options in `example/src/index.ts`. From the repository
+root, run `npm ci`, `npm run build`, `npm --prefix example ci`, and `npm --prefix example start`.
+The dev server serves the example files. Use a separate auth endpoint as described above or
+serve the example through an origin that also serves the auth route. Open the example and
+wait for **Subscribed**. Open the same URL in a second tab. When that tab subscribes and
+sends, the first tab displays `{"key":"value"}`.
+With the snippet above, the receiving tab prints the payload in its developer console.
 
 ### Presence channels
 

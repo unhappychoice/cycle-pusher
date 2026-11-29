@@ -19,7 +19,8 @@
   },
   "scripts": {
     "start": "node fuse.js",
-    "build": "node build.js"
+    "build": "node build.js",
+    "test": "esbuild src/main.ts --bundle --platform=node --packages=external --outfile=dist/main.cjs && node --test tests/client-events.test.cjs"
   },
   "author": "unhappychoice",
   "license": "MIT",

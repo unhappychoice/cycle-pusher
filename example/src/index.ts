@@ -1,41 +1,16 @@
 import {run} from '@cycle/run';
-import {div, DOMSource, makeDOMDriver, VNode} from '@cycle/dom';
-import Stream from "xstream";
-import {makePusherDriver, PayloadInput, PusherSource} from "cycle-pusher";
+import {makeDOMDriver} from '@cycle/dom';
+import {makePusherDriver} from "cycle-pusher";
+import {main} from "./main";
 
-interface Sources {
-    DOM: DOMSource;
-    pusher: PusherSource;
-}
-
-interface Sinks {
-    DOM: Stream<VNode>;
-    pusher: Stream<PayloadInput>;
-}
-
-function main(sources: Sources): Sinks {
-    const vdom$ = sources.pusher.select("channel1", "event1")
-        .map(content => JSON.stringify(content))
-        .map(content => div(".pusher-event", {}, content));
-
-    const payload$ = Stream.periodic(1000)
-        .mapTo(1)
-        .fold((acc, number) => acc + number, 0)
-        .map(number => ({
-            channelName: "channel1",
-            eventName: "client-event1",
-            data: number.toString()
-        }));
-
-    return {
-        DOM: vdom$,
-        pusher: payload$
-    };
-}
-
-const app_key = "";
+const app_key = "YOUR_APP_KEY";
 const config = {
-    encrypted: true
+    cluster: "YOUR_APP_CLUSTER",
+    forceTLS: true,
+    channelAuthorization: {
+        endpoint: "/pusher/auth",
+        transport: "ajax" as const
+    }
 };
 
 run(main, {
