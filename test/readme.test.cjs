@@ -1,0 +1,54 @@
+const assert = require("node:assert/strict");
+const {execFileSync} = require("node:child_process");
+const {mkdtempSync, readFileSync, rmSync, writeFileSync} = require("node:fs");
+const {join} = require("node:path");
+const {test} = require("node:test");
+
+const root = join(__dirname, "..");
+const readme = readFileSync(join(root, "README.md"), "utf8");
+
+function snippet(heading) {
+    const section = readme.split(`### ${heading}\n`)[1];
+    const code = section?.match(/^\s*```typescript\n([\s\S]*?)\n```/);
+    assert.ok(code, `Missing TypeScript snippet under "${heading}"`);
+    return code[1];
+}
+
+test("README declarations and usage match the built package", () => {
+    const directory = mkdtempSync(join(root, "node_modules", ".readme-test-"));
+    try {
+        writeFileSync(join(directory, "documented.ts"), snippet("Types"));
+        writeFileSync(join(directory, "usage.ts"), snippet("Usage"));
+        writeFileSync(join(directory, "compare.ts"), `
+            import type * as Published from "cycle-pusher";
+            import type * as Documented from "./documented";
+
+            type Assert<T extends true> = T;
+            type Matches<A, B> = [A, keyof A] extends [B, keyof B]
+                ? [B, keyof B] extends [A, keyof A] ? true : false
+                : false;
+
+            type Factory = Assert<Matches<typeof Published.makePusherDriver, typeof Documented.makePusherDriver>>;
+            type Source = Assert<Matches<Published.PusherSource, Documented.PusherSource>>;
+            type Member = Assert<Matches<Published.Member, Documented.Member>>;
+            type Input = Assert<Matches<Published.PayloadInput, Documented.PayloadInput>>;
+            type Output = Assert<Matches<Published.PayloadOutput, Documented.PayloadOutput>>;
+        `);
+        writeFileSync(join(directory, "tsconfig.json"), JSON.stringify({
+            compilerOptions: {
+                module: "esnext",
+                moduleResolution: "bundler",
+                noEmit: true,
+                skipLibCheck: true,
+                strict: true,
+                paths: {"cycle-pusher": ["../.."]}
+            },
+            files: ["documented.ts", "usage.ts", "compare.ts"]
+        }));
+        execFileSync(process.execPath, [
+            join(root, "node_modules", "typescript", "bin", "tsc"), "-p", directory
+        ], {stdio: "inherit"});
+    } finally {
+        rmSync(directory, {recursive: true, force: true});
+    }
+});

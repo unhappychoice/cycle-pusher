@@ -9,27 +9,35 @@ cycle-pusher is pusher client for [cycle.js](https://cycle.js.org/)
 
 ### Types
 ```typescript
-const makePusherDirver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
+import type {Driver} from "@cycle/run";
+import type {Options} from "pusher-js";
+import type Stream from "xstream";
 
-interface PusherSource {
+export declare const makePusherDriver: (
+    app_key: string, configuration: Options
+) => Driver<Stream<PayloadInput>, PusherSource>;
+
+export interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
+    isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
+    isolateSource(source: PusherSource, scope: string): PusherSource;
 }
 
-interface Member {
+export interface Member {
     id: string;
     info: any;
 }
 
-interface PayloadOutput {
+export interface PayloadOutput {
     channelName: string;
     eventName: string;
     data: any;
 }
 
-interface PayloadInput {
+export interface PayloadInput {
     channelName: string;
     eventName: string;
     data: any;
@@ -39,8 +47,12 @@ interface PayloadInput {
 ### Usage
 
 ```typescript
-function main(sources) {
-    const content$ = sources.pusher.select("channel1", "event1") // Receive messages
+import {run} from "@cycle/run";
+import {makePusherDriver, type PusherSource} from "cycle-pusher";
+import Stream from "xstream";
+
+function main(sources: {pusher: PusherSource}) {
+    const content$ = sources.pusher.select("channel1", "event1"); // Receive messages
 
     const payload$ = Stream.of({ // Send messages
         channelName: "channel1",
@@ -53,13 +65,14 @@ function main(sources) {
     };
 }
 
-const app_key = "";
-const config = { // See pusher document
-    encrypted: true
+const app_key = "YOUR_APP_KEY";
+const config = {
+    cluster: "YOUR_APP_CLUSTER",
+    forceTLS: true
 };
 
 run(main, {
-    pusher: makePusherDirver(app_key, config)
+    pusher: makePusherDriver(app_key, config)
 });
 
 ```
