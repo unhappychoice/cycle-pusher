@@ -1,10 +1,10 @@
 import {run} from '@cycle/run';
-import {div, DOMSource, makeDOMDriver, VNode} from '@cycle/dom';
+import {button, div, MainDOMSource, makeDOMDriver, VNode} from '@cycle/dom';
 import Stream from "xstream";
 import {makePusherDriver, PayloadInput, PusherSource} from "cycle-pusher";
 
 interface Sources {
-    DOM: DOMSource;
+    DOM: MainDOMSource;
     pusher: PusherSource;
 }
 
@@ -13,29 +13,38 @@ interface Sinks {
     pusher: Stream<PayloadInput>;
 }
 
+const channelName = "private-channel1";
+const eventName = "client-event1";
+
 function main(sources: Sources): Sinks {
-    const vdom$ = sources.pusher.select("channel1", "event1")
+    const ready$ = sources.pusher.select(channelName, "pusher:subscription_succeeded")
+        .mapTo(true)
+        .startWith(false);
+    const received$ = sources.pusher.select(channelName, eventName)
         .map(content => JSON.stringify(content))
-        .map(content => div(".pusher-event", {}, content));
+        .startWith("Waiting for a message from another client");
 
-    const payload$ = Stream.periodic(1000)
-        .mapTo(1)
-        .fold((acc, number) => acc + number, 0)
-        .map(number => ({
-            channelName: "channel1",
-            eventName: "client-event1",
-            data: number.toString()
-        }));
+    const vdom$ = Stream.combine(ready$, received$)
+        .map(([ready, content]) => div([
+            button(".send", {props: {disabled: !ready}}, "Send message"),
+            div(".pusher-event", content)
+        ]));
 
-    return {
-        DOM: vdom$,
-        pusher: payload$
-    };
+    const payload$ = ready$.filter(ready => ready).take(1)
+        .map(() => sources.DOM.select(".send").events("click"))
+        .flatten()
+        .mapTo({channelName, eventName, data: {key: "value"}});
+
+    return {DOM: vdom$, pusher: payload$};
 }
 
-const app_key = "";
+const app_key = "YOUR_APP_KEY";
 const config = {
-    encrypted: true
+    cluster: "YOUR_APP_CLUSTER",
+    channelAuthorization: {
+        endpoint: "/pusher/auth",
+        transport: "ajax" as const
+    }
 };
 
 run(main, {
