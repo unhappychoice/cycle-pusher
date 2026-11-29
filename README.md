@@ -100,8 +100,10 @@ sources.pusher.select("presence-members", "pusher:member_added"); // listens on 
 // A sink payload with channelName "private-messages" triggers on "private-room1.messages"
 ```
 
-Nested isolation stacks the scopes from the outside in (`outer.inner.messages`). Your channel
-authorization endpoint has to accept the scoped names.
+Nested isolation stacks the scopes from the outside in (`outer.inner.messages`). Scope names
+must be strings without dots. A scope such as `team.chat` throws when applied to a source or sink.
+Use nested scopes `team` and `chat` to produce `team.chat.messages`. Your channel authorization
+endpoint has to accept the scoped names.
 
 see example directory for real usage.
 
