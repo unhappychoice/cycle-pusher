@@ -8,6 +8,7 @@ export class MainPusherSource implements PusherSource {
     private events: Stream<PayloadOutput>;
     private pusher: Pusher;
     private subscriptions: string[] = [];
+    private memberStreams = new Map<string, Stream<Member[]>>();
 
     constructor(pusher: Pusher) {
         this.events = Stream.create<PayloadOutput>();
@@ -21,10 +22,16 @@ export class MainPusherSource implements PusherSource {
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
-        const changes$ = this.channelEvents(channelName).filter(event => isMembershipEvent(event.eventName));
+        const existing$ = this.memberStreams.get(channelName);
+        if (existing$) return existing$;
 
-        return Stream.merge(this.alreadySubscribed(channelName), changes$)
+        const changes$ = this.channelEvents(channelName).filter(event => isMembershipEvent(event.eventName));
+        const members$ = Stream.merge(changes$, this.alreadySubscribed(channelName))
+            .remember()
             .map(() => toMembers((this.pusher.channel(channelName) as PresenceChannel).members));
+
+        this.memberStreams.set(channelName, members$);
+        return members$;
     }
 
     public selectMemberAdded(channelName: string): Stream<Member> {
