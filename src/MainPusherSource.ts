@@ -1,16 +1,15 @@
 import Pusher, {PresenceChannel} from "pusher-js";
-import Stream from "xstream";
+import Stream, {Listener} from "xstream";
 import {Member, PayloadInput, PayloadOutput, PusherSource} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {isMembershipEvent, MEMBER_ADDED, MEMBER_REMOVED, toMembers} from "./members";
 
 export class MainPusherSource implements PusherSource {
-    private events: Stream<PayloadOutput>;
+    private receivers = new Map<string, ChannelReceivers>();
+    private outboundChannels = new Set<string>();
     private pusher: Pusher;
-    private subscriptions: string[] = [];
 
     constructor(pusher: Pusher) {
-        this.events = Stream.create<PayloadOutput>();
         this.pusher = pusher;
     }
 
@@ -23,7 +22,7 @@ export class MainPusherSource implements PusherSource {
     public selectMembers(channelName: string): Stream<Member[]> {
         const changes$ = this.channelEvents(channelName).filter(event => isMembershipEvent(event.eventName));
 
-        return Stream.merge(this.alreadySubscribed(channelName), changes$)
+        return Stream.merge(changes$, this.alreadySubscribed(channelName))
             .map(() => toMembers((this.pusher.channel(channelName) as PresenceChannel).members));
     }
 
@@ -43,24 +42,59 @@ export class MainPusherSource implements PusherSource {
         return isolatePusherSource(source, scope);
     }
 
-    private channelEvents(channelName: string): Stream<PayloadOutput> {
-        this.bindChannel(channelName);
+    public send({ channelName, eventName, data }: PayloadInput): void {
+        const inUse = this.receivers.has(channelName) || this.outboundChannels.has(channelName);
+        const channel = inUse ? this.pusher.channel(channelName) : this.pusher.subscribe(channelName);
+        this.outboundChannels.add(channelName);
+        channel.trigger(eventName, data);
+    }
 
-        return this.events.filter(event => event.channelName == channelName);
+    private channelEvents(channelName: string): Stream<PayloadOutput> {
+        let listener: Listener<PayloadOutput>;
+        return Stream.create<PayloadOutput>({
+            start: output => {
+                listener = output;
+                this.addReceiver(channelName, output);
+            },
+            stop: () => this.removeReceiver(channelName, listener)
+        });
     }
 
     private alreadySubscribed(channelName: string): Stream<any> {
         return Stream.of(null).filter(() => this.pusher.channel(channelName).subscribed);
     }
 
-    private bindChannel(channelName: string) {
-        if(this.subscriptions.indexOf(channelName) !== -1) return;
-        const channel = this.pusher.subscribe(channelName);
+    private addReceiver(channelName: string, listener: Listener<PayloadOutput>): void {
+        const receivers = this.receivers.get(channelName);
+        if (receivers) {
+            receivers.listeners.add(listener);
+            return;
+        }
 
-        channel.bind_global((eventName: string, data: any) => {
-            this.events.shamefullySendNext({ channelName, eventName, data })
-        });
-
-        this.subscriptions.push(channelName);
+        const channel = this.outboundChannels.has(channelName)
+            ? this.pusher.channel(channelName)
+            : this.pusher.subscribe(channelName);
+        const listeners = new Set([listener]);
+        const callback = (eventName: string, data: any) =>
+            Array.from(listeners).forEach(output => output.next({ channelName, eventName, data }));
+        this.receivers.set(channelName, { listeners, unbind: () => channel.unbind_global(callback) });
+        channel.bind_global(callback);
     }
+
+    private removeReceiver(channelName: string, listener: Listener<PayloadOutput>): void {
+        const receivers = this.receivers.get(channelName);
+        if (!receivers) return;
+
+        receivers.listeners.delete(listener);
+        if (receivers.listeners.size > 0) return;
+
+        this.receivers.delete(channelName);
+        receivers.unbind();
+        if (!this.outboundChannels.has(channelName)) this.pusher.unsubscribe(channelName);
+    }
+}
+
+interface ChannelReceivers {
+    listeners: Set<Listener<PayloadOutput>>;
+    unbind: () => void;
 }
