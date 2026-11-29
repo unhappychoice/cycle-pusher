@@ -7,10 +7,9 @@ import {MainPusherSource} from "./MainPusherSource";
 export const makePusherDriver = (
     app_key: string, configuration: Options
 ): Driver<Stream<PayloadInput>, PusherSource> => {
-    const socket = new Pusher(app_key, configuration);
-
     return (payload$: Stream<PayloadInput>): PusherSource => {
-        payload$.subscribe({
+        const socket = new Pusher(app_key, configuration);
+        const subscription = payload$.subscribe({
             next: (payload) => {
                 if (payload) {
                     socket.channel(payload.channelName).trigger(payload.eventName, payload.data);
@@ -19,6 +18,6 @@ export const makePusherDriver = (
             error: (_) => {},
             complete: () => {}
         });
-        return new MainPusherSource(socket);
+        return new MainPusherSource(socket, subscription);
     };
 };

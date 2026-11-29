@@ -1,0 +1,110 @@
+const assert = require("node:assert/strict");
+const {test} = require("node:test");
+const {setImmediate, setTimeout} = require("node:timers/promises");
+const {run} = require("@cycle/run");
+const Stream = require("xstream").default;
+
+class FakeChannel {
+    handlers = new Set();
+    triggered = [];
+
+    bind_global(handler) {
+        this.handlers.add(handler);
+    }
+
+    unbind_global(handler) {
+        this.handlers.delete(handler);
+    }
+
+    emit(eventName, data) {
+        this.handlers.forEach(handler => handler(eventName, data));
+    }
+
+    trigger(eventName, data) {
+        this.triggered.push([eventName, data]);
+    }
+}
+
+class FakePusher {
+    static instances = [];
+    channels = new Map();
+    disconnectCount = 0;
+
+    constructor() {
+        FakePusher.instances.push(this);
+    }
+
+    subscribe(name) {
+        if (!this.channels.has(name)) this.channels.set(name, new FakeChannel());
+        return this.channel(name);
+    }
+
+    channel(name) {
+        return this.channels.get(name);
+    }
+
+    disconnect() {
+        this.disconnectCount++;
+    }
+}
+
+const pusherModule = require.resolve("pusher-js");
+const realPusher = require(pusherModule);
+require.cache[pusherModule].exports = FakePusher;
+const {makePusherDriver} = require("../dist");
+require.cache[pusherModule].exports = realPusher;
+
+const payload = {channelName: "room", eventName: "client-message", data: "outbound"};
+
+test("Cycle run disposes each Pusher client and its channel handlers", async () => {
+    const makeMain = received => ({pusher}) => {
+        pusher.select("room", "message").addListener({next: data => received.push(data)});
+        pusher.select("room", "other");
+        pusher.select("second-room", "message");
+        return {pusher: Stream.of(payload)};
+    };
+
+    const driver = makePusherDriver("test-key", {cluster: "test"});
+    for (const runNumber of [1, 2]) {
+        const received = [];
+        const dispose = run(makeMain(received), {pusher: driver});
+        await setImmediate();
+        assert.equal(FakePusher.instances.length, runNumber);
+        const socket = FakePusher.instances.at(-1);
+        const room = socket.channel("room");
+        assert.deepEqual(room.triggered, [["client-message", "outbound"]]);
+        assert.equal(room.handlers.size, 1);
+        room.emit("message", "before disposal");
+        assert.deepEqual(received, ["before disposal"]);
+
+        dispose();
+        assert.ok(FakePusher.instances.every(client => client.disconnectCount === 1));
+        socket.channels.forEach(channel => assert.equal(channel.handlers.size, 0));
+        room.emit("message", "after disposal");
+        assert.deepEqual(received, ["before disposal"]);
+    }
+});
+
+test("source disposal unsubscribes from the sink and is idempotent", async () => {
+    let stopCount = 0;
+    const sink = Stream.create({start() {}, stop() { stopCount++; }});
+    const source = makePusherDriver("test-key", {cluster: "test"})(sink);
+    const socket = FakePusher.instances.at(-1);
+    source.select("room", "message");
+    const room = socket.channel("room");
+    const externalHandler = () => {};
+    room.bind_global(externalHandler);
+    sink.shamefullySendNext(payload);
+
+    source.dispose();
+    source.dispose();
+    sink.shamefullySendNext(payload);
+    source.selectMembers("presence-late").addListener({});
+    await setTimeout(0);
+
+    assert.deepEqual(room.triggered, [["client-message", "outbound"]]);
+    assert.deepEqual([...room.handlers], [externalHandler]);
+    assert.equal(stopCount, 1);
+    assert.equal(socket.disconnectCount, 1);
+    assert.equal(socket.channels.has("presence-late"), false);
+});

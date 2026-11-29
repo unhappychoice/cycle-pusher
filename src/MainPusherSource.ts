@@ -1,5 +1,5 @@
 import Pusher, {PresenceChannel} from "pusher-js";
-import Stream from "xstream";
+import Stream, {Subscription} from "xstream";
 import {Member, PayloadInput, PayloadOutput, PusherSource} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {isMembershipEvent, MEMBER_ADDED, MEMBER_REMOVED, toMembers} from "./members";
@@ -7,11 +7,22 @@ import {isMembershipEvent, MEMBER_ADDED, MEMBER_REMOVED, toMembers} from "./memb
 export class MainPusherSource implements PusherSource {
     private events: Stream<PayloadOutput>;
     private pusher: Pusher;
-    private subscriptions: string[] = [];
+    private channelCleanups = new Map<string, () => void>();
+    private disposed = false;
 
-    constructor(pusher: Pusher) {
+    constructor(pusher: Pusher, private sinkSubscription: Subscription) {
         this.events = Stream.create<PayloadOutput>();
         this.pusher = pusher;
+    }
+
+    public dispose(): void {
+        if (this.disposed) return;
+        this.disposed = true;
+        this.sinkSubscription.unsubscribe();
+        this.channelCleanups.forEach(unbind => unbind());
+        this.channelCleanups.clear();
+        this.pusher.disconnect();
+        this.events.shamefullySendComplete();
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
@@ -44,23 +55,23 @@ export class MainPusherSource implements PusherSource {
     }
 
     private channelEvents(channelName: string): Stream<PayloadOutput> {
+        if (this.disposed) return Stream.empty();
         this.bindChannel(channelName);
 
         return this.events.filter(event => event.channelName == channelName);
     }
 
     private alreadySubscribed(channelName: string): Stream<any> {
-        return Stream.of(null).filter(() => this.pusher.channel(channelName).subscribed);
+        return Stream.of(null).filter(() => !this.disposed && this.pusher.channel(channelName).subscribed);
     }
 
     private bindChannel(channelName: string) {
-        if(this.subscriptions.indexOf(channelName) !== -1) return;
+        if (this.channelCleanups.has(channelName)) return;
         const channel = this.pusher.subscribe(channelName);
-
-        channel.bind_global((eventName: string, data: any) => {
-            this.events.shamefullySendNext({ channelName, eventName, data })
-        });
-
-        this.subscriptions.push(channelName);
+        const handler = (eventName: string, data: any) => {
+            if (!this.disposed) this.events.shamefullySendNext({ channelName, eventName, data });
+        };
+        channel.bind_global(handler);
+        this.channelCleanups.set(channelName, () => channel.unbind_global(handler));
     }
 }
