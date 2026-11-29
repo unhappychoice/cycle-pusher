@@ -9,13 +9,21 @@ cycle-pusher is pusher client for [cycle.js](https://cycle.js.org/)
 
 ### Types
 ```typescript
-const makePusherDirver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
+import type {Driver} from "@cycle/run";
+import type {Options} from "pusher-js";
+import type Stream from "xstream";
+
+declare const makePusherDriver: (
+    app_key: string, configuration: Options
+) => Driver<Stream<PayloadInput>, PusherSource>;
 
 interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
+    isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
+    isolateSource(source: PusherSource, scope: string): PusherSource;
 }
 
 interface Member {
@@ -39,8 +47,12 @@ interface PayloadInput {
 ### Usage
 
 ```typescript
-function main(sources) {
-    const content$ = sources.pusher.select("channel1", "event1") // Receive messages
+import {run} from "@cycle/run";
+import Stream from "xstream";
+import {makePusherDriver, type PusherSource} from "cycle-pusher";
+
+function main(sources: {pusher: PusherSource}) {
+    const content$ = sources.pusher.select("channel1", "event1"); // Receive messages
 
     const payload$ = Stream.of({ // Send messages
         channelName: "channel1",
@@ -53,13 +65,14 @@ function main(sources) {
     };
 }
 
-const app_key = "";
-const config = { // See pusher document
-    encrypted: true
+const app_key = "YOUR_APP_KEY";
+const config = {
+    cluster: "YOUR_APP_CLUSTER",
+    forceTLS: true
 };
 
 run(main, {
-    pusher: makePusherDirver(app_key, config)
+    pusher: makePusherDriver(app_key, config)
 });
 
 ```
