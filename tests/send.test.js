@@ -46,7 +46,7 @@ function setup() {
     source.select(payload.channelName, "message");
     const errors = [];
     source.selectSendErrors(payload.channelName).addListener({next: error => errors.push(error)});
-    return {sink, socket, channel: socket.channel(payload.channelName), errors};
+    return {sink, source, socket, channel: socket.channel(payload.channelName), errors};
 }
 
 function forward(input, sink) {
@@ -104,6 +104,25 @@ test("reports a synchronous send to a channel that has not been registered", () 
     const errors = [];
     source.selectSendErrors(payload.channelName).addListener({next: error => errors.push(error)});
     assert.deepEqual(errors, [{payload, reason: "channel-not-registered"}]);
+});
+
+test("sends a synchronous retry after the remaining queued events", () => {
+    const {sink, source, channel, errors} = setup();
+    const second = {...payload, data: {id: 2}};
+    const third = {...payload, data: {id: 3}};
+    channel.trigger = (event, data) => {
+        channel.sent.push([event, data]);
+        return channel.sent.length > 1;
+    };
+    source.selectSendErrors(payload.channelName).addListener({
+        next: error => sink.shamefullySendNext(error.payload)
+    });
+    [payload, second, third].forEach(event => sink.shamefullySendNext(event));
+
+    succeed(channel);
+
+    assert.deepEqual(channel.sent, [payload, second, third, payload].map(event => [event.eventName, event.data]));
+    assert.deepEqual(errors, [{payload, reason: "trigger-rejected"}]);
 });
 
 test("reports queued sends when the connection becomes unavailable", () => {
