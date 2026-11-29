@@ -2,11 +2,15 @@ import Stream from "xstream";
 import {Member, PayloadInput, PusherSource} from "./interfaces";
 import {scopeChannelName, scopePayload} from "./scope";
 
-export const isolatePusherSink = (sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput> =>
-    sink.map(scopePayload(scope));
+export const isolatePusherSink = (sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput> => {
+    validateScope(scope);
+    return sink.map(scopePayload(scope));
+};
 
-export const isolatePusherSource = (source: PusherSource, scope: string): PusherSource =>
-    new ScopedPusherSource(source, scope);
+export const isolatePusherSource = (source: PusherSource, scope: string): PusherSource => {
+    validateScope(scope);
+    return new ScopedPusherSource(source, scope);
+};
 
 class ScopedPusherSource implements PusherSource {
     private source: PusherSource;
@@ -45,3 +49,9 @@ class ScopedPusherSource implements PusherSource {
         return scopeChannelName(this.scope)(channelName);
     }
 }
+
+const validateScope = (scope: string): void => {
+    if (scope.includes(".")) {
+        throw new Error("Pusher isolation scopes must not contain dots");
+    }
+};
