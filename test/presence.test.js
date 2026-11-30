@@ -60,13 +60,33 @@ test("independent presence selectors share one conversion per join and leave", (
     channel.emit(MEMBER_ADDED);
     assert.equal(channel.enumerations, 2);
     assert.deepEqual(first.values[1], [alice, bob]);
-    assert.equal(first.values[1], second.values[1]);
+    assert.deepEqual(second.values[1], [alice, bob]);
 
     delete roster.alice;
     channel.emit(MEMBER_REMOVED);
     assert.equal(channel.enumerations, 3);
     assert.deepEqual(first.values[2], [bob]);
-    assert.equal(first.values[2], second.values[2]);
+    assert.deepEqual(second.values[2], [bob]);
+});
+
+test("mutating a presence snapshot does not affect other selectors", () => {
+    const channel = presenceChannel({alice: "Alice"});
+    const source = sourceFor({"presence-room": channel});
+    const first$ = source.selectMembers("presence-room");
+    const second$ = source.selectMembers("presence-room");
+
+    first$.subscribe({next: members => {
+        members[0].id = "changed";
+        members[0].info = "Changed";
+        members.pop();
+    }});
+    const second = observe(second$);
+
+    channel.emit(MEMBER_ADDED);
+    const snapshot = [{id: "alice", info: "Alice"}];
+    assert.deepEqual(second.values, [snapshot, snapshot]);
+    assert.deepEqual(observe(source.selectMembers("presence-room")).values, [snapshot]);
+    assert.equal(channel.enumerations, 2);
 });
 
 test("presence selectors receive snapshots and updates for their own channels", () => {
