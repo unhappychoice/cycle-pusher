@@ -15,6 +15,7 @@ export class MainPusherSource implements PusherSource {
     private pending = new Map<string, PayloadInput[]>();
     private draining = new Set<string>();
     private sendErrors = new Map<string, Stream<SendError>>();
+    private reportingSendError = false;
 
     constructor(pusher: Pusher) {
         this.events = Stream.create<PayloadOutput>();
@@ -90,7 +91,17 @@ export class MainPusherSource implements PusherSource {
     }
 
     private report(error: SendError): void {
-        this.selectSendErrors(error.payload.channelName).shamefullySendNext(error);
+        if (this.reportingSendError) {
+            setTimeout(() => this.report(error), 0);
+            return;
+        }
+
+        this.reportingSendError = true;
+        try {
+            this.selectSendErrors(error.payload.channelName).shamefullySendNext(error);
+        } finally {
+            this.reportingSendError = false;
+        }
     }
 
     private connectionUnavailable(): boolean {

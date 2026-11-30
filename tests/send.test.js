@@ -173,6 +173,47 @@ test("reports queued sends when the connection becomes unavailable", () => {
     assert.deepEqual(channel.sent, []);
 });
 
+const preflightFailures = [
+    ["the channel is unregistered", {reason: "channel-not-registered"}, ({sink, socket}) => {
+        socket.channels.delete(payload.channelName);
+        sink.shamefullySendNext(payload);
+    }],
+    ["the subscription has failed", {reason: "subscription-error"}, ({sink, socket}) => {
+        socket.connection.state = "connected";
+        sink.shamefullySendNext(payload);
+    }],
+    ["the connection is unavailable", {reason: "connection-unavailable", cause: "unavailable"}, ({sink, socket}) => {
+        socket.connection.state = "unavailable";
+        sink.shamefullySendNext(payload);
+    }],
+    ["a queued send fails on disconnect", {reason: "connection-unavailable", cause: "unavailable"}, ({sink, socket}) => {
+        sink.shamefullySendNext(payload);
+        socket.connection.state = "unavailable";
+        socket.connection.emit("unavailable");
+    }]
+];
+
+preflightFailures.forEach(([path, failure, send]) => {
+    test(`yields on synchronous retries when ${path}`, async () => {
+        const context = setup();
+        const {sink, source, channel, errors} = context;
+        source.selectSendErrors(payload.channelName).addListener({
+            next: error => {
+                if (errors.length < 3) sink.shamefullySendNext(error.payload);
+            }
+        });
+        const expected = {payload, ...failure};
+
+        send(context);
+        assert.deepEqual(errors, [expected]);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.deepEqual(errors, [expected, expected]);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.deepEqual(errors, [expected, expected, expected]);
+        assert.deepEqual(channel.sent, []);
+    });
+});
+
 test("scopes failure selection to the isolated channel", () => {
     const sink = Stream.create();
     const source = makePusherDriver("key", {})(sink);
