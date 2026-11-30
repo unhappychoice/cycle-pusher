@@ -21,11 +21,7 @@ export class MainPusherSource implements PusherSource {
         this.sinkSubscription.unsubscribe();
         this.channelCleanups.forEach(unbind => unbind());
         this.channelCleanups.clear();
-        // Pusher.ready() connects every registered client, even after disconnect().
-        if (!Pusher.isReady) {
-            const index = Pusher.instances.indexOf(this.pusher);
-            if (index !== -1) Pusher.instances.splice(index, 1);
-        }
+        this.unregisterClient();
         this.pusher.disconnect();
         this.events.shamefullySendComplete();
     }
@@ -57,6 +53,22 @@ export class MainPusherSource implements PusherSource {
 
     public isolateSource(source: PusherSource, scope: string): PusherSource {
         return isolatePusherSource(source, scope);
+    }
+
+    private unregisterClient(): void {
+        const remove = () => {
+            const index = Pusher.instances.indexOf(this.pusher);
+            if (index !== -1) Pusher.instances.splice(index, 1);
+        };
+        // Before readiness, remove immediately so ready() cannot connect this client.
+        if (!Pusher.isReady) return remove();
+
+        // ready() sets isReady before iterating over the registry.
+        void Promise.resolve().then(() => {
+            remove();
+            // ready() may have connected this client after dispose() disconnected it.
+            if (this.pusher.connection.state !== "disconnected") this.pusher.disconnect();
+        });
     }
 
     private channelEvents(channelName: string): Stream<PayloadOutput> {

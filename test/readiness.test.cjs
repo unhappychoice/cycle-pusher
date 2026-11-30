@@ -6,7 +6,7 @@ const {readFileSync} = require("node:fs");
 const {runInNewContext} = require("node:vm");
 const Stream = require("xstream").default;
 
-test("Pusher readiness connects only the Cycle app that is still running", (t) => {
+test("Disposal before and during Pusher readiness preserves the active client", async (t) => {
     const window = {JSON, navigator: {}, crypto: webcrypto};
     const document = {body: null, location: {protocol: "https:"}};
     const pending = [];
@@ -30,13 +30,22 @@ test("Pusher readiness connects only the Cycle app that is still running", (t) =
     const disposeActive = start(driver);
     t.after(disposeActive);
     const activeClient = Pusher.instances.at(-1);
+    const disposeDuringReadiness = start(driver);
+    const clientDisposedDuringReadiness = Pusher.instances.at(-1);
+    connect.mock.mockImplementation(function () {
+        this.connection.state = "connecting";
+        if (this === activeClient) disposeDuringReadiness();
+    });
     disposeEarly();
     assert.equal(connect.mock.callCount(), 0);
 
     document.body = {};
     pending.shift()();
 
-    assert.equal(connect.mock.callCount(), 1);
-    assert.equal(connect.mock.calls[0].this, activeClient);
     assert.equal(Pusher.instances.includes(earlyClient), false);
+    assert.deepEqual(connect.mock.calls.map(call => call.this), [activeClient, clientDisposedDuringReadiness]);
+    await Promise.resolve();
+    assert.deepEqual(Array.from(Pusher.instances), [activeClient]);
+    assert.equal(clientDisposedDuringReadiness.connection.state, "disconnected");
+    assert.equal(activeClient.connection.state, "connecting");
 });

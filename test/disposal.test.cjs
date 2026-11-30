@@ -26,8 +26,9 @@ class FakeChannel {
 }
 
 class FakePusher {
-    static isReady = true;
     static instances = [];
+    static isReady = true;
+    connection = {state: "connected"};
     channels = new Map();
     disconnectCount = 0;
 
@@ -46,6 +47,7 @@ class FakePusher {
 
     disconnect() {
         this.disconnectCount++;
+        this.connection.state = "disconnected";
     }
 }
 
@@ -70,7 +72,7 @@ test("Cycle run disposes each Pusher client and its channel handlers", async () 
         const received = [];
         const dispose = run(makeMain(received), {pusher: driver});
         await setImmediate();
-        assert.equal(FakePusher.instances.length, runNumber);
+        assert.equal(FakePusher.instances.length, 1, `run ${runNumber}`);
         const socket = FakePusher.instances.at(-1);
         const room = socket.channel("room");
         assert.deepEqual(room.triggered, [["client-message", "outbound"]]);
@@ -79,10 +81,12 @@ test("Cycle run disposes each Pusher client and its channel handlers", async () 
         assert.deepEqual(received, ["before disposal"]);
 
         dispose();
-        assert.ok(FakePusher.instances.every(client => client.disconnectCount === 1));
+        assert.equal(socket.disconnectCount, 1);
         socket.channels.forEach(channel => assert.equal(channel.handlers.size, 0));
         room.emit("message", "after disposal");
         assert.deepEqual(received, ["before disposal"]);
+        await Promise.resolve();
+        assert.deepEqual(FakePusher.instances, []);
     }
 });
 
