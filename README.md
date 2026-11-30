@@ -9,7 +9,7 @@ cycle-pusher is pusher client for [cycle.js](https://cycle.js.org/)
 
 ### Types
 ```typescript
-const makePusherDirver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
+const makePusherDriver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
 
 interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
@@ -38,6 +38,8 @@ interface PayloadInput {
 
 ### Usage
 
+Replace `YOUR_APP_KEY` and `YOUR_APP_CLUSTER` with the key and cluster for the same Pusher Channels app. Set those values in `example/src/index.ts` to run the bundled example.
+
 ```typescript
 function main(sources) {
     const content$ = sources.pusher.select("channel1", "event1") // Receive messages
@@ -53,13 +55,14 @@ function main(sources) {
     };
 }
 
-const app_key = "";
-const config = { // See pusher document
+const app_key = "YOUR_APP_KEY";
+const config = {
+    cluster: "YOUR_APP_CLUSTER",
     encrypted: true
 };
 
 run(main, {
-    pusher: makePusherDirver(app_key, config)
+    pusher: makePusherDriver(app_key, config)
 });
 
 ```
@@ -104,6 +107,10 @@ Nested isolation stacks the scopes from the outside in (`outer.inner.messages`).
 authorization endpoint has to accept the scoped names.
 
 see example directory for real usage.
+
+### Lint
+
+After `npm ci`, run `npm run lint` to check the library and example source files.
 
 ### License
 

@@ -33,8 +33,10 @@ function main(sources: Sources): Sinks {
     };
 }
 
-const app_key = "";
+// Use the key and cluster from the same Pusher Channels app.
+const app_key = "YOUR_APP_KEY";
 const config = {
+    cluster: "YOUR_APP_CLUSTER",
     encrypted: true
 };
 
