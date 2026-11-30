@@ -105,6 +105,12 @@ authorization endpoint has to accept the scoped names.
 
 see example directory for real usage.
 
+### Tests
+
+With Node.js 24 and dependencies installed via `npm ci`, run `npm test` to build the library,
+run the test suite, and print coverage. The suite requires at least 77% line coverage
+for the compiled library.
+
 ### License
 
 see [LICENSE](./LICENSE)

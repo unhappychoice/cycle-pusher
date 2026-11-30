@@ -6,6 +6,7 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc",
+    "test": "npm run build && node --experimental-test-module-mocks --experimental-test-coverage --test-coverage-include='dist/**/*.js' --test-coverage-lines=77 --test",
     "watch": "tsc --watch"
   },
   "repository": {
