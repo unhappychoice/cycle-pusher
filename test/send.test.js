@@ -12,6 +12,9 @@ class FakePusher {
         this.connection = new EventEmitter();
         this.connection.bind = this.connection.on.bind(this.connection);
         this.connection.state = "connecting";
+        this.connection.on("connected", () => {
+            this.channels.forEach(channel => { channel.subscriptionPending = true; });
+        });
         FakePusher.instance = this;
     }
 
@@ -22,13 +25,20 @@ class FakePusher {
     subscribe(name) {
         const channel = {
             subscribed: false,
-            subscriptionPending: false,
+            subscriptionPending: this.connection.state === "connected",
             sent: [],
             bind_global(callback) { this.emit = callback; },
             trigger(event, data) { this.sent.push([event, data]); return true; }
         };
         this.channels.set(name, channel);
         return channel;
+    }
+
+    connect() {
+        const previous = this.connection.state;
+        this.connection.state = "connected";
+        this.connection.emit("state_change", {previous, current: "connected"});
+        this.connection.emit("connected");
     }
 }
 
@@ -58,6 +68,7 @@ function forward(input, sink) {
 
 function succeed(channel) {
     channel.subscribed = true;
+    channel.subscriptionPending = false;
     channel.emit("pusher:subscription_succeeded");
 }
 
@@ -65,13 +76,36 @@ test("sends a completed one-shot sink after subscription succeeds", () => {
     const {sink, socket, channel, errors} = setup();
     forward(Stream.of(payload), sink);
     assert.deepEqual(channel.sent, []);
-    socket.connection.state = "connected";
-    socket.connection.emit("connected");
+    socket.connect();
     assert.deepEqual(channel.sent, []);
     succeed(channel);
     succeed(channel);
     assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
     assert.deepEqual(errors, []);
+});
+
+test("queues sends from state_change before connected starts subscriptions, including after reconnect", () => {
+    const {sink, socket, channel, errors} = setup();
+    socket.connection.on("state_change", ({current}) => {
+        if (current !== "connected") return;
+        assert.equal(channel.subscriptionPending, false);
+        sink.shamefullySendNext(payload);
+    });
+
+    socket.connect();
+    assert.deepEqual(channel.sent, []);
+    const cause = {type: "AuthError", status: 403};
+    channel.subscriptionPending = false;
+    channel.emit("pusher:subscription_error", cause);
+    assert.deepEqual(errors, [{payload, reason: "subscription-error", cause}]);
+
+    socket.connection.state = "connecting";
+    socket.connection.emit("connecting");
+    socket.connect();
+    assert.deepEqual(channel.sent, []);
+    succeed(channel);
+    assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
+    assert.deepEqual(errors, [{payload, reason: "subscription-error", cause}]);
 });
 
 test("reports each queued send on subscription error and clears the queue", () => {
@@ -178,8 +212,10 @@ const preflightFailures = [
         socket.channels.delete(payload.channelName);
         sink.shamefullySendNext(payload);
     }],
-    ["the subscription has failed", {reason: "subscription-error"}, ({sink, socket}) => {
-        socket.connection.state = "connected";
+    ["the subscription has failed", {reason: "subscription-error"}, ({sink, socket, channel}) => {
+        socket.connect();
+        channel.subscriptionPending = false;
+        channel.emit("pusher:subscription_error");
         sink.shamefullySendNext(payload);
     }],
     ["the connection is unavailable", {reason: "connection-unavailable", cause: "unavailable"}, ({sink, socket}) => {
@@ -234,10 +270,21 @@ test("scopes failure selection to the isolated channel", () => {
 });
 
 test("reports a send after a subscription failed synchronously", () => {
-    const {sink, socket, channel, errors} = setup();
-    socket.connection.state = "connected";
-    channel.emit("pusher:subscription_error");
+    const sink = Stream.create();
+    const source = makePusherDriver("key", {})(sink);
+    const socket = FakePusher.instance;
+    socket.connect();
+    const subscribe = socket.subscribe.bind(socket);
+    socket.subscribe = name => {
+        const channel = subscribe(name);
+        channel.subscriptionPending = false;
+        channel.emit?.("pusher:subscription_error");
+        return channel;
+    };
+    source.select(payload.channelName, "message");
+    const errors = [];
+    source.selectSendErrors(payload.channelName).addListener({next: error => errors.push(error)});
     sink.shamefullySendNext(payload);
     assert.deepEqual(errors, [{payload, reason: "subscription-error"}]);
-    assert.deepEqual(channel.sent, []);
+    assert.deepEqual(socket.channel(payload.channelName).sent, []);
 });

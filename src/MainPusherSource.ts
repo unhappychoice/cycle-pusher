@@ -12,6 +12,7 @@ export class MainPusherSource implements PusherSource {
     private events: Stream<PayloadOutput>;
     private pusher: Pusher;
     private subscriptions: string[] = [];
+    private failedSubscriptions = new Set<string>();
     private pending = new Map<string, PayloadInput[]>();
     private draining = new Set<string>();
     private sendErrors = new Map<string, Stream<SendError>>();
@@ -20,6 +21,9 @@ export class MainPusherSource implements PusherSource {
     constructor(pusher: Pusher) {
         this.events = Stream.create<PayloadOutput>();
         this.pusher = pusher;
+        ["connecting", "disconnected"].forEach(state => {
+            pusher.connection.bind(state, () => this.failedSubscriptions.clear());
+        });
         UNAVAILABLE_STATES.forEach(state => {
             pusher.connection.bind(state, () => this.failPending(state));
         });
@@ -47,7 +51,7 @@ export class MainPusherSource implements PusherSource {
             this.report({payload, reason: "channel-not-registered"});
         } else if (this.connectionUnavailable()) {
             this.report({payload, reason: "connection-unavailable", cause: this.pusher.connection.state});
-        } else if (!channel.subscribed && this.pusher.connection.state === "connected" && !channel.subscriptionPending) {
+        } else if (!channel.subscribed && !channel.subscriptionPending && this.failedSubscriptions.has(payload.channelName)) {
             this.report({payload, reason: "subscription-error"});
         } else {
             if (queued) queued.push(payload);
@@ -145,6 +149,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     private failSubscription(channelName: string, cause: unknown): void {
+        this.failedSubscriptions.add(channelName);
         const queued = this.pending.get(channelName) || [];
         this.pending.delete(channelName);
         queued.forEach(payload => this.report({payload, reason: "subscription-error", cause}));
@@ -163,9 +168,14 @@ export class MainPusherSource implements PusherSource {
     private bindChannel(channelName: string) {
         if(this.subscriptions.indexOf(channelName) !== -1) return;
         const channel = this.pusher.subscribe(channelName);
+        // A synchronous authorization failure can occur before the listener is bound.
+        if (this.pusher.connection.state === "connected" && !channel.subscribed && !channel.subscriptionPending) {
+            this.failedSubscriptions.add(channelName);
+        }
 
         channel.bind_global((eventName: string, data: any) => {
             if (eventName === SUBSCRIPTION_SUCCEEDED) {
+                this.failedSubscriptions.delete(channelName);
                 this.drain(channel, channelName);
             } else if (eventName === "pusher:subscription_error") {
                 this.failSubscription(channelName, data);
