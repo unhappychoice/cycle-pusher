@@ -22,7 +22,9 @@ export class MainPusherSource implements PusherSource {
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
-        return this.channelMembers(channelName).map(members => members.slice());
+        return this.channelMembers(channelName)
+            .map(members => members.map(member => ({...member})))
+            .remember();
     }
 
     public selectMemberAdded(channelName: string): Stream<Member> {

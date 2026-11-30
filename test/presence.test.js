@@ -61,6 +61,9 @@ test("independent presence selectors share one conversion per join and leave", (
     assert.equal(channel.enumerations, 2);
     assert.deepEqual(first.values[1], [alice, bob]);
     assert.notEqual(first.values[1], second.values[1]);
+    assert.notEqual(first.values[1][0], second.values[1][0]);
+    first.values[1][0].id = "changed";
+    first.values[1][0].info = "Changed";
     first.values[1].reverse().pop();
     assert.deepEqual(second.values[1], [alice, bob]);
 
@@ -106,4 +109,36 @@ test("a presence selector reads the current roster after all listeners stop", as
     delete roster.alice;
     channel.emit(MEMBER_REMOVED);
     assert.deepEqual(observe(selector).values, [[]]);
+});
+
+
+test("selectMembers replays the latest roster to a later listener", () => {
+    const alice = { id: "alice", info: { name: "Alice" } };
+    const bob = { id: "bob", info: { name: "Bob" } };
+    let emit;
+    const channel = {
+        subscribed: true,
+        members: { members: { alice: alice.info } },
+        bind_global: listener => { emit = listener; },
+    };
+    const source = new MainPusherSource({
+        subscribe: () => channel,
+        channel: () => channel,
+    });
+    const members$ = source.selectMembers("presence-room");
+    const first = [];
+    const second = [];
+
+    members$.addListener({ next: roster => first.push(roster) });
+    assert.deepEqual(first, [[alice]]);
+
+    channel.members.members.bob = bob.info;
+    emit("pusher:member_added", bob);
+    members$.addListener({ next: roster => second.push(roster) });
+    assert.deepEqual(second, [[alice, bob]]);
+
+    delete channel.members.members.alice;
+    emit("pusher:member_removed", alice);
+    assert.deepEqual(first, [[alice], [alice, bob], [bob]]);
+    assert.deepEqual(second, [[alice, bob], [bob]]);
 });
