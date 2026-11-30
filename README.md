@@ -108,7 +108,21 @@ must be strings without dots. A scope such as `team.chat` throws when applied to
 Use nested scopes `team` and `chat` to produce `team.chat.messages`. Your channel authorization
 endpoint has to accept the scoped names.
 
-see example directory for real usage.
+### Run the bundled example
+
+The [example](./example) links to the local `cycle-pusher` package. From the repository root,
+install dependencies and build the library to generate `dist/index.js` before starting the example.
+
+```sh
+npm ci
+npm run build
+cd example
+npm ci
+npm start
+```
+
+Open `http://localhost:4444` to view the example. To build the example bundle without starting
+the development server, run `npm run build` from `example` after completing the installation steps.
 
 ### Lint
 
