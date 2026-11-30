@@ -4,14 +4,26 @@ import {Member, PayloadInput, PayloadOutput, PusherSource} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {isMembershipEvent, MEMBER_ADDED, MEMBER_REMOVED, toMembers} from "./members";
 
+const channelStateByConnection = new WeakMap<Pusher, ChannelState>();
+
 export class MainPusherSource implements PusherSource {
-    private receivers = new Map<string, ChannelReceivers>();
-    private outboundChannels = new Set<string>();
-    private cancelledChannels = new WeakSet<ReturnType<Pusher["channel"]>>();
+    private channelState: ChannelState;
     private pusher: Pusher;
 
     constructor(pusher: Pusher) {
         this.pusher = pusher;
+        const existingState = channelStateByConnection.get(pusher);
+        if (existingState) {
+            this.channelState = existingState;
+            return;
+        }
+
+        this.channelState = {
+            receivers: new Map(),
+            outboundChannels: new Set(),
+            cancelledChannels: new WeakSet()
+        };
+        channelStateByConnection.set(pusher, this.channelState);
         const cleanup = () => this.removeCancelledChannels();
         pusher.connection.bind("connecting", cleanup);
         pusher.connection.bind("disconnected", cleanup);
@@ -48,9 +60,10 @@ export class MainPusherSource implements PusherSource {
     }
 
     public send({ channelName, eventName, data }: PayloadInput): void {
-        const inUse = this.receivers.has(channelName) || this.outboundChannels.has(channelName);
+        const {receivers, outboundChannels} = this.channelState;
+        const inUse = receivers.has(channelName) || outboundChannels.has(channelName);
         const channel = inUse ? this.pusher.channel(channelName) : this.pusher.subscribe(channelName);
-        this.outboundChannels.add(channelName);
+        outboundChannels.add(channelName);
         channel.trigger(eventName, data);
     }
 
@@ -70,32 +83,32 @@ export class MainPusherSource implements PusherSource {
     }
 
     private addReceiver(channelName: string, listener: Listener<PayloadOutput>): void {
-        const receivers = this.receivers.get(channelName);
+        const receivers = this.channelState.receivers.get(channelName);
         if (receivers) {
             receivers.listeners.add(listener);
             return;
         }
 
-        const channel = this.outboundChannels.has(channelName)
+        const channel = this.channelState.outboundChannels.has(channelName)
             ? this.pusher.channel(channelName)
             : this.pusher.subscribe(channelName);
         const listeners = new Set([listener]);
         const callback = (eventName: string, data: any) =>
             Array.from(listeners).forEach(output => output.next({ channelName, eventName, data }));
-        this.receivers.set(channelName, { listeners, unbind: () => channel.unbind_global(callback) });
+        this.channelState.receivers.set(channelName, { listeners, unbind: () => channel.unbind_global(callback) });
         channel.bind_global(callback);
     }
 
     private removeReceiver(channelName: string, listener: Listener<PayloadOutput>): void {
-        const receivers = this.receivers.get(channelName);
+        const receivers = this.channelState.receivers.get(channelName);
         if (!receivers) return;
 
         receivers.listeners.delete(listener);
         if (receivers.listeners.size > 0) return;
 
-        this.receivers.delete(channelName);
+        this.channelState.receivers.delete(channelName);
         receivers.unbind();
-        if (this.outboundChannels.has(channelName)) return;
+        if (this.channelState.outboundChannels.has(channelName)) return;
 
         const channel = this.pusher.channel(channelName);
         if (channel?.subscriptionPending) this.watchCancelledChannel(channel);
@@ -103,28 +116,35 @@ export class MainPusherSource implements PusherSource {
     }
 
     private watchCancelledChannel(channel: ReturnType<Pusher["channel"]>): void {
-        if (this.cancelledChannels.has(channel)) return;
+        const {cancelledChannels} = this.channelState;
+        if (cancelledChannels.has(channel)) return;
 
         const event = "pusher:subscription_error";
         const cleanup = () => {
             channel.unbind(event, cleanup);
-            this.cancelledChannels.delete(channel);
+            cancelledChannels.delete(channel);
             if (channel.subscriptionCancelled && this.pusher.channel(channel.name) === channel) {
                 this.pusher.unsubscribe(channel.name);
             }
         };
-        this.cancelledChannels.add(channel);
+        cancelledChannels.add(channel);
         channel.bind(event, cleanup);
     }
 
     private removeCancelledChannels(): void {
         // Pusher resets pending subscriptions before these connection callbacks run.
         this.pusher.allChannels().forEach(channel => {
-            if (this.cancelledChannels.has(channel) && channel.subscriptionCancelled) {
+            if (this.channelState.cancelledChannels.has(channel) && channel.subscriptionCancelled) {
                 this.pusher.unsubscribe(channel.name);
             }
         });
     }
+}
+
+interface ChannelState {
+    receivers: Map<string, ChannelReceivers>;
+    outboundChannels: Set<string>;
+    cancelledChannels: WeakSet<ReturnType<Pusher["channel"]>>;
 }
 
 interface ChannelReceivers {

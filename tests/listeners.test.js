@@ -2,6 +2,8 @@ const assert = require("node:assert/strict");
 const {test} = require("node:test");
 const {setTimeout: delay} = require("node:timers/promises");
 const Pusher = require("pusher-js");
+const Stream = require("xstream").default;
+const {makePusherDriver} = require("../dist");
 const {MainPusherSource} = require("../dist/MainPusherSource");
 
 function createPusher() {
@@ -62,6 +64,42 @@ async function flushStops() {
     // xstream defers producer teardown by one timer per stream layer.
     for (let layer = 0; layer < 5; layer++) await delay(0);
 }
+
+test("driver invocations share receive bindings and outbound channel retention", async t => {
+    const connect = t.mock.method(Pusher.prototype, "connect", () => {});
+    const driver = makePusherDriver("test", { cluster: "mt1" });
+    const firstSource = driver(Stream.never());
+    const outgoing$ = Stream.create();
+    const secondSource = driver(outgoing$);
+    assert.notEqual(firstSource, secondSource);
+    assert.equal(connect.mock.callCount(), 1);
+    const pusher = connect.mock.calls[0].this;
+
+    const first = listen(firstSource.select("room", "message"));
+    const second = listen(secondSource.select("room", "message"));
+    const channel = pusher.channel("room");
+    first.stop();
+    await flushStops();
+    assert.equal(pusher.channel("room"), channel);
+    channel.emit("message", "still listening");
+    assert.deepEqual(first.values, []);
+    assert.deepEqual(second.values, ["still listening"]);
+
+    second.stop();
+    await flushStops();
+    assert.equal(pusher.channel("room"), undefined);
+
+    const receiver = listen(firstSource.select("private-room", "message"));
+    const outboundChannel = pusher.channel("private-room");
+    const trigger = t.mock.method(outboundChannel, "trigger", () => {});
+    outgoing$.shamefullySendNext({
+        channelName: "private-room", eventName: "client-message", data: "hello"
+    });
+    receiver.stop();
+    await flushStops();
+    assert.equal(pusher.channel("private-room"), outboundChannel);
+    assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [["client-message", "hello"]]);
+});
 
 test("selectors bind lazily, share a callback and resume after the last listener leaves", async () => {
     const pusher = createPusher();
