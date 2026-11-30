@@ -135,7 +135,21 @@ authorization endpoint must authorize the scoped channel name, such as
 component can receive events on this channel. Scoping a sink payload only rewrites its channel
 name. Pusher rejects client-event sends on encrypted channels even after a successful subscription.
 
-see example directory for real usage.
+### Run the bundled example
+
+The [example](./example) links to the local `cycle-pusher` package. From the repository root,
+install dependencies and build the library to generate `dist/index.js` before starting the example.
+
+```sh
+npm ci
+npm run build
+cd example
+npm ci
+npm start
+```
+
+Open `http://localhost:4444` to view the example. To build the example bundle without starting
+the development server, run `npm run build` from `example` after completing the installation steps.
 
 ### Lint
 
