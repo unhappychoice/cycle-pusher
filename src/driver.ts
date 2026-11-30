@@ -16,7 +16,7 @@ export const makePusherDriver = (
                 const failure = sendPayload(socket, payload);
                 if (failure) onSendFailure?.(failure);
             },
-            error: (_) => {},
+            error: () => {},
             complete: () => {}
         });
         return new MainPusherSource(socket);
