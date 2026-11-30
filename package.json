@@ -8,6 +8,7 @@
     "build": "tsc",
     "lint": "oxlint -c .oxlintrc.json src example",
     "watch": "tsc --watch",
+    "test": "npm run build && node --test test/*.test.js",
     "format": "prettier --write \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\"",
     "format:check": "prettier --check \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\""
   },

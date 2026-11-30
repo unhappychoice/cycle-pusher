@@ -13,13 +13,15 @@ const startDevServer = async () => {
   await ctx.watch();
   console.log('Watching for changes...');
 
+  const host = '127.0.0.1';
   const {port} = await ctx.serve({
     servedir: '.',
+    host,
     port: 4444,
     fallback: 'index.html',
   });
 
-  console.log(`Dev server running at http://localhost:${port}`);
+  console.log(`Dev server running at http://${host}:${port}`);
 };
 
 startDevServer().catch((err) => {
