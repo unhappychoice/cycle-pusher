@@ -16,7 +16,7 @@ export const makePusherDriver = (
                     socket.channel(payload.channelName).trigger(payload.eventName, payload.data);
                 }
             },
-            error: (_) => {},
+            error: () => {},
             complete: () => {}
         });
         return new MainPusherSource(socket);
