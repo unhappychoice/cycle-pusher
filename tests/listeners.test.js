@@ -154,6 +154,36 @@ test("reconnect drops cancelled pending subscriptions while retaining active cha
     await flushStops();
 });
 
+test("authorization failure removes only channels whose pending subscriptions are still cancelled", async () => {
+    const authorizations = new Map();
+    const pusher = new OfflinePusher("test", {
+        cluster: "mt1",
+        channelAuthorization: {
+            customHandler: ({ channelName }, callback) => authorizations.set(channelName, callback)
+        }
+    });
+    const source = new MainPusherSource(pusher);
+    pusher.changeState("connected");
+
+    const abandoned$ = source.select("private-abandoned", "message");
+    const resumed$ = source.select("private-resumed", "pusher:subscription_error");
+    const outbound$ = source.select("private-outbound", "message");
+    [abandoned$, resumed$, outbound$].map(listen).forEach(listener => listener.stop());
+    await flushStops();
+    assert.equal(pusher.channel("private-abandoned").subscriptionCancelled, true);
+
+    const resumed = listen(resumed$);
+    source.send({ channelName: "private-outbound", eventName: "client-message", data: "hello" });
+    authorizations.forEach(callback => callback(new Error("Authorization failed"), null));
+
+    assert.equal(pusher.channel("private-abandoned"), undefined);
+    assert.deepEqual(resumed.values, [{ type: "AuthError", error: "Authorization failed" }]);
+    assert.ok(pusher.channel("private-resumed"));
+    assert.ok(pusher.channel("private-outbound"));
+    resumed.stop();
+    await flushStops();
+});
+
 test("outbound use retains the channel after receive teardown", async () => {
     const pusher = createPusher();
     const source = new MainPusherSource(pusher);

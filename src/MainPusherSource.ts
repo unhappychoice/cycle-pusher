@@ -98,8 +98,23 @@ export class MainPusherSource implements PusherSource {
         if (this.outboundChannels.has(channelName)) return;
 
         const channel = this.pusher.channel(channelName);
-        if (channel?.subscriptionPending) this.cancelledChannels.add(channel);
+        if (channel?.subscriptionPending) this.watchCancelledChannel(channel);
         this.pusher.unsubscribe(channelName);
+    }
+
+    private watchCancelledChannel(channel: ReturnType<Pusher["channel"]>): void {
+        if (this.cancelledChannels.has(channel)) return;
+
+        const event = "pusher:subscription_error";
+        const cleanup = () => {
+            channel.unbind(event, cleanup);
+            this.cancelledChannels.delete(channel);
+            if (channel.subscriptionCancelled && this.pusher.channel(channel.name) === channel) {
+                this.pusher.unsubscribe(channel.name);
+            }
+        };
+        this.cancelledChannels.add(channel);
+        channel.bind(event, cleanup);
     }
 
     private removeCancelledChannels(): void {
