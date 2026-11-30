@@ -6,6 +6,7 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc",
+    "lint": "oxlint -c .oxlintrc.json src example",
     "test": "npm run build && node --test test/isolation.test.js",
     "watch": "tsc --watch"
   },
@@ -33,6 +34,7 @@
   },
   "devDependencies": {
     "@cycle/run": "5.x",
+    "oxlint": "^1.95.0",
     "typescript": "^7.0.2",
     "xstream": "^11.*"
   }
