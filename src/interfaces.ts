@@ -1,6 +1,7 @@
-import Stream from "xstream";
+import Stream, {MemoryStream} from "xstream";
 
 export interface PusherSource {
+    connectionState(): MemoryStream<ConnectionState>;
     select(channelName: string, eventName: string): Stream<any>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
@@ -8,6 +9,9 @@ export interface PusherSource {
     isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
     isolateSource(source: PusherSource, scope: string): PusherSource;
 }
+
+export type ConnectionState =
+    "initialized" | "connecting" | "connected" | "unavailable" | "failed" | "disconnected";
 
 export interface PayloadOutput {
     channelName: string;

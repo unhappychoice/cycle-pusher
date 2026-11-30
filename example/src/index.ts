@@ -14,9 +14,16 @@ interface Sinks {
 }
 
 function main(sources: Sources): Sinks {
-    const vdom$ = sources.pusher.select("channel1", "event1")
+    const events$ = sources.pusher.select("channel1", "event1")
         .map(content => JSON.stringify(content))
-        .map(content => div(".pusher-event", {}, content));
+        .map(content => [div(".pusher-event", {}, content)])
+        .startWith([]);
+
+    const vdom$ = Stream.combine(sources.pusher.connectionState(), events$)
+        .map(([state, events]) => div([
+            div(".pusher-connection", {attrs: {role: "status"}}, `Connection: ${state}`),
+            ...events
+        ]));
 
     const payload$ = Stream.periodic(1000)
         .mapTo(1)

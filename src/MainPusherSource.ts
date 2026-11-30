@@ -1,10 +1,11 @@
 import Pusher, {PresenceChannel} from "pusher-js";
-import Stream from "xstream";
-import {Member, PayloadInput, PayloadOutput, PusherSource} from "./interfaces";
+import Stream, {Listener, MemoryStream} from "xstream";
+import {ConnectionState, Member, PayloadInput, PayloadOutput, PusherSource} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {isMembershipEvent, MEMBER_ADDED, MEMBER_REMOVED, toMembers} from "./members";
 
 export class MainPusherSource implements PusherSource {
+    private connectionState$: MemoryStream<ConnectionState>;
     private events: Stream<PayloadOutput>;
     private pusher: Pusher;
     private subscriptions: string[] = [];
@@ -12,6 +13,11 @@ export class MainPusherSource implements PusherSource {
     constructor(pusher: Pusher) {
         this.events = Stream.create<PayloadOutput>();
         this.pusher = pusher;
+        this.connectionState$ = this.observeConnection();
+    }
+
+    public connectionState(): MemoryStream<ConnectionState> {
+        return this.connectionState$;
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
@@ -41,6 +47,21 @@ export class MainPusherSource implements PusherSource {
 
     public isolateSource(source: PusherSource, scope: string): PusherSource {
         return isolatePusherSource(source, scope);
+    }
+
+    private observeConnection(): MemoryStream<ConnectionState> {
+        const connection = this.pusher.connection;
+        let listener: Listener<ConnectionState>;
+        const onStateChange = ({current}: {current: ConnectionState}) => listener.next(current);
+
+        return Stream.createWithMemory<ConnectionState>({
+            start: nextListener => {
+                listener = nextListener;
+                connection.bind("state_change", onStateChange);
+                listener.next(connection.state as ConnectionState);
+            },
+            stop: () => connection.unbind("state_change", onStateChange)
+        });
     }
 
     private channelEvents(channelName: string): Stream<PayloadOutput> {

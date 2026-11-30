@@ -12,11 +12,15 @@ cycle-pusher is pusher client for [cycle.js](https://cycle.js.org/)
 const makePusherDriver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
 
 interface PusherSource {
+    connectionState(): MemoryStream<ConnectionState>;
     select(channelName: string, eventName: string): Stream<any>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
 }
+
+type ConnectionState =
+    "initialized" | "connecting" | "connected" | "unavailable" | "failed" | "disconnected";
 
 interface Member {
     id: string;
@@ -66,6 +70,17 @@ run(main, {
 });
 
 ```
+
+### Connection state
+
+`sources.pusher.connectionState()` emits the current
+[Pusher connection state](https://pusher.com/docs/channels/using_channels/connection/#connection-states)
+as soon as you subscribe, then emits the current state on each transition.
+Listeners, including those in isolated components, share the same stream and receive the latest state on subscription.
+Pusher uses `connecting` for connection attempts, including reconnection attempts.
+
+Individual channel subscriptions can still be pending when the client reaches `connected`.
+Listen for `pusher:subscription_succeeded` on a channel to observe when its subscription is ready.
 
 ### Presence channels
 
