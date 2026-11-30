@@ -119,3 +119,25 @@ test("a presence selector reads the current roster after all listeners stop", as
     channel.emit(MEMBER_REMOVED);
     assert.deepEqual(observe(selector).values, [[]]);
 });
+
+test("a presence selector replays its latest roster to a later listener", () => {
+    const roster = {alice: "Alice"};
+    const channel = presenceChannel(roster);
+    const source = sourceFor({"presence-room": channel});
+    const selector = source.selectMembers("presence-room");
+    const first = observe(selector);
+    const alice = {id: "alice", info: "Alice"};
+    const bob = {id: "bob", info: "Bob"};
+
+    roster.bob = "Bob";
+    channel.emit(MEMBER_ADDED);
+    const second = observe(selector);
+    assert.deepEqual(second.values, [[alice, bob]]);
+    assert.equal(channel.enumerations, 2);
+
+    delete roster.alice;
+    channel.emit(MEMBER_REMOVED);
+    assert.deepEqual(first.values, [[alice], [alice, bob], [bob]]);
+    assert.deepEqual(second.values, [[alice, bob], [bob]]);
+    assert.equal(channel.enumerations, 3);
+});
