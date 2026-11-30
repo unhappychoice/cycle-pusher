@@ -55,11 +55,11 @@ export class MainPusherSource implements PusherSource {
     }
 
     private bindChannel(channelName: string) {
-        if(this.subscriptions.indexOf(channelName) !== -1) return;
+        if (this.subscriptions.indexOf(channelName) !== -1) return;
         const channel = this.pusher.subscribe(channelName);
 
         channel.bind_global((eventName: string, data: any) => {
-            this.events.shamefullySendNext({ channelName, eventName, data })
+            this.events.shamefullySendNext({channelName, eventName, data});
         });
 
         this.subscriptions.push(channelName);

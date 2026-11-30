@@ -14,7 +14,7 @@ const startDevServer = async () => {
   console.log('Watching for changes...');
 
   const host = '127.0.0.1';
-  const { port } = await ctx.serve({
+  const {port} = await ctx.serve({
     servedir: '.',
     host,
     port: 4444,
