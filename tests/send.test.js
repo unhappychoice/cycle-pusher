@@ -106,7 +106,7 @@ test("reports a synchronous send to a channel that has not been registered", () 
     assert.deepEqual(errors, [{payload, reason: "channel-not-registered"}]);
 });
 
-test("sends a synchronous retry after the remaining queued events", () => {
+test("sends a synchronous retry after the remaining queued events", async () => {
     const {sink, source, channel, errors} = setup();
     const second = {...payload, data: {id: 2}};
     const third = {...payload, data: {id: 3}};
@@ -121,8 +121,27 @@ test("sends a synchronous retry after the remaining queued events", () => {
 
     succeed(channel);
 
+    await new Promise(resolve => setTimeout(resolve, 0));
     assert.deepEqual(channel.sent, [payload, second, third, payload].map(event => [event.eventName, event.data]));
     assert.deepEqual(errors, [{payload, reason: "trigger-rejected"}]);
+});
+
+test("yields between batches when synchronous retries keep being rejected", async () => {
+    const {sink, source, channel, errors} = setup();
+    channel.trigger = () => false;
+    source.selectSendErrors(payload.channelName).addListener({
+        next: error => {
+            if (errors.length < 3) sink.shamefullySendNext(error.payload);
+        }
+    });
+    sink.shamefullySendNext(payload);
+
+    succeed(channel);
+    assert.equal(errors.length, 1);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(errors.length, 2);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(errors, Array(3).fill({payload, reason: "trigger-rejected"}));
 });
 
 test("reports queued sends when the connection becomes unavailable", () => {

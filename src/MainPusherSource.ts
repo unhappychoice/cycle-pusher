@@ -4,6 +4,8 @@ import {Member, PayloadInput, PayloadOutput, PusherSource, SendError} from "./in
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {isMembershipEvent, MEMBER_ADDED, MEMBER_REMOVED, SUBSCRIPTION_SUCCEEDED, toMembers} from "./members";
 
+declare function setTimeout(callback: () => void, delay: number): unknown;
+
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
 
 export class MainPusherSource implements PusherSource {
@@ -112,13 +114,26 @@ export class MainPusherSource implements PusherSource {
 
         this.draining.add(channelName);
         try {
-            while (this.pending.get(channelName) === queued && queued.length) {
+            const batchSize = queued.length;
+            for (let sent = 0; sent < batchSize && this.pending.get(channelName) === queued; sent++) {
                 this.trigger(channel, queued.shift()!);
             }
         } finally {
-            this.draining.delete(channelName);
             if (this.pending.get(channelName) === queued && !queued.length) this.pending.delete(channelName);
+            this.continueDrain(channel, channelName);
         }
+    }
+
+    private continueDrain(channel: Channel, channelName: string): void {
+        if (!this.pending.has(channelName)) {
+            this.draining.delete(channelName);
+            return;
+        }
+
+        setTimeout(() => {
+            this.draining.delete(channelName);
+            if (channel.subscribed && !this.connectionUnavailable()) this.drain(channel, channelName);
+        }, 0);
     }
 
     private failSubscription(channelName: string, cause: unknown): void {

@@ -93,7 +93,9 @@ available. Attach a listener before sending to observe every failure.
 | `trigger-rejected` | Pusher returned `false` when the driver attempted the send. |
 | `trigger-error` | Pusher threw while attempting the send. |
 
-Failed sends are removed from the queue. An accepted trigger indicates local transport
+Failed sends are removed from the queue. Sends added while the queue is draining,
+including synchronous retries from an error listener, are processed in a later
+batch after the earlier sends. An accepted trigger indicates local transport
 acceptance. The driver has no delivery acknowledgement from the server.
 
 ### Presence channels
