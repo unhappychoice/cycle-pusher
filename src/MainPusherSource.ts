@@ -23,8 +23,9 @@ export class MainPusherSource implements PusherSource {
     public selectMembers(channelName: string): Stream<Member[]> {
         const changes$ = this.channelEvents(channelName).filter(event => isMembershipEvent(event.eventName));
 
-        return Stream.merge(this.alreadySubscribed(channelName), changes$)
-            .map(() => toMembers((this.pusher.channel(channelName) as PresenceChannel).members));
+        return Stream.merge(this.alreadySubscribed(channelName), changes$).map(() =>
+            toMembers((this.pusher.channel(channelName) as PresenceChannel).members)
+        );
     }
 
     public selectMemberAdded(channelName: string): Stream<Member> {
@@ -54,11 +55,11 @@ export class MainPusherSource implements PusherSource {
     }
 
     private bindChannel(channelName: string) {
-        if(this.subscriptions.indexOf(channelName) !== -1) return;
+        if (this.subscriptions.indexOf(channelName) !== -1) return;
         const channel = this.pusher.subscribe(channelName);
 
         channel.bind_global((eventName: string, data: any) => {
-            this.events.shamefullySendNext({ channelName, eventName, data })
+            this.events.shamefullySendNext({channelName, eventName, data});
         });
 
         this.subscriptions.push(channelName);

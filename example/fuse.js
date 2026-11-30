@@ -13,7 +13,7 @@ const startDevServer = async () => {
   await ctx.watch();
   console.log('Watching for changes...');
 
-  const { port } = await ctx.serve({
+  const {port} = await ctx.serve({
     servedir: '.',
     port: 4444,
     fallback: 'index.html',

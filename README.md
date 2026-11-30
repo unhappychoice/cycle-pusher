@@ -108,9 +108,10 @@ authorization endpoint has to accept the scoped names.
 
 see example directory for real usage.
 
-### Lint
+### Lint and formatting
 
 After `npm ci`, run `npm run lint` to check the library and example source files.
+Run `npm run format:check` to check formatting or `npm run format` to apply it.
 
 ### License
 
