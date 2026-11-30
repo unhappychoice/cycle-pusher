@@ -8,8 +8,8 @@ const root = join(__dirname, "..");
 const readme = readFileSync(join(root, "README.md"), "utf8");
 
 function snippet(heading) {
-    const section = readme.split(`### ${heading}\n`)[1];
-    const code = section?.match(/^\s*```typescript\n([\s\S]*?)\n```/);
+    const section = readme.split(`### ${heading}\n`)[1]?.split(/^#{1,3} /m)[0];
+    const code = section?.match(/^```typescript\n([\s\S]*?)\n```$/m);
     assert.ok(code, `Missing TypeScript snippet under "${heading}"`);
     return code[1];
 }

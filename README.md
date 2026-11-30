@@ -46,6 +46,8 @@ export interface PayloadInput {
 
 ### Usage
 
+Replace `YOUR_APP_KEY` and `YOUR_APP_CLUSTER` with the key and cluster for the same Pusher Channels app. Set those values in `example/src/index.ts` to run the bundled example.
+
 ```typescript
 import {run} from "@cycle/run";
 import {makePusherDriver, type PusherSource} from "cycle-pusher";
@@ -117,6 +119,10 @@ Nested isolation stacks the scopes from the outside in (`outer.inner.messages`).
 authorization endpoint has to accept the scoped names.
 
 see example directory for real usage.
+
+### Lint
+
+After `npm ci`, run `npm run lint` to check the library and example source files.
 
 ### License
 
