@@ -8,7 +8,8 @@
     "build": "tsc",
     "test": "npm run build && node --test test/*.test.cjs",
     "lint": "oxlint -c .oxlintrc.json src example",
-    "watch": "tsc --watch"
+    "watch": "tsc --watch",
+    "test": "npm run build && node --test test/*.test.js"
   },
   "repository": {
     "type": "git",
