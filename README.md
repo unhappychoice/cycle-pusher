@@ -119,6 +119,10 @@ npm start
 Open `http://localhost:4444` to view the example. To build the example bundle without starting
 the development server, run `npm run build` from `example` after completing the installation steps.
 
+### Lint
+
+After `npm ci`, run `npm run lint` to check the library and example source files.
+
 ### License
 
 see [LICENSE](./LICENSE)
