@@ -105,6 +105,10 @@ authorization endpoint has to accept the scoped names.
 
 see example directory for real usage.
 
+### Lint
+
+After `npm ci`, run `npm run lint` to check the library and example source files.
+
 ### License
 
 see [LICENSE](./LICENSE)
