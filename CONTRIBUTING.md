@@ -21,12 +21,13 @@ From the repository root, run:
 
 ```sh
 npm run lint
-npm run build
+npm test
 npm --prefix example test
 npm --prefix example run build
 ```
 
-Lint covers the library and example source. The example test verifies Pusher
+Lint covers the library and example source. `npm test` builds the library and
+runs its tests. The example test verifies Pusher
 connection setup with a mocked connection, so it needs no Pusher account.
 The example build checks that the browser bundle can be generated.
 
