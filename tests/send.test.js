@@ -144,6 +144,25 @@ test("yields between batches when synchronous retries keep being rejected", asyn
     assert.deepEqual(errors, Array(3).fill({payload, reason: "trigger-rejected"}));
 });
 
+test("yields between batches when immediate sends are retried synchronously", async () => {
+    const {sink, source, socket, channel, errors} = setup();
+    socket.connection.state = "connected";
+    succeed(channel);
+    channel.trigger = () => false;
+    source.selectSendErrors(payload.channelName).addListener({
+        next: error => {
+            if (errors.length < 3) sink.shamefullySendNext(error.payload);
+        }
+    });
+
+    sink.shamefullySendNext(payload);
+    assert.equal(errors.length, 1);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(errors.length, 2);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(errors, Array(3).fill({payload, reason: "trigger-rejected"}));
+});
+
 test("reports queued sends when the connection becomes unavailable", () => {
     const {sink, socket, channel, errors} = setup();
     sink.shamefullySendNext(payload);

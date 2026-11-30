@@ -46,16 +46,12 @@ export class MainPusherSource implements PusherSource {
             this.report({payload, reason: "channel-not-registered"});
         } else if (this.connectionUnavailable()) {
             this.report({payload, reason: "connection-unavailable", cause: this.pusher.connection.state});
-        } else if (channel.subscribed && queued) {
-            queued.push(payload);
-            this.drain(channel, payload.channelName);
-        } else if (channel.subscribed) {
-            this.trigger(channel, payload);
-        } else if (this.pusher.connection.state === "connected" && !channel.subscriptionPending) {
+        } else if (!channel.subscribed && this.pusher.connection.state === "connected" && !channel.subscriptionPending) {
             this.report({payload, reason: "subscription-error"});
         } else {
             if (queued) queued.push(payload);
             else this.pending.set(payload.channelName, [payload]);
+            if (channel.subscribed) this.drain(channel, payload.channelName);
         }
     }
 
