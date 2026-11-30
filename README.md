@@ -87,10 +87,35 @@ function main(sources) {
 
 Subscribing to a presence channel requires an authorization endpoint (see `channelAuthorization` in the pusher options).
 
+### Encrypted channels
+
+Install `tweetnacl` in your application (`npm install tweetnacl`) and pass it as `nacl` to
+`makePusherDriver`. The driver uses the default `pusher-js` entry point, which requires this
+option to subscribe to `private-encrypted-` channels.
+
+```typescript
+import {makePusherDriver} from "cycle-pusher";
+import * as nacl from "tweetnacl";
+
+const pusher = makePusherDriver("YOUR_APP_KEY", {
+    cluster: "YOUR_APP_CLUSTER",
+    nacl,
+    channelAuthorization: {
+        endpoint: "/pusher/auth",
+        transport: "ajax"
+    }
+});
+```
+
+Register `pusher` as the driver in `run`, then receive server-published events with
+`sources.pusher.select("private-encrypted-messages", "new")`. The authorization endpoint must
+check access to the requested channel and return both `auth` and `shared_secret` using an
+encryption-enabled Pusher server SDK. See [Pusher's encrypted channel setup](https://pusher.com/docs/channels/using_channels/encrypted-channels/).
+
 ### Isolation
 
 The source supports [`@cycle/isolate`](https://cycle.js.org/api/isolate.html). An isolated component gets
-its own channel namespace: the scope is put in front of every channel name it selects or triggers on,
+its own channel namespace. The scope is put in front of every channel name it selects or passes to the sink,
 separated by a `.`. Pusher's `private-`, `private-encrypted-` and `presence-` prefixes stay at the front,
 so the channel type does not change.
 
@@ -99,12 +124,16 @@ const chat = isolate(Chat, "room1");
 
 // Inside Chat:
 sources.pusher.select("messages", "new");                   // listens on "room1.messages"
+sources.pusher.select("private-encrypted-messages", "new"); // listens on "private-encrypted-room1.messages"
 sources.pusher.select("presence-members", "pusher:member_added"); // listens on "presence-room1.members"
 // A sink payload with channelName "private-messages" triggers on "private-room1.messages"
 ```
 
 Nested isolation stacks the scopes from the outside in (`outer.inner.messages`). Your channel
-authorization endpoint has to accept the scoped names.
+authorization endpoint must authorize the scoped channel name, such as
+`private-encrypted-room1.messages`. With encryption and authorization configured, an isolated
+component can receive events on this channel. Scoping a sink payload only rewrites its channel
+name. Pusher rejects client-event sends on encrypted channels even after a successful subscription.
 
 see example directory for real usage.
 
