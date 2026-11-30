@@ -7,10 +7,14 @@ import {isMembershipEvent, MEMBER_ADDED, MEMBER_REMOVED, toMembers} from "./memb
 export class MainPusherSource implements PusherSource {
     private receivers = new Map<string, ChannelReceivers>();
     private outboundChannels = new Set<string>();
+    private cancelledChannels = new WeakSet<ReturnType<Pusher["channel"]>>();
     private pusher: Pusher;
 
     constructor(pusher: Pusher) {
         this.pusher = pusher;
+        const cleanup = () => this.removeCancelledChannels();
+        pusher.connection.bind("connecting", cleanup);
+        pusher.connection.bind("disconnected", cleanup);
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
@@ -90,7 +94,20 @@ export class MainPusherSource implements PusherSource {
 
         this.receivers.delete(channelName);
         receivers.unbind();
-        if (!this.outboundChannels.has(channelName)) this.pusher.unsubscribe(channelName);
+        if (this.outboundChannels.has(channelName)) return;
+
+        const channel = this.pusher.channel(channelName);
+        if (channel?.subscriptionPending) this.cancelledChannels.add(channel);
+        this.pusher.unsubscribe(channelName);
+    }
+
+    private removeCancelledChannels(): void {
+        // Pusher resets pending subscriptions before these connection callbacks run.
+        this.pusher.allChannels().forEach(channel => {
+            if (this.cancelledChannels.has(channel) && channel.subscriptionCancelled) {
+                this.pusher.unsubscribe(channel.name);
+            }
+        });
     }
 }
 

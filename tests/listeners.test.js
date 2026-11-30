@@ -1,11 +1,13 @@
 const assert = require("node:assert/strict");
 const {test} = require("node:test");
 const {setTimeout: delay} = require("node:timers/promises");
+const Pusher = require("pusher-js");
 const {MainPusherSource} = require("../dist/MainPusherSource");
 
 function createPusher() {
     const channels = new Map();
     return {
+        connection: { bind() {} },
         channel: name => channels.get(name),
         subscribe(name) {
             if (!channels.has(name)) {
@@ -32,6 +34,22 @@ function createPusher() {
             else channels.delete(name);
         }
     };
+}
+
+class OfflinePusher extends Pusher {
+    sent = [];
+
+    connect() {}
+
+    send_event(event, data) {
+        this.sent.push([event, data]);
+        return true;
+    }
+
+    changeState(state) {
+        this.connection.state = state;
+        this.connection.emit(state);
+    }
 }
 
 function listen(stream) {
@@ -103,6 +121,36 @@ test("listening again reinstates a cancelled pending subscription", async () => 
     channel.emit("message", "back");
     assert.deepEqual(restarted.values, ["back"]);
     restarted.stop();
+    await flushStops();
+});
+
+test("reconnect drops cancelled pending subscriptions while retaining active channels", async () => {
+    const pusher = new OfflinePusher("test", { cluster: "mt1" });
+    const source = new MainPusherSource(pusher);
+    pusher.changeState("connected");
+
+    const abandoned = listen(source.select("abandoned", "message"));
+    const resumed$ = source.select("resumed", "message");
+    const resumed = listen(resumed$);
+    const outbound = listen(source.select("outbound", "message"));
+    abandoned.stop();
+    resumed.stop();
+    outbound.stop();
+    await flushStops();
+    assert.equal(pusher.channel("abandoned").subscriptionCancelled, true);
+
+    const listening = listen(resumed$);
+    source.send({ channelName: "outbound", eventName: "client-message", data: "hello" });
+    pusher.sent.length = 0;
+    pusher.changeState("connecting");
+    pusher.changeState("connected");
+
+    assert.equal(pusher.channel("abandoned")?.name, undefined);
+    const subscriptions = pusher.sent
+        .filter(([event]) => event === "pusher:subscribe")
+        .map(([, data]) => data.channel);
+    assert.deepEqual(subscriptions.sort(), ["outbound", "resumed"]);
+    listening.stop();
     await flushStops();
 });
 
