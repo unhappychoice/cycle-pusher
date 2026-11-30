@@ -6,10 +6,9 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --experimental-test-module-mocks --experimental-test-coverage --test-coverage-include=\"dist/**/*.js\" --test-coverage-lines=77 --test \"test/**/*.test.js\"",
+    "test": "npm run build && node --experimental-test-module-mocks --experimental-test-coverage \"--test-coverage-include=dist/**/*.js\" --test-coverage-lines=77 --test \"test/**/*.test.js\"",
     "lint": "oxlint -c .oxlintrc.json src example",
-    "watch": "tsc --watch",
-    "test": "npm run build && node --test test/*.test.js"
+    "watch": "tsc --watch"
   },
   "repository": {
     "type": "git",
