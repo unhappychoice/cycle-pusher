@@ -26,6 +26,7 @@ class FakeChannel {
 }
 
 class FakePusher {
+    static isReady = true;
     static instances = [];
     channels = new Map();
     disconnectCount = 0;

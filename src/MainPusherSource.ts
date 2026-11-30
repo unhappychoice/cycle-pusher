@@ -21,6 +21,11 @@ export class MainPusherSource implements PusherSource {
         this.sinkSubscription.unsubscribe();
         this.channelCleanups.forEach(unbind => unbind());
         this.channelCleanups.clear();
+        // Pusher.ready() connects every registered client, even after disconnect().
+        if (!Pusher.isReady) {
+            const index = Pusher.instances.indexOf(this.pusher);
+            if (index !== -1) Pusher.instances.splice(index, 1);
+        }
         this.pusher.disconnect();
         this.events.shamefullySendComplete();
     }
