@@ -5,10 +5,28 @@ export const SUBSCRIPTION_SUCCEEDED = "pusher:subscription_succeeded";
 export const MEMBER_ADDED = "pusher:member_added";
 export const MEMBER_REMOVED = "pusher:member_removed";
 
-const MEMBERSHIP_EVENTS = [SUBSCRIPTION_SUCCEEDED, MEMBER_ADDED, MEMBER_REMOVED];
+export const isMemberEvent = (eventName: string): boolean =>
+    eventName === MEMBER_ADDED || eventName === MEMBER_REMOVED;
 
 export const isMembershipEvent = (eventName: string): boolean =>
-    MEMBERSHIP_EVENTS.indexOf(eventName) !== -1;
+    eventName === SUBSCRIPTION_SUCCEEDED || isMemberEvent(eventName);
+
+export const toMember = ({id, info}: Member): Member => ({ id, info: cloneInfo(info) });
 
 export const toMembers = (members: Members): Member[] =>
-    Object.keys(members.members).map(id => ({ id, info: members.members[id] }));
+    Object.keys(members.members).map(id => toMember({ id, info: members.members[id] }));
+
+// Pusher sends member info as JSON values and may omit it.
+const cloneInfo = (info: any): any => {
+    if (info === null || typeof info !== "object") return info;
+    if (Array.isArray(info)) return info.map(cloneInfo);
+
+    const copy = {};
+    Object.keys(info).forEach(key => Object.defineProperty(copy, key, {
+        value: cloneInfo(info[key]),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+    }));
+    return copy;
+};
