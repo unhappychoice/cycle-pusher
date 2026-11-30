@@ -27,7 +27,8 @@ export class MainPusherSource implements PusherSource {
         const changes$ = this.channelEvents(channelName).filter(event => isMembershipEvent(event.eventName));
 
         return Stream.merge(changes$, this.alreadySubscribed(channelName))
-            .map(() => toMembers((this.pusher.channel(channelName) as PresenceChannel).members));
+            .map(() => toMembers((this.pusher.channel(channelName) as PresenceChannel).members))
+            .remember();
     }
 
     public selectMemberAdded(channelName: string): Stream<Member> {

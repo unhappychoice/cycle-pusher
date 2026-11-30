@@ -203,4 +203,12 @@ test("outbound-only channels have no receive binding and presence listeners get 
     joined.stop();
     await flushStops();
     assert.equal(channel.callbacks.size, 0);
+
+    delete channel.members.members.alice;
+    const restarted = listen(members$);
+    assert.deepEqual(restarted.values, [[bob]]);
+    assert.equal(channel.callbacks.size, 1);
+    restarted.stop();
+    await flushStops();
+    assert.equal(channel.callbacks.size, 0);
 });

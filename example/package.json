@@ -20,7 +20,7 @@
   "scripts": {
     "start": "node fuse.js",
     "build": "node build.js",
-    "test": "node --test startup.test.js"
+    "test": "node --test"
   },
   "author": "unhappychoice",
   "license": "MIT",
