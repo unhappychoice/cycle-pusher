@@ -9,7 +9,7 @@ cycle-pusher is pusher client for [cycle.js](https://cycle.js.org/)
 
 ### Types
 ```typescript
-const makePusherDirver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
+const makePusherDriver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
 
 interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
@@ -43,7 +43,8 @@ interface PayloadInput {
    authenticate the caller, check access to the channel, and return the signed authorization
    response for the POSTed `socket_id` and `channel_name`. Keep the app secret on the server.
    See the [Pusher authorization guide](https://pusher.com/docs/channels/server_api/authorizing-users/).
-3. Set your app key, cluster, and authorization endpoint below. The relative endpoint assumes
+3. Replace `YOUR_APP_KEY` and `YOUR_APP_CLUSTER` with values from the same Pusher Channels
+   app, and set the authorization endpoint below. The relative endpoint assumes
    the page and auth route share an origin. For a separate auth server, use its full URL and
    allow the page's origin via CORS. For header-based authentication, configure
    `channelAuthorization.headers` (for example, with a user access token).
