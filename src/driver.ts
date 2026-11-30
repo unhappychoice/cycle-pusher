@@ -15,7 +15,7 @@ export const makePusherDriver = (
             next: (payload) => {
                 if (payload) source.send(payload);
             },
-            error: (_) => {},
+            error: () => {},
             complete: () => {}
         });
         return source;
