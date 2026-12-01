@@ -15,10 +15,16 @@ Install the published npm package and its peer dependencies in your Cycle.js pro
 npm install cycle-pusher@2.0.9 @cycle/run@3 xstream@11
 ```
 
-The published `2.0.9` package requires `@cycle/run` 3.x. The current source in this
-repository targets `@cycle/run` 5.x.
+The published `2.0.9` package requires `@cycle/run` 3.x and supports the basic
+send and receive example below. [Presence selectors](#presence-channels) and
+[channel namespace isolation](#isolation) require a [build from source](#build-from-source),
+which targets `@cycle/run` 5.x.
 
 ### Types
+
+The types below describe the current source. In npm `2.0.9`, `select` is the only
+selector on `PusherSource`.
+
 ```typescript
 const makePusherDriver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
 
@@ -80,6 +86,9 @@ run(main, {
 
 ### Presence channels
 
+The presence selectors require a [build from source](#build-from-source).
+The published npm package `2.0.9` does not expose these methods.
+
 `selectMembers`, `selectMemberAdded` and `selectMemberRemoved` observe the members of a
 [presence channel](https://pusher.com/docs/channels/using_channels/presence-channels/).
 
@@ -100,6 +109,9 @@ Subscribing to a presence channel requires an authorization endpoint (see `chann
 
 ### Isolation
 
+Channel namespace isolation requires a [build from source](#build-from-source).
+With npm `2.0.9`, the isolation hooks leave channel names unchanged.
+
 The source supports [`@cycle/isolate`](https://cycle.js.org/api/isolate.html). An isolated component gets
 its own channel namespace: the scope is put in front of every channel name it selects or triggers on,
 separated by a `.`. Pusher's `private-`, `private-encrypted-` and `presence-` prefixes stay at the front,
@@ -117,14 +129,22 @@ sources.pusher.select("presence-members", "pusher:member_added"); // listens on 
 Nested isolation stacks the scopes from the outside in (`outer.inner.messages`). Your channel
 authorization endpoint has to accept the scoped names.
 
-### Run the bundled example
+### Build from source
 
-The [example](./example) links to the local `cycle-pusher` package. From the repository root,
-install dependencies and build the library to generate `dist/index.js` before starting the example.
+With Node.js 24, run these commands from the repository root to install dependencies
+and generate `dist/index.js`:
 
 ```sh
 npm ci
 npm run build
+```
+
+### Run the bundled example
+
+The [example](./example) links to the local `cycle-pusher` package. After
+[building from source](#build-from-source), run these commands from the repository root:
+
+```sh
 cd example
 npm ci
 npm start
