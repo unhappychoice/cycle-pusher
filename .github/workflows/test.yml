@@ -19,3 +19,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - run: npm ci
+        working-directory: example
+      - run: npm test
+        working-directory: example
