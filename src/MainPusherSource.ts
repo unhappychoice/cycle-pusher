@@ -8,10 +8,12 @@ export class MainPusherSource implements PusherSource {
     private events: Stream<PayloadOutput>;
     private pusher: Pusher;
     private subscriptions: string[] = [];
+    private channelResets$: Stream<void>;
 
     constructor(pusher: Pusher) {
         this.events = Stream.create<PayloadOutput>();
         this.pusher = pusher;
+        this.channelResets$ = this.observeChannelResets();
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
@@ -23,9 +25,15 @@ export class MainPusherSource implements PusherSource {
     public selectMembers(channelName: string): Stream<Member[]> {
         const changes$ = this.channelEvents(channelName).filter(event => isMembershipEvent(event.eventName));
 
-        return Stream.merge(this.alreadySubscribed(channelName), changes$)
-            .map(() => toMembers((this.pusher.channel(channelName) as PresenceChannel).members))
-            .remember();
+        const snapshots$ = Stream.merge(changes$, Stream.of(null))
+            .map(() => this.pusher.channel(channelName) as PresenceChannel)
+            .filter(channel => channel.subscribed)
+            .map(channel => toMembers(channel.members));
+
+        return Stream.merge(
+            this.channelResets$.map((): Member[] => []),
+            snapshots$
+        ).remember();
     }
 
     public selectMemberAdded(channelName: string): Stream<Member> {
@@ -50,8 +58,17 @@ export class MainPusherSource implements PusherSource {
         return this.events.filter(event => event.channelName == channelName);
     }
 
-    private alreadySubscribed(channelName: string): Stream<any> {
-        return Stream.of(null).filter(() => this.pusher.channel(channelName).subscribed);
+    private observeChannelResets(): Stream<void> {
+        const resetEvents = ["connecting", "disconnected"];
+        let reset: () => void;
+
+        return Stream.create<void>({
+            start: listener => {
+                reset = () => listener.next(undefined);
+                resetEvents.forEach(event => this.pusher.connection.bind(event, reset));
+            },
+            stop: () => resetEvents.forEach(event => this.pusher.connection.unbind(event, reset))
+        });
     }
 
     private bindChannel(channelName: string) {
