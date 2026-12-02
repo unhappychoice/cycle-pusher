@@ -91,6 +91,10 @@ run(main, {
 
 ### Send failures
 
+The `onSendFailure` callback and `SendFailure` type are available when you
+[build the current source](#build-from-source). The published npm package `2.0.9`
+accepts two arguments in `makePusherDriver`.
+
 Pass an optional callback to `makePusherDriver` to receive a `SendFailure` for each failed
 send. Each failure contains the outgoing `payload` and a `reason`.
 
