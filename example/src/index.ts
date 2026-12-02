@@ -1,5 +1,5 @@
-import {run} from '@cycle/run';
-import {div, DOMSource, makeDOMDriver, VNode} from '@cycle/dom';
+import {run} from "@cycle/run";
+import {div, DOMSource, makeDOMDriver, VNode} from "@cycle/dom";
 import Stream from "xstream";
 import {makePusherDriver, PayloadInput, PusherSource} from "cycle-pusher";
 
@@ -14,7 +14,8 @@ interface Sinks {
 }
 
 function main(sources: Sources): Sinks {
-    const vdom$ = sources.pusher.select("channel1", "event1")
+    const vdom$ = sources.pusher
+        .select("channel1", "event1")
         .map(content => JSON.stringify(content))
         .map(content => div(".pusher-event", {}, content));
 
@@ -41,6 +42,6 @@ const config = {
 };
 
 run(main, {
-    DOM: makeDOMDriver('#main-container'),
+    DOM: makeDOMDriver("#main-container"),
     pusher: makePusherDriver(app_key, config)
 });

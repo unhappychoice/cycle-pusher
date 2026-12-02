@@ -19,9 +19,10 @@ export class MainPusherSource implements PusherSource {
 
     public select(channelName: string, eventName: string): Stream<any> {
         const events$ = this.channelEvents(channelName).filter(event => event.eventName == eventName);
-        const selected$ = eventName === SUBSCRIPTION_ERROR
-            ? Stream.merge(events$, this.pendingError(channelName))
-            : events$;
+        const selected$ =
+            eventName === SUBSCRIPTION_ERROR
+                ? Stream.merge(events$, this.pendingError(channelName))
+                : events$;
         return selected$.map(event => event.data);
     }
 
@@ -70,12 +71,12 @@ export class MainPusherSource implements PusherSource {
     }
 
     private bindChannel(channelName: string) {
-        if(this.subscriptions.indexOf(channelName) !== -1) return;
+        if (this.subscriptions.indexOf(channelName) !== -1) return;
         const channel = this.pusher.channels.add(channelName, this.pusher);
         let subscribing = true;
 
         channel.bind_global((eventName: string, data: any) => {
-            const event = { channelName, eventName, data };
+            const event = {channelName, eventName, data};
             if (eventName === SUBSCRIPTION_ERROR && subscribing) {
                 this.pendingErrors.set(channelName, event);
                 return;

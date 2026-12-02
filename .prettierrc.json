@@ -1,0 +1,19 @@
+{
+  "tabWidth": 4,
+  "printWidth": 110,
+  "bracketSpacing": false,
+  "trailingComma": "none",
+  "arrowParens": "avoid",
+  "overrides": [
+    {
+      "files": "example/*.js",
+      "options": {
+        "tabWidth": 2,
+        "printWidth": 80,
+        "singleQuote": true,
+        "trailingComma": "es5",
+        "arrowParens": "always"
+      }
+    }
+  ]
+}
