@@ -95,7 +95,11 @@ test("source disposal unsubscribes from the sink and is idempotent", async () =>
     const sink = Stream.create({start() {}, stop() { stopCount++; }});
     const source = makePusherDriver("test-key", {cluster: "test"})(sink);
     const socket = FakePusher.instances.at(-1);
-    source.select("room", "message");
+    const completed = [];
+    const messages = source.select("room", "message");
+    messages.addListener({complete: () => completed.push("message")});
+    source.select("room", "other").addListener({complete: () => completed.push("other")});
+    const delayed = source.select("room", "delayed");
     const room = socket.channel("room");
     const externalHandler = () => {};
     room.bind_global(externalHandler);
@@ -104,6 +108,9 @@ test("source disposal unsubscribes from the sink and is idempotent", async () =>
     source.dispose();
     source.dispose();
     sink.shamefullySendNext(payload);
+    delayed.addListener({complete: () => completed.push("delayed")});
+    messages.addListener({complete: () => completed.push("restarted")});
+    source.select("late-room", "message").addListener({complete: () => completed.push("late")});
     source.selectMembers("presence-late").addListener({});
     await setTimeout(0);
 
@@ -111,5 +118,7 @@ test("source disposal unsubscribes from the sink and is idempotent", async () =>
     assert.deepEqual([...room.handlers], [externalHandler]);
     assert.equal(stopCount, 1);
     assert.equal(socket.disconnectCount, 1);
+    assert.deepEqual(completed, ["message", "other", "delayed", "restarted", "late"]);
+    assert.equal(socket.channels.has("late-room"), false);
     assert.equal(socket.channels.has("presence-late"), false);
 });

@@ -1,38 +1,58 @@
 import Pusher, {PresenceChannel} from "pusher-js";
-import Stream, {Subscription} from "xstream";
-import {Member, PayloadInput, PayloadOutput, PusherSource} from "./interfaces";
+import Stream, {Listener, Subscription} from "xstream";
+import {Member, PayloadInput, PusherSource} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
-import {isMembershipEvent, MEMBER_ADDED, MEMBER_REMOVED, toMembers} from "./members";
+import {MEMBER_ADDED, MEMBER_REMOVED, SUBSCRIPTION_SUCCEEDED, toMembers} from "./members";
+
+type ChannelListeners = Map<string, Set<Listener<any>>>;
 
 export class MainPusherSource implements PusherSource {
-    private events: Stream<PayloadOutput>;
     private pusher: Pusher;
-    private channelCleanups = new Map<string, () => void>();
+    private subscriptions = new Map<string, {events: ChannelListeners; unbind: () => void}>();
     private disposed = false;
 
     constructor(
         pusher: Pusher,
-        private sinkSubscription: Subscription
+        private sinkSubscription?: Subscription
     ) {
-        this.events = Stream.create<PayloadOutput>();
         this.pusher = pusher;
     }
 
     public dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
-        this.sinkSubscription.unsubscribe();
-        this.channelCleanups.forEach(unbind => unbind());
-        this.channelCleanups.clear();
+        this.sinkSubscription?.unsubscribe();
+        const subscriptions = Array.from(this.subscriptions.values());
+        this.subscriptions.clear();
+        subscriptions.forEach(({unbind}) => unbind());
         this.unregisterClient();
         this.pusher.disconnect();
-        this.events.shamefullySendComplete();
+        subscriptions.forEach(({events}) => {
+            events.forEach(group => Array.from(group).forEach(listener => listener.complete()));
+            events.clear();
+        });
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
-        return this.channelEvents(channelName)
-            .filter(event => event.eventName == eventName)
-            .map(event => event.data);
+        if (this.disposed) return Stream.empty();
+        const events = this.bindChannel(channelName);
+        let activeListener: Listener<any>;
+
+        return Stream.create({
+            start: listener => {
+                if (this.disposed) return listener.complete();
+                activeListener = listener;
+                const listeners = events.get(eventName) || new Set<Listener<any>>();
+                listeners.add(listener);
+                events.set(eventName, listeners);
+            },
+            stop() {
+                const listeners = events.get(eventName);
+                if (!listeners) return;
+                listeners.delete(activeListener);
+                if (listeners.size === 0) events.delete(eventName);
+            }
+        });
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
@@ -40,9 +60,13 @@ export class MainPusherSource implements PusherSource {
             throw new Error(`Cannot select members of "${channelName}". A presence channel is required.`);
         }
 
-        const changes$ = this.channelEvents(channelName).filter(event => isMembershipEvent(event.eventName));
+        const changes$ = Stream.merge(
+            this.select(channelName, SUBSCRIPTION_SUCCEEDED),
+            this.selectMemberAdded(channelName),
+            this.selectMemberRemoved(channelName)
+        );
 
-        return Stream.merge(this.alreadySubscribed(channelName), changes$)
+        return Stream.merge(changes$, this.alreadySubscribed(channelName))
             .map(() => toMembers((this.pusher.channel(channelName) as PresenceChannel).members))
             .remember();
     }
@@ -68,35 +92,36 @@ export class MainPusherSource implements PusherSource {
             const index = Pusher.instances.indexOf(this.pusher);
             if (index !== -1) Pusher.instances.splice(index, 1);
         };
-        // Before readiness, remove immediately so ready() cannot connect this client.
         if (!Pusher.isReady) return remove();
 
         // ready() sets isReady before iterating over the registry.
         void Promise.resolve().then(() => {
             remove();
-            // ready() may have connected this client after dispose() disconnected it.
             if (this.pusher.connection.state !== "disconnected") this.pusher.disconnect();
         });
-    }
-
-    private channelEvents(channelName: string): Stream<PayloadOutput> {
-        if (this.disposed) return Stream.empty();
-        this.bindChannel(channelName);
-
-        return this.events.filter(event => event.channelName == channelName);
     }
 
     private alreadySubscribed(channelName: string): Stream<any> {
         return Stream.of(null).filter(() => !this.disposed && this.pusher.channel(channelName).subscribed);
     }
 
-    private bindChannel(channelName: string) {
-        if (this.channelCleanups.has(channelName)) return;
+    private bindChannel(channelName: string): ChannelListeners {
+        const existing = this.subscriptions.get(channelName);
+        if (existing) return existing.events;
+
+        const events: ChannelListeners = new Map();
         const channel = this.pusher.subscribe(channelName);
         const handler = (eventName: string, data: any) => {
-            if (!this.disposed) this.events.shamefullySendNext({channelName, eventName, data});
+            const listeners = events.get(eventName);
+            if (listeners) {
+                Array.from(listeners).forEach(listener => {
+                    if (!this.disposed) listener.next(data);
+                });
+            }
         };
         channel.bind_global(handler);
-        this.channelCleanups.set(channelName, () => channel.unbind_global(handler));
+
+        this.subscriptions.set(channelName, {events, unbind: () => channel.unbind_global(handler)});
+        return events;
     }
 }
