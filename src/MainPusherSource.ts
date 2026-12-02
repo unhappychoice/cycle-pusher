@@ -1,23 +1,21 @@
 import Pusher, {PresenceChannel} from "pusher-js";
-import Stream from "xstream";
-import {Member, PayloadInput, PayloadOutput, PusherSource} from "./interfaces";
+import Stream, {Listener} from "xstream";
+import {Member, PayloadInput, PusherSource} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
-import {isMembershipEvent, MEMBER_ADDED, MEMBER_REMOVED, toMembers} from "./members";
+import {MEMBER_ADDED, MEMBER_REMOVED, SUBSCRIPTION_SUCCEEDED, toMembers} from "./members";
+
+type ChannelListeners = Map<string, Set<Listener<any>>>;
 
 export class MainPusherSource implements PusherSource {
-    private events: Stream<PayloadOutput>;
     private pusher: Pusher;
-    private boundChannels = new Set<string>();
+    private subscriptions = new Map<string, ChannelListeners>();
 
     constructor(pusher: Pusher) {
-        this.events = Stream.create<PayloadOutput>();
         this.pusher = pusher;
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
-        return this.channelEvents(channelName)
-            .filter(event => event.eventName == eventName)
-            .map(event => event.data);
+        return this.selectEvent(this.bindChannel(channelName), eventName);
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
@@ -25,9 +23,14 @@ export class MainPusherSource implements PusherSource {
             throw new Error(`Cannot select members of "${channelName}". A presence channel is required.`);
         }
 
-        const changes$ = this.channelEvents(channelName).filter(event => isMembershipEvent(event.eventName));
+        const events = this.bindChannel(channelName);
+        const changes$ = Stream.merge(
+            this.selectEvent(events, SUBSCRIPTION_SUCCEEDED),
+            this.selectEvent(events, MEMBER_ADDED),
+            this.selectEvent(events, MEMBER_REMOVED)
+        );
 
-        return Stream.merge(this.alreadySubscribed(channelName), changes$)
+        return Stream.merge(changes$, this.alreadySubscribed(channelName))
             .map(() => toMembers((this.pusher.channel(channelName) as PresenceChannel).members))
             .remember();
     }
@@ -48,24 +51,41 @@ export class MainPusherSource implements PusherSource {
         return isolatePusherSource(source, scope);
     }
 
-    private channelEvents(channelName: string): Stream<PayloadOutput> {
-        this.bindChannel(channelName);
+    private selectEvent(events: ChannelListeners, eventName: string): Stream<any> {
+        let activeListener: Listener<any>;
 
-        return this.events.filter(event => event.channelName == channelName);
+        return Stream.create({
+            start(listener) {
+                activeListener = listener;
+                const listeners = events.get(eventName) || new Set<Listener<any>>();
+                listeners.add(listener);
+                events.set(eventName, listeners);
+            },
+            stop() {
+                const listeners = events.get(eventName);
+                if (!listeners) return;
+                listeners.delete(activeListener);
+                if (listeners.size === 0) events.delete(eventName);
+            }
+        });
     }
 
     private alreadySubscribed(channelName: string): Stream<any> {
         return Stream.of(null).filter(() => this.pusher.channel(channelName).subscribed);
     }
 
-    private bindChannel(channelName: string) {
+    private bindChannel(channelName: string): ChannelListeners {
         const channel = this.pusher.subscribe(channelName);
-        if (this.boundChannels.has(channelName)) return;
+        const existing = this.subscriptions.get(channelName);
+        if (existing) return existing;
 
+        const events: ChannelListeners = new Map();
         channel.bind_global((eventName: string, data: any) => {
-            this.events.shamefullySendNext({channelName, eventName, data});
+            const listeners = events.get(eventName);
+            if (listeners) Array.from(listeners).forEach(listener => listener.next(data));
         });
 
-        this.boundChannels.add(channelName);
+        this.subscriptions.set(channelName, events);
+        return events;
     }
 }
