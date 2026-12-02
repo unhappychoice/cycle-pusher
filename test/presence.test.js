@@ -141,3 +141,64 @@ test("a presence selector replays its latest roster to a later listener", () => 
     assert.deepEqual(second.values, [[alice, bob], [bob]]);
     assert.equal(channel.enumerations, 3);
 });
+
+test("isolated selectMembers reads the roster from its scoped presence channel", (t) => {
+    const alice = { id: "alice", info: { name: "Alice" } };
+    const channelName = "presence-room1.members";
+    const channel = {
+        subscribed: true,
+        members: { members: { alice: alice.info } },
+        bind_global: () => {},
+    };
+    const source = new MainPusherSource({
+        subscribe: name => {
+            assert.equal(name, channelName);
+            return channel;
+        },
+        channel: name => {
+            assert.equal(name, channelName);
+            return channel;
+        },
+    });
+    const scoped = source.isolateSource(source, "room1");
+    const rosters = [];
+    const subscription = scoped.selectMembers("presence-members").subscribe({ next: roster => rosters.push(roster) });
+    t.after(() => subscription.unsubscribe());
+
+    assert.deepEqual(rosters, [[alice]]);
+});
+
+test("isolated presence selectors receive join and leave events only from their scoped channel", (t) => {
+    const receive = new Map();
+    const source = new MainPusherSource({
+        subscribe: name => ({
+            bind_global: listener => receive.set(name, listener),
+        }),
+    });
+    const scoped = source.isolateSource(source, "room1");
+    const joined = [];
+    const left = [];
+    const added = scoped.selectMemberAdded("presence-members").subscribe({ next: member => joined.push(member) });
+    const removed = scoped.selectMemberRemoved("presence-members").subscribe({ next: member => left.push(member) });
+    const unscoped = source.selectMemberAdded("presence-members").subscribe({ next: () => {} });
+
+    t.after(() => {
+        added.unsubscribe();
+        removed.unsubscribe();
+        unscoped.unsubscribe();
+    });
+
+    const alice = { id: "alice", info: { name: "Alice" } };
+    const bob = { id: "bob", info: { name: "Bob" } };
+    const emit = receive.get("presence-room1.members");
+    const emitUnscoped = receive.get("presence-members");
+    assert.equal(typeof emit, "function");
+    assert.equal(typeof emitUnscoped, "function");
+    emitUnscoped("pusher:member_added", bob);
+    emitUnscoped("pusher:member_removed", bob);
+    emit("pusher:member_added", alice);
+    emit("pusher:member_removed", alice);
+
+    assert.deepEqual(joined, [alice]);
+    assert.deepEqual(left, [alice]);
+});
