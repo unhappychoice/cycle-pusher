@@ -8,7 +8,7 @@ const root = join(__dirname, "..");
 const readme = readFileSync(join(root, "README.md"), "utf8");
 
 function snippet(heading) {
-    const section = readme.split(`### ${heading}\n`)[1]?.split(/^#{1,3} /m)[0];
+    const section = readme.split(`${heading}\n`)[1]?.split(/^#{1,6} /m)[0];
     const code = section?.match(/^```typescript\n([\s\S]*?)\n```$/m);
     assert.ok(code, `Missing TypeScript snippet under "${heading}"`);
     return code[1];
@@ -17,8 +17,8 @@ function snippet(heading) {
 test("README declarations and usage match the built package", () => {
     const directory = mkdtempSync(join(root, "node_modules", ".readme-test-"));
     try {
-        writeFileSync(join(directory, "documented.ts"), snippet("Types"));
-        writeFileSync(join(directory, "usage.ts"), snippet("Usage"));
+        writeFileSync(join(directory, "documented.ts"), snippet("### Types"));
+        writeFileSync(join(directory, "usage.ts"), snippet("#### Usage with the source build"));
         writeFileSync(join(directory, "compare.ts"), `
             import type * as Published from "cycle-pusher";
             import type * as Documented from "./documented";

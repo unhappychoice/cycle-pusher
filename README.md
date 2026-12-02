@@ -16,8 +16,8 @@ Install the published npm package and its peer dependencies in your Cycle.js pro
 npm install cycle-pusher@2.0.9 @cycle/run@3 xstream@11
 ```
 
-The published `2.0.9` package requires `@cycle/run` 3.x and supports sending and
-receiving events as shown in [Usage](#usage). Presence selectors and channel
+The published `2.0.9` package requires `@cycle/run` 3.x. To send and receive
+events, follow [Usage with npm 2.0.9](#usage-with-npm-209). Presence selectors and channel
 namespace isolation require [building the current source](#build-from-source),
 which targets `@cycle/run` 5.x.
 
@@ -63,6 +63,25 @@ export interface PayloadInput {
 ```
 
 ### Usage
+
+#### Usage with npm 2.0.9
+
+Use the [source build example](#usage-with-the-source-build) with your Pusher
+app key and cluster. Replace its `config` declaration with the following
+configuration. The published package's `Config` type uses `encrypted` to
+enable TLS.
+
+```typescript
+const config = {
+    cluster: "YOUR_APP_CLUSTER",
+    encrypted: true
+};
+```
+
+#### Usage with the source build
+
+The following example uses the [current source build](#build-from-source) and
+its `forceTLS` option.
 
 Replace `YOUR_APP_KEY` and `YOUR_APP_CLUSTER` with the key and cluster for the same Pusher Channels app. Set those values in `example/src/index.ts` to run the bundled example.
 
