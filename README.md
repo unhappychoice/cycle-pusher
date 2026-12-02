@@ -16,10 +16,11 @@ Install the published npm package and its peer dependencies in your Cycle.js pro
 npm install cycle-pusher@2.0.9 @cycle/run@3 xstream@11
 ```
 
-The published `2.0.9` package requires `@cycle/run` 3.x and supports sending and
-receiving events as shown in [Usage](#usage). Presence selectors and channel
-namespace isolation require [building the current source](#build-from-source),
-which targets `@cycle/run` 5.x.
+The published `2.0.9` package requires `@cycle/run` 3.x and uses `pusher-js` 4.x.
+The [client-event example](#usage) uses the current source's `pusher-js` 8.x
+`channelAuthorization` option. To run it or use presence selectors and channel
+namespace isolation, [build the current source](#build-from-source), which targets
+`@cycle/run` 5.x.
 
 ### Types
 
@@ -55,6 +56,10 @@ interface PayloadInput {
 ```
 
 ### Usage
+
+For the snippet below, [build and install the current source into your Cycle.js
+project](#build-from-source). You can also [run the bundled example](#run-the-bundled-example)
+with the same Pusher app and authorization endpoint.
 
 1. Enable **Client Events** in your Pusher Channels app settings. Client events use the
    `client-` prefix and are delivered to other subscribers on the channel.
@@ -102,12 +107,8 @@ run(main, {
 });
 ```
 
-For the bundled example, run `npm ci && npm run build` at the repository root,
-then run `npm ci && npm start` in `example` after updating the app key, cluster,
-and authorization endpoint in `example/src/index.ts`. Open
-`http://localhost:4444` in two tabs with access to the channel.
-
-Wait for **Send message** to become enabled in both tabs, then click it in one tab.
+Open the page in two tabs with access to the channel. Wait for **Send message**
+to become enabled in both tabs, then click it in one tab.
 The other tab displays `{"key":"value"}` in the bundled example, or logs the payload
 to the console with the snippet above. The sending connection does not receive its own event.
 
@@ -171,8 +172,10 @@ replacing `/path/to/cycle-pusher` with the path to the built checkout.
 
 ### Run the bundled example
 
-The [example](./example) links to the local `cycle-pusher` package. After
-[building the library](#build-from-source), run these commands from the repository root:
+The [example](./example) links to the local `cycle-pusher` package. Follow the Pusher
+setup in [Usage](#usage) and update the app key, cluster, and authorization endpoint
+in `example/src/index.ts`. After [building the library](#build-from-source), run
+these commands from the repository root:
 
 ```sh
 cd example
