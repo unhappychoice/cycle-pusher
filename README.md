@@ -109,6 +109,8 @@ Subscribing to a presence channel requires an authorization endpoint (see `chann
 
 ### Encrypted channels
 
+The encrypted channel configuration below requires [building the current source](#build-from-source).
+
 Install `tweetnacl` in your application (`npm install tweetnacl`) and pass it as `nacl` to
 `makePusherDriver`. The driver uses the default `pusher-js` entry point, which requires this
 option to subscribe to `private-encrypted-` channels.
@@ -131,6 +133,7 @@ Register `pusher` as the driver in `run`, then receive server-published events w
 `sources.pusher.select("private-encrypted-messages", "new")`. The authorization endpoint must
 check access to the requested channel and return both `auth` and `shared_secret` using an
 encryption-enabled Pusher server SDK. See [Pusher's encrypted channel setup](https://pusher.com/docs/channels/using_channels/encrypted-channels/).
+Encrypted channels receive server-published events and reject client-event sends.
 
 ### Isolation
 

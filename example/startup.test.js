@@ -31,7 +31,9 @@ test('the example enters Pusher connection setup with its app key and cluster', 
 test('encrypted isolation authorizes the scoped channel and rejects client events', (t) => {
   const connect = t.mock.method(Pusher.prototype, 'connect', () => {});
   const {makePusherDriver} = require('cycle-pusher');
-  const nacl = createRequire(requireFromDriver.resolve('pusher-js'))('tweetnacl');
+  const nacl = createRequire(requireFromDriver.resolve('pusher-js'))(
+    'tweetnacl'
+  );
   const Stream = requireFromDriver('xstream').default;
   const key = Buffer.alloc(nacl.secretbox.keyLength);
   const authorize = t.mock.fn((_params, callback) => {
@@ -45,32 +47,53 @@ test('encrypted isolation authorizes the scoped channel and rejects client event
   const payload$ = Stream.create();
   const source = driver(payload$);
   const received = t.mock.fn();
-  source.isolateSource(source, 'room1')
-    .select('private-encrypted-messages', 'new').addListener({next: received});
+  source
+    .isolateSource(source, 'room1')
+    .select('private-encrypted-messages', 'new')
+    .addListener({next: received});
 
   const socket = connect.mock.calls[0].this;
   const channelName = 'private-encrypted-room1.messages';
   const channel = socket.channel(channelName);
   channel.authorize('1.2', (error) => assert.ifError(error));
-  assert.deepEqual(authorize.mock.calls[0].arguments[0], {socketId: '1.2', channelName});
+  assert.deepEqual(authorize.mock.calls[0].arguments[0], {
+    socketId: '1.2',
+    channelName,
+  });
   channel.handleEvent({event: 'pusher_internal:subscription_succeeded'});
   assert.equal(channel.subscribed, true);
 
   const nonce = Buffer.alloc(nacl.secretbox.nonceLength);
   const message = {text: 'hello'};
-  const ciphertext = nacl.secretbox(Buffer.from(JSON.stringify(message)), nonce, key);
+  const ciphertext = nacl.secretbox(
+    Buffer.from(JSON.stringify(message)),
+    nonce,
+    key
+  );
   channel.handleEvent({
     event: 'new',
-    data: {nonce: nonce.toString('base64'), ciphertext: Buffer.from(ciphertext).toString('base64')},
+    data: {
+      nonce: nonce.toString('base64'),
+      ciphertext: Buffer.from(ciphertext).toString('base64'),
+    },
   });
   assert.deepEqual(received.mock.calls[0].arguments, [message]);
 
-  const scopedPayload$ = source.isolateSink(Stream.of({
-    channelName: 'private-encrypted-messages', eventName: 'client-new', data: message,
-  }), 'room1');
-  scopedPayload$.addListener({next: payload => {
-    assert.equal(payload.channelName, channelName);
-    assert.throws(() => payload$.shamefullySendNext(payload),
-      /Client events are not currently supported for encrypted channels/);
-  }});
+  const scopedPayload$ = source.isolateSink(
+    Stream.of({
+      channelName: 'private-encrypted-messages',
+      eventName: 'client-new',
+      data: message,
+    }),
+    'room1'
+  );
+  scopedPayload$.addListener({
+    next: (payload) => {
+      assert.equal(payload.channelName, channelName);
+      assert.throws(
+        () => payload$.shamefullySendNext(payload),
+        /Client events are not currently supported for encrypted channels/
+      );
+    },
+  });
 });
