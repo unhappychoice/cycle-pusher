@@ -7,7 +7,7 @@ import {isMembershipEvent, MEMBER_ADDED, MEMBER_REMOVED, toMembers} from "./memb
 export class MainPusherSource implements PusherSource {
     private events: Stream<PayloadOutput>;
     private pusher: Pusher;
-    private subscriptions: string[] = [];
+    private boundChannels = new Set<string>();
 
     constructor(pusher: Pusher) {
         this.events = Stream.create<PayloadOutput>();
@@ -55,13 +55,13 @@ export class MainPusherSource implements PusherSource {
     }
 
     private bindChannel(channelName: string) {
-        if (this.subscriptions.indexOf(channelName) !== -1) return;
         const channel = this.pusher.subscribe(channelName);
+        if (this.boundChannels.has(channelName)) return;
 
         channel.bind_global((eventName: string, data: any) => {
             this.events.shamefullySendNext({channelName, eventName, data});
         });
 
-        this.subscriptions.push(channelName);
+        this.boundChannels.add(channelName);
     }
 }
