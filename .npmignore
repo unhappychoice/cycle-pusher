@@ -14,7 +14,6 @@ typings/
 
 # codes
 test/
-tests/
 test-tmp/
 test-repository/
 test-cli/

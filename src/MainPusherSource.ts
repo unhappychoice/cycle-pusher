@@ -59,7 +59,7 @@ export class MainPusherSource implements PusherSource {
         return isolatePusherSource(source, scope);
     }
 
-    public send({ channelName, eventName, data }: PayloadInput): void {
+    public send({channelName, eventName, data}: PayloadInput): void {
         const {receivers, outboundChannels} = this.channelState;
         const inUse = receivers.has(channelName) || outboundChannels.has(channelName);
         const channel = inUse ? this.pusher.channel(channelName) : this.pusher.subscribe(channelName);
@@ -94,8 +94,11 @@ export class MainPusherSource implements PusherSource {
             : this.pusher.subscribe(channelName);
         const listeners = new Set([listener]);
         const callback = (eventName: string, data: any) =>
-            Array.from(listeners).forEach(output => output.next({ channelName, eventName, data }));
-        this.channelState.receivers.set(channelName, { listeners, unbind: () => channel.unbind_global(callback) });
+            Array.from(listeners).forEach(output => output.next({channelName, eventName, data}));
+        this.channelState.receivers.set(channelName, {
+            listeners,
+            unbind: () => channel.unbind_global(callback)
+        });
         channel.bind_global(callback);
     }
 
