@@ -1,4 +1,5 @@
 # cycle-pusher
+[![CI status](https://github.com/unhappychoice/cycle-pusher/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/unhappychoice/cycle-pusher/actions/workflows/test.yml?query=branch%3Amaster)
 [![npm version](https://badge.fury.io/js/cycle-pusher.svg)](https://badge.fury.io/js/cycle-pusher)
 [![Libraries.io dependency status for GitHub repo](https://img.shields.io/librariesio/github/unhappychoice/cycle-pusher.svg)](https://libraries.io/github/unhappychoice/cycle-pusher)
 ![npm bundle size](https://img.shields.io/bundlephobia/min/cycle-pusher.svg)
