@@ -29,6 +29,11 @@ export interface Member {
 
 export interface SendError {
     payload: PayloadInput;
-    reason: "channel-not-registered" | "connection-unavailable" | "subscription-error" | "trigger-rejected" | "trigger-error";
+    reason:
+        | "channel-not-registered"
+        | "connection-unavailable"
+        | "subscription-error"
+        | "trigger-rejected"
+        | "trigger-error";
     cause?: unknown;
 }

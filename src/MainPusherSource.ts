@@ -51,7 +51,11 @@ export class MainPusherSource implements PusherSource {
             this.report({payload, reason: "channel-not-registered"});
         } else if (this.connectionUnavailable()) {
             this.report({payload, reason: "connection-unavailable", cause: this.pusher.connection.state});
-        } else if (!channel.subscribed && !channel.subscriptionPending && this.failedSubscriptions.has(payload.channelName)) {
+        } else if (
+            !channel.subscribed &&
+            !channel.subscriptionPending &&
+            this.failedSubscriptions.has(payload.channelName)
+        ) {
             this.report({payload, reason: "subscription-error"});
         } else {
             if (queued) queued.push(payload);
@@ -116,8 +120,9 @@ export class MainPusherSource implements PusherSource {
     private failPending(state: string): void {
         const pending = this.pending;
         this.pending = new Map();
-        pending.forEach(queue => queue.forEach(payload =>
-            this.report({payload, reason: "connection-unavailable", cause: state})));
+        pending.forEach(queue =>
+            queue.forEach(payload => this.report({payload, reason: "connection-unavailable", cause: state}))
+        );
     }
 
     private drain(channel: Channel, channelName: string): void {
@@ -166,10 +171,14 @@ export class MainPusherSource implements PusherSource {
     }
 
     private bindChannel(channelName: string) {
-        if(this.subscriptions.indexOf(channelName) !== -1) return;
+        if (this.subscriptions.indexOf(channelName) !== -1) return;
         const channel = this.pusher.subscribe(channelName);
         // A synchronous authorization failure can occur before the listener is bound.
-        if (this.pusher.connection.state === "connected" && !channel.subscribed && !channel.subscriptionPending) {
+        if (
+            this.pusher.connection.state === "connected" &&
+            !channel.subscribed &&
+            !channel.subscriptionPending
+        ) {
             this.failedSubscriptions.add(channelName);
         }
 
@@ -180,7 +189,7 @@ export class MainPusherSource implements PusherSource {
             } else if (eventName === "pusher:subscription_error") {
                 this.failSubscription(channelName, data);
             }
-            this.events.shamefullySendNext({ channelName, eventName, data })
+            this.events.shamefullySendNext({channelName, eventName, data});
         });
 
         this.subscriptions.push(channelName);
