@@ -8,9 +8,6 @@ export const MEMBER_REMOVED = "pusher:member_removed";
 export const isMemberEvent = (eventName: string): boolean =>
     eventName === MEMBER_ADDED || eventName === MEMBER_REMOVED;
 
-export const isMembershipEvent = (eventName: string): boolean =>
-    eventName === SUBSCRIPTION_SUCCEEDED || isMemberEvent(eventName);
-
 export const toMember = ({id, info}: Member): Member => ({id, info: cloneInfo(info)});
 
 export const toMembers = (members: Members): Member[] =>

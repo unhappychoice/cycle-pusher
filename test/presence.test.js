@@ -184,3 +184,18 @@ test("typed and generic membership selectors detach event info and preserve rost
     assert.deepEqual(rosters, [[], [expected], []]);
     assert.deepEqual(readRoster(source), []);
 });
+
+test("a member-added listener can edit its payload before a later roster listener runs", t => {
+    const {source, send} = presence(t);
+    const rosters = [];
+    source.selectMemberAdded(room).addListener({
+        next: member => {
+            member.info.profile.name = "Edited";
+        }
+    });
+    source.selectMembers(room).addListener({next: members => rosters.push(members)});
+    send("subscription_succeeded", {presence: {hash: {}, count: 0}});
+    send("member_added", {user_id: "ada", user_info: {profile: {name: "Ada"}}});
+
+    assert.deepEqual(rosters, [[], [{id: "ada", info: {profile: {name: "Ada"}}}]]);
+});
