@@ -27,7 +27,11 @@ The type reference below describes the current source. The three presence select
 and their `Member` type are available in the source build only.
 
 ```typescript
-const makePusherDriver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
+const makePusherDriver = (
+    app_key: string,
+    configuration: Config,
+    onSendFailure?: (failure: SendFailure) => void
+): Driver<Stream<PayloadInput>, PusherSource>
 
 interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
@@ -84,6 +88,28 @@ run(main, {
 });
 
 ```
+
+### Send failures
+
+The `onSendFailure` callback and `SendFailure` type are available when you
+[build the current source](#build-from-source). The published npm package `2.0.9`
+accepts two arguments in `makePusherDriver`.
+
+Pass an optional callback to `makePusherDriver` to receive a `SendFailure` for each failed
+send. Each failure contains the outgoing `payload` and a `reason`.
+
+```typescript
+const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
+    console.error(`Could not send ${payload.eventName} to ${payload.channelName}: ${reason}`);
+});
+```
+
+- `channel-not-found` means no channel was registered for the outgoing channel name.
+  The driver drops the payload. Use a receive selector to register the channel before sending.
+- `trigger-rejected` means Pusher returned `false` from `trigger`.
+- `trigger-error` means Pusher threw from `trigger`. The failure also contains the thrown value as `error`.
+
+The driver continues processing later payloads after a failed send, including when the callback is omitted.
 
 ### Presence channels
 
