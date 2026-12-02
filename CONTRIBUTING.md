@@ -3,7 +3,7 @@
 ## Set up the repository
 
 Fork and clone the repository, then create a branch for your change. Use Node.js
-22.12 or later and npm. From the repository root, install the locked dependencies
+24 and npm. From the repository root, install the locked dependencies
 and build the library before setting up the example:
 
 ```sh
@@ -21,13 +21,14 @@ From the repository root, run:
 
 ```sh
 npm run lint
+npm run format:check
 npm test
 npm --prefix example test
 npm --prefix example run build
 ```
 
-Lint covers the library and example source. `npm test` builds the library and
-runs its tests. The example test verifies Pusher
+Lint and formatting checks cover the library and example source. `npm test`
+builds the library and runs its tests. The example test verifies Pusher
 connection setup with a mocked connection, so it needs no Pusher account.
 The example build checks that the browser bundle can be generated.
 
