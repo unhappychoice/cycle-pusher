@@ -1,25 +1,21 @@
 const esbuild = require('esbuild');
+const bundleOptions = require('./bundle-options');
 
 const startDevServer = async () => {
-  const ctx = await esbuild.context({
-    entryPoints: ['src/index.ts'],
-    bundle: true,
-    outfile: 'dist/app.js',
-    sourcemap: true,
-    target: ['es2015'],
-    platform: 'browser',
-  });
+  const ctx = await esbuild.context(bundleOptions);
 
   await ctx.watch();
   console.log('Watching for changes...');
 
-  const { port } = await ctx.serve({
+  const host = '127.0.0.1';
+  const {port} = await ctx.serve({
     servedir: '.',
+    host,
     port: 4444,
     fallback: 'index.html',
   });
 
-  console.log(`Dev server running at http://localhost:${port}`);
+  console.log(`Dev server running at http://${host}:${port}`);
 };
 
 startDevServer().catch((err) => {
