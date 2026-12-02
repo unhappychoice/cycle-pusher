@@ -25,7 +25,11 @@ for (const subscribed of [false, true]) {
       members: {members: {alice: {name: 'Alice'}}},
       bind_global: (callback) => { emit = callback; },
     };
-    const pusher = {subscribe: t.mock.fn(() => channel), channel: () => channel};
+    const pusher = {
+      connection: {bind: t.mock.fn(), unbind: t.mock.fn()},
+      subscribe: t.mock.fn(() => channel),
+      channel: () => channel,
+    };
     const source = new MainPusherSource(pusher);
     const rosters = [];
     const subscription = source.selectMembers('presence-room').subscribe({
