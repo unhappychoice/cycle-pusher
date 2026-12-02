@@ -5,13 +5,14 @@ import {PayloadInput, PusherSource} from "./interfaces";
 import {MainPusherSource} from "./MainPusherSource";
 
 export const makePusherDriver = (
-    app_key: string, configuration: Options
+    app_key: string,
+    configuration: Options
 ): Driver<Stream<PayloadInput>, PusherSource> => {
     const socket = new Pusher(app_key, configuration);
 
     return (payload$: Stream<PayloadInput>): PusherSource => {
         payload$.subscribe({
-            next: (payload) => {
+            next: payload => {
                 if (payload) {
                     socket.channel(payload.channelName).trigger(payload.eventName, payload.data);
                 }
