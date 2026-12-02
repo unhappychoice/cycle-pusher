@@ -17,8 +17,14 @@ export interface PayloadOutput {
 
 export interface PayloadInput {
     channelName: string;
+    /** Outgoing event names must start with `client-`. */
     eventName: string;
     data: any;
+}
+
+export interface SendFailure {
+    payload: Omit<PayloadInput, "eventName"> & {eventName?: unknown};
+    reason: "invalid-event-name";
 }
 
 export interface Member {

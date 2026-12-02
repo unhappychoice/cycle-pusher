@@ -20,7 +20,11 @@ repository targets `@cycle/run` 5.x.
 
 ### Types
 ```typescript
-const makePusherDriver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
+const makePusherDriver = (
+    app_key: string,
+    configuration: Options,
+    onSendFailure?: (failure: SendFailure) => void
+): Driver<Stream<PayloadInput>, PusherSource>
 
 interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
@@ -42,10 +46,22 @@ interface PayloadOutput {
 
 interface PayloadInput {
     channelName: string;
+    /** Outgoing event names must start with `client-`. */
     eventName: string;
     data: any;
 }
+
+interface SendFailure {
+    payload: Omit<PayloadInput, "eventName"> & {eventName?: unknown};
+    reason: "invalid-event-name";
+}
 ```
+
+Outgoing event names must be strings that start with `client-`, such as `client-message`.
+The driver drops payloads with invalid event names before calling Pusher and continues
+processing the sink. Pass `onSendFailure` as the optional third argument to
+`makePusherDriver` to receive the rejected payload and the reason `invalid-event-name`
+synchronously. If the callback is omitted, the driver drops the invalid payload silently.
 
 ### Usage
 
