@@ -22,9 +22,21 @@ export class MainPusherSource implements PusherSource {
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
-        return this.channelMembers(channelName)
-            .map(members => members.map(member => ({ ...member })))
-            .remember();
+        const members$ = this.channelMembers(channelName);
+        let unsubscribe: () => void;
+        return Stream.createWithMemory<Member[]>({
+            start: listener => {
+                const subscription = members$.subscribe({
+                    next: members => {
+                        if (this.pusher.channel(channelName).subscribed) {
+                            listener.next(members.map(member => ({...member})));
+                        }
+                    }
+                });
+                unsubscribe = () => subscription.unsubscribe();
+            },
+            stop: () => unsubscribe()
+        });
     }
 
     public selectMemberAdded(channelName: string): Stream<Member> {

@@ -69,6 +69,31 @@ test("independent presence selectors share one conversion per join and leave", (
     assert.deepEqual(second.values[2], [bob]);
 });
 
+test("new presence selectors wait for resubscription when a shared roster is active", () => {
+    const roster = {alice: "Alice"};
+    const channel = presenceChannel(roster);
+    const source = sourceFor({"presence-room": channel});
+    const active = observe(source.selectMembers("presence-room"));
+
+    channel.subscribed = false;
+    const waiting = observe(source.selectMembers("presence-room"));
+    const alsoWaiting = observe(source.selectMembers("presence-room"));
+    assert.deepEqual(waiting.values, []);
+    assert.deepEqual(alsoWaiting.values, []);
+    assert.equal(channel.enumerations, 1);
+
+    delete roster.alice;
+    roster.bob = "Bob";
+    channel.subscribed = true;
+    channel.emit(SUBSCRIPTION_SUCCEEDED);
+
+    const snapshot = [{id: "bob", info: "Bob"}];
+    assert.deepEqual(active.values, [[{id: "alice", info: "Alice"}], snapshot]);
+    assert.deepEqual(waiting.values, [snapshot]);
+    assert.deepEqual(alsoWaiting.values, [snapshot]);
+    assert.equal(channel.enumerations, 2);
+});
+
 test("mutating a presence snapshot does not affect other selectors", () => {
     const channel = presenceChannel({alice: "Alice"});
     const source = sourceFor({"presence-room": channel});
