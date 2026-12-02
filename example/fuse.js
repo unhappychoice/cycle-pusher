@@ -1,14 +1,8 @@
 const esbuild = require('esbuild');
+const bundleOptions = require('./bundle-options');
 
 const startDevServer = async () => {
-  const ctx = await esbuild.context({
-    entryPoints: ['src/index.ts'],
-    bundle: true,
-    outfile: 'dist/app.js',
-    sourcemap: true,
-    target: ['es2015'],
-    platform: 'browser',
-  });
+  const ctx = await esbuild.context(bundleOptions);
 
   await ctx.watch();
   console.log('Watching for changes...');
