@@ -1,0 +1,57 @@
+const assert = require("node:assert/strict");
+const {execFileSync} = require("node:child_process");
+const {cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} = require("node:fs");
+const {dirname, join, resolve} = require("node:path");
+const {test} = require("node:test");
+const {main, name, types} = require("../package.json");
+
+const root = resolve(__dirname, "..");
+
+function runNode(cwd, ...args) {
+    return execFileSync(process.execPath, args, {cwd, encoding: "utf8"});
+}
+
+function runNpm(cwd, ...args) {
+    const npm = process.env.npm_execpath;
+    return npm ? runNode(cwd, npm, ...args) : execFileSync("npm", args, {cwd, encoding: "utf8"});
+}
+
+function createPackageFixture(directory) {
+    mkdirSync(directory);
+    ["package.json", ".npmignore", "tsconfig.json", "src"].forEach(file => {
+        cpSync(join(root, file), join(directory, file), {recursive: true});
+    });
+    symlinkSync(join(root, "node_modules"), join(directory, "node_modules"), "junction");
+}
+
+test("packs both entry points and exposes them to a consumer", (t) => {
+    const workspace = mkdtempSync(join(__dirname, "pack-"));
+    t.after(() => rmSync(workspace, {recursive: true, force: true}));
+    const library = join(workspace, "library");
+    const consumer = join(workspace, "consumer");
+    createPackageFixture(library);
+    mkdirSync(consumer);
+
+    const [tarball] = JSON.parse(runNpm(library, "pack", "--json", "--pack-destination", consumer));
+    const paths = tarball.files.map(file => file.path);
+    assert.ok(paths.includes(main), `Missing ${main} in the tarball`);
+    assert.ok(paths.includes(types), `Missing ${types} in the tarball`);
+
+    writeFileSync(join(consumer, "package.json"), JSON.stringify({private: true}));
+    runNpm(consumer, "install", "--no-audit", "--no-fund", `./${tarball.filename}`);
+    runNode(consumer, "-e", `require('node:assert/strict').equal(typeof require('${name}').makePusherDriver, 'function')`);
+
+    writeFileSync(join(consumer, "index.ts"), `
+        import { makePusherDriver, type PayloadInput } from "${name}";
+        const driver = makePusherDriver("test-key", {cluster: "test"});
+        const payload: PayloadInput = {channelName: "chat", eventName: "message", data: {}};
+        void [driver, payload];
+    `);
+    const manifest = require.resolve("typescript/package.json");
+    const tsc = join(dirname(manifest), require(manifest).bin.tsc);
+    writeFileSync(join(consumer, "tsconfig.json"), JSON.stringify({
+        compilerOptions: {noEmit: true, strict: true, module: "node16"},
+        files: ["index.ts"]
+    }));
+    runNode(consumer, tsc, "--project", "tsconfig.json");
+});
