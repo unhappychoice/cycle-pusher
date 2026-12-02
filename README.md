@@ -162,9 +162,19 @@ npm start
 Open `http://localhost:4444` to view the example. To build the example bundle without starting
 the development server, run `npm run build` from `example` after completing the installation steps.
 
-### Lint
+### Tests
+
+With Node.js 24 and dependencies installed via `npm ci`, run `npm test` to build the library,
+run the test suite, and print coverage. The suite requires at least 77% line coverage
+for the compiled library.
+
+See the [architecture guide](./docs/architecture.md) for an overview of the driver
+and where to start reading the source.
+
+### Lint and formatting
 
 After `npm ci`, run `npm run lint` to check the library and example source files.
+Run `npm run format:check` to check formatting or `npm run format` to apply it.
 
 ### License
 
