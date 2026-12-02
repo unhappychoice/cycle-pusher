@@ -11,18 +11,16 @@ test("receives only matching events and sends sink payloads to the selected chan
     }]));
 
     t.mock.module("pusher-js", {
-        exports: {
-            default: class {
-                channels = {add: name => channelsByName.get(name)};
+        defaultExport: class {
+            channels = {add: name => channelsByName.get(name)};
 
-                subscribe(name) {
-                    return channelsByName.get(name);
-                }
+            subscribe(name) {
+                return channelsByName.get(name);
+            }
 
-                channel(name) {
-                    assert.equal(name, "private-chat");
-                    return channelsByName.get(name);
-                }
+            channel(name) {
+                assert.equal(name, "private-chat");
+                return channelsByName.get(name);
             }
         }
     });
