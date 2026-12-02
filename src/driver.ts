@@ -15,18 +15,32 @@ export const makePusherDriver = (
         payload$.subscribe({
             next: payload => {
                 if (!payload) return;
-
-                const {channelName, eventName, data} = payload;
-                if (typeof eventName !== "string" || !eventName.startsWith("client-")) {
-                    onSendFailure?.({payload, reason: "invalid-event-name"});
-                    return;
-                }
-
-                socket.channel(channelName).trigger(eventName, data);
+                const failure = sendPayload(socket, payload);
+                if (failure) onSendFailure?.(failure);
             },
             error: () => {},
             complete: () => {}
         });
         return new MainPusherSource(socket);
     };
+};
+
+const sendPayload = (socket: Pusher, payload: PayloadInput): SendFailure | undefined => {
+    const {eventName} = payload;
+    if (typeof eventName !== "string" || !eventName.startsWith("client-")) {
+        return {payload, reason: "invalid-event-name"};
+    }
+
+    const channel = socket.channel(payload.channelName);
+    if (typeof channel?.trigger !== "function") {
+        return {payload, reason: "channel-not-found"};
+    }
+
+    try {
+        return channel.trigger(eventName, payload.data) === false
+            ? {payload, reason: "trigger-rejected"}
+            : undefined;
+    } catch (error) {
+        return {payload, reason: "trigger-error", error};
+    }
 };

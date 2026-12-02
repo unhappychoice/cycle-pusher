@@ -22,10 +22,10 @@ export interface PayloadInput {
     data: any;
 }
 
-export interface SendFailure {
-    payload: Omit<PayloadInput, "eventName"> & {eventName?: unknown};
-    reason: "invalid-event-name";
-}
+export type SendFailure =
+    | {payload: Omit<PayloadInput, "eventName"> & {eventName?: unknown}; reason: "invalid-event-name"}
+    | {payload: PayloadInput; reason: "channel-not-found" | "trigger-rejected"}
+    | {payload: PayloadInput; reason: "trigger-error"; error: unknown};
 
 export interface Member {
     id: string;
