@@ -18,12 +18,16 @@ test('delivers a synchronous channel authorization failure exactly once', (t) =>
     const failures = [];
     const expected = [{ type: 'AuthError', error: 'Authorization denied' }];
 
-    source.select('private-room', 'pusher:subscription_error')
+    const firstFailure$ = source.select('private-room', 'pusher:subscription_error');
+    const secondFailure$ = source.select('private-room', 'pusher:subscription_error');
+    source.select('private-room', 'message')
         .addListener({ next: (payload) => failures.push(payload) });
+    assert.deepEqual(failures, []);
+
+    secondFailure$.addListener({ next: (payload) => failures.push(payload) });
     assert.deepEqual(failures, expected);
 
-    source.select('private-room', 'pusher:subscription_error')
-        .addListener({ next: (payload) => failures.push(payload) });
+    firstFailure$.addListener({ next: (payload) => failures.push(payload) });
 
     assert.deepEqual(failures, expected);
     assert.equal(authorize.mock.callCount(), 1);
