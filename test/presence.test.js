@@ -33,6 +33,32 @@ test("selectMembers replays the latest roster to a later listener", () => {
     assert.deepEqual(second, [[alice, bob], [bob]]);
 });
 
+test("isolated selectMembers reads the roster from its scoped presence channel", (t) => {
+    const alice = { id: "alice", info: { name: "Alice" } };
+    const channelName = "presence-room1.members";
+    const channel = {
+        subscribed: true,
+        members: { members: { alice: alice.info } },
+        bind_global: () => {},
+    };
+    const source = new MainPusherSource({
+        subscribe: name => {
+            assert.equal(name, channelName);
+            return channel;
+        },
+        channel: name => {
+            assert.equal(name, channelName);
+            return channel;
+        },
+    });
+    const scoped = source.isolateSource(source, "room1");
+    const rosters = [];
+    const subscription = scoped.selectMembers("presence-members").subscribe({ next: roster => rosters.push(roster) });
+    t.after(() => subscription.unsubscribe());
+
+    assert.deepEqual(rosters, [[alice]]);
+});
+
 test("isolated presence selectors receive join and leave events only from their scoped channel", (t) => {
     const receive = new Map();
     const source = new MainPusherSource({
