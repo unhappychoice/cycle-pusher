@@ -7,7 +7,7 @@ export const scopeChannelName = (scope: string): ((channelName: string) => strin
         throw new Error("Pusher isolation scopes must not contain dots.");
     }
 
-    return (channelName) => {
+    return channelName => {
         const prefix = reservedPrefixOf(channelName);
         return `${prefix}${scope}.${channelName.slice(prefix.length)}`;
     };
@@ -15,8 +15,10 @@ export const scopeChannelName = (scope: string): ((channelName: string) => strin
 
 export const scopePayload = (scope: string) => {
     const scoped = scopeChannelName(scope);
-    return (payload: PayloadInput): PayloadInput =>
-        ({ ...payload, channelName: scoped(payload.channelName) });
+    return (payload: PayloadInput): PayloadInput => ({
+        ...payload,
+        channelName: scoped(payload.channelName)
+    });
 };
 
 const reservedPrefixOf = (channelName: string): string =>
