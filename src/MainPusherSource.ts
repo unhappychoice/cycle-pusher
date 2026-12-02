@@ -10,7 +10,10 @@ export class MainPusherSource implements PusherSource {
     private channelCleanups = new Map<string, () => void>();
     private disposed = false;
 
-    constructor(pusher: Pusher, private sinkSubscription: Subscription) {
+    constructor(
+        pusher: Pusher,
+        private sinkSubscription: Subscription
+    ) {
         this.events = Stream.create<PayloadOutput>();
         this.pusher = pusher;
     }
@@ -87,7 +90,7 @@ export class MainPusherSource implements PusherSource {
         if (this.channelCleanups.has(channelName)) return;
         const channel = this.pusher.subscribe(channelName);
         const handler = (eventName: string, data: any) => {
-            if (!this.disposed) this.events.shamefullySendNext({ channelName, eventName, data });
+            if (!this.disposed) this.events.shamefullySendNext({channelName, eventName, data});
         };
         channel.bind_global(handler);
         this.channelCleanups.set(channelName, () => channel.unbind_global(handler));

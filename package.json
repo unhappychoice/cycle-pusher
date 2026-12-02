@@ -6,10 +6,11 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test test/*.test.cjs",
+    "test": "npm run build && node --experimental-test-module-mocks --experimental-test-coverage \"--test-coverage-include=dist/**/*.js\" --test-coverage-lines=77 --test \"test/**/*.test.js\" \"test/**/*.test.cjs\"",
     "lint": "oxlint -c .oxlintrc.json src example",
     "watch": "tsc --watch",
-    "test": "npm run build && node --test test/*.test.js"
+    "format": "prettier --write \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\""
   },
   "repository": {
     "type": "git",
@@ -36,6 +37,7 @@
   "devDependencies": {
     "@cycle/run": "5.x",
     "oxlint": "^1.95.0",
+    "prettier": "3.10.1",
     "typescript": "^7.0.2",
     "xstream": "^11.*"
   }

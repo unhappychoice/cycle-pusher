@@ -17,10 +17,12 @@ test('the example enters Pusher connection setup with its app key and cluster', 
   const {code} = transformSync(source, {loader: 'ts', format: 'cjs'});
   const modules = {
     '@cycle/dom': {makeDOMDriver: () => {}},
-    '@cycle/run': {run: (_main, drivers) => {
-      const source = drivers.pusher(Stream.never());
-      t.after(() => source.dispose());
-    }},
+    '@cycle/run': {
+      run: (_main, drivers) => {
+        const source = drivers.pusher(Stream.never());
+        t.after(() => source.dispose());
+      },
+    },
   };
 
   runInNewContext(code, {require: (name) => modules[name] ?? require(name)});
