@@ -155,6 +155,9 @@ With Node.js 24 and dependencies installed via `npm ci`, run `npm test` to build
 run the test suite, and print coverage. The suite requires at least 77% line coverage
 for the compiled library.
 
+See the [architecture guide](./docs/architecture.md) for an overview of the driver
+and where to start reading the source.
+
 ### Lint and formatting
 
 After `npm ci`, run `npm run lint` to check the library and example source files.
