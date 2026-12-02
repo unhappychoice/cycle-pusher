@@ -10,20 +10,17 @@ test("receives only matching events and sends sink payloads to the selected chan
         trigger
     }]));
 
-    t.mock.module("pusher-js", {
-        exports: {
-            default: class {
-                subscribe(name) {
-                    return channels.get(name);
-                }
-
-                channel(name) {
-                    assert.equal(name, "private-chat");
-                    return channels.get(name);
-                }
-            }
+    class MockPusher {
+        subscribe(name) {
+            return channels.get(name);
         }
-    });
+
+        channel(name) {
+            assert.equal(name, "private-chat");
+            return channels.get(name);
+        }
+    }
+    t.mock.module("pusher-js", {exports: {default: {__esModule: true, default: MockPusher}}});
     const {makePusherDriver} = require("../dist");
     const sink = Stream.create();
     const source = makePusherDriver("test-key", {cluster: "test"})(sink);
