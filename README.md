@@ -24,10 +24,14 @@ which targets `@cycle/run` 5.x.
 ### Types
 
 The type reference below describes the current source. The presence selectors,
-`selectSendErrors`, and their associated types are available in the source build only.
+`selectSendErrors`, `onSendFailure`, and their associated types are available in the source build only.
 
 ```typescript
-const makePusherDriver = (app_key: string, configuration: Config): Driver<Stream<PayloadInput>, PusherSource>
+const makePusherDriver = (
+    app_key: string,
+    configuration: Config,
+    onSendFailure?: (failure: SendFailure) => void
+): Driver<Stream<PayloadInput>, PusherSource>
 
 interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
@@ -36,6 +40,10 @@ interface PusherSource {
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
 }
+
+type SendFailure =
+    | {payload: PayloadInput; reason: "channel-not-found" | "trigger-rejected"}
+    | {payload: PayloadInput; reason: "trigger-error"; error: unknown};
 
 interface Member {
     id: string;
@@ -117,6 +125,29 @@ batch after the earlier sends. An accepted trigger indicates local transport
 acceptance. The driver has no delivery acknowledgement from the server.
 Failures that occur during an error notification are reported on a later turn,
 including when a synchronous retry fails before reaching Pusher's trigger.
+
+### Send failures
+
+The `onSendFailure` callback and `SendFailure` type are available when you
+[build the current source](#build-from-source). The published npm package `2.0.9`
+accepts two arguments in `makePusherDriver`.
+
+Pass an optional callback to `makePusherDriver` to receive a `SendFailure` for a missing channel or a failed trigger, including triggers attempted after
+subscription succeeds. Use `selectSendErrors` for subscription and connection failures. Each failure
+contains the outgoing `payload` and a `reason`.
+
+```typescript
+const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
+    console.error(`Could not send ${payload.eventName} to ${payload.channelName}: ${reason}`);
+});
+```
+
+- `channel-not-found` means no channel was registered for the outgoing channel name.
+  The driver drops the payload. Use a receive selector to register the channel before sending.
+- `trigger-rejected` means Pusher returned `false` from `trigger`.
+- `trigger-error` means Pusher threw from `trigger`. The failure also contains the thrown value as `error`.
+
+The driver continues processing later payloads after a failed send, including when the callback is omitted.
 
 ### Presence channels
 

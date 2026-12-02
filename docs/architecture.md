@@ -10,13 +10,13 @@ This guide describes the source in this repository.
   from the app key and options, then forwards sink payloads to `MainPusherSource`.
   The source queues payloads for registered channels until their subscriptions
   succeed, then passes `eventName` and `data` to the channel's `trigger` method.
-  `selectSendErrors` exposes send failures by channel.
+  `selectSendErrors` exposes send failures by channel. The optional
+  `onSendFailure` callback receives missing-channel and trigger failures.
 - **Incoming events.** The driver returns a
   [`MainPusherSource`](../src/MainPusherSource.ts) backed by the same client.
   Selecting a channel registers a Pusher subscription and a global event handler
-  the first time the source sees that channel. The handler forwards events into
-  a shared xstream stream. `select` filters by channel and event name and emits
-  the event data.
+  the first time the source sees that channel. The handler looks up active
+  selectors by event name and delivers the event data directly to them.
 - **Presence rosters.** `selectMembers` reads the Pusher presence channel's roster
   if the channel is already subscribed and updates it on subscription success,
   member joins, and member departures. [`src/members.ts`](../src/members.ts) defines

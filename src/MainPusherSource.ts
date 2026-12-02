@@ -1,25 +1,27 @@
 import Pusher, {Channel, PresenceChannel} from "pusher-js";
-import Stream from "xstream";
-import {Member, PayloadInput, PayloadOutput, PusherSource, SendError} from "./interfaces";
+import Stream, {Listener} from "xstream";
+import {Member, PayloadInput, PusherSource, SendError, SendFailure} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
-import {isMembershipEvent, MEMBER_ADDED, MEMBER_REMOVED, SUBSCRIPTION_SUCCEEDED, toMembers} from "./members";
+import {MEMBER_ADDED, MEMBER_REMOVED, SUBSCRIPTION_SUCCEEDED, toMembers} from "./members";
 
 declare function setTimeout(callback: () => void, delay: number): unknown;
 
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
+type ChannelListeners = Map<string, Set<Listener<any>>>;
 
 export class MainPusherSource implements PusherSource {
-    private events: Stream<PayloadOutput>;
     private pusher: Pusher;
-    private subscriptions: string[] = [];
     private failedSubscriptions = new Set<string>();
     private pending = new Map<string, PayloadInput[]>();
     private draining = new Set<string>();
     private sendErrors = new Map<string, Stream<SendError>>();
     private reportingSendError = false;
+    private subscriptions = new Map<string, ChannelListeners>();
 
-    constructor(pusher: Pusher) {
-        this.events = Stream.create<PayloadOutput>();
+    constructor(
+        pusher: Pusher,
+        private readonly onSendFailure?: (failure: SendFailure) => void
+    ) {
         this.pusher = pusher;
         ["connecting", "disconnected"].forEach(state => {
             pusher.connection.bind(state, () => this.failedSubscriptions.clear());
@@ -30,9 +32,23 @@ export class MainPusherSource implements PusherSource {
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
-        return this.channelEvents(channelName)
-            .filter(event => event.eventName == eventName)
-            .map(event => event.data);
+        const events = this.bindChannel(channelName);
+        let activeListener: Listener<any>;
+
+        return Stream.create({
+            start(listener) {
+                activeListener = listener;
+                const listeners = events.get(eventName) || new Set<Listener<any>>();
+                listeners.add(listener);
+                events.set(eventName, listeners);
+            },
+            stop() {
+                const listeners = events.get(eventName);
+                if (!listeners) return;
+                listeners.delete(activeListener);
+                if (listeners.size === 0) events.delete(eventName);
+            }
+        });
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
@@ -47,7 +63,7 @@ export class MainPusherSource implements PusherSource {
     public send(payload: PayloadInput): void {
         const channel = this.pusher.channel(payload.channelName);
         const queued = this.pending.get(payload.channelName);
-        if (!channel) {
+        if (!channel || typeof channel.trigger !== "function") {
             this.report({payload, reason: "channel-not-registered"});
         } else if (this.connectionUnavailable()) {
             this.report({payload, reason: "connection-unavailable", cause: this.pusher.connection.state});
@@ -69,9 +85,13 @@ export class MainPusherSource implements PusherSource {
             throw new Error(`Cannot select members of "${channelName}". A presence channel is required.`);
         }
 
-        const changes$ = this.channelEvents(channelName).filter(event => isMembershipEvent(event.eventName));
+        const changes$ = Stream.merge(
+            this.select(channelName, SUBSCRIPTION_SUCCEEDED),
+            this.selectMemberAdded(channelName),
+            this.selectMemberRemoved(channelName)
+        );
 
-        return Stream.merge(this.alreadySubscribed(channelName), changes$)
+        return Stream.merge(changes$, this.alreadySubscribed(channelName))
             .map(() => toMembers((this.pusher.channel(channelName) as PresenceChannel).members))
             .remember();
     }
@@ -100,7 +120,7 @@ export class MainPusherSource implements PusherSource {
             this.report({payload, reason: "trigger-error", cause});
             return;
         }
-        if (!accepted) this.report({payload, reason: "trigger-rejected"});
+        if (accepted === false) this.report({payload, reason: "trigger-rejected"});
     }
 
     private report(error: SendError): void {
@@ -112,6 +132,7 @@ export class MainPusherSource implements PusherSource {
         this.reportingSendError = true;
         try {
             this.selectSendErrors(error.payload.channelName).shamefullySendNext(error);
+            this.reportSendFailure(error);
         } finally {
             this.reportingSendError = false;
         }
@@ -169,18 +190,29 @@ export class MainPusherSource implements PusherSource {
         queued.forEach(payload => this.report({payload, reason: "subscription-error", cause}));
     }
 
-    private channelEvents(channelName: string): Stream<PayloadOutput> {
-        this.bindChannel(channelName);
-
-        return this.events.filter(event => event.channelName == channelName);
+    private reportSendFailure({payload, reason, cause}: SendError): void {
+        switch (reason) {
+            case "channel-not-registered":
+                this.onSendFailure?.({payload, reason: "channel-not-found"});
+                break;
+            case "trigger-rejected":
+                this.onSendFailure?.({payload, reason});
+                break;
+            case "trigger-error":
+                this.onSendFailure?.({payload, reason, error: cause});
+                break;
+        }
     }
 
     private alreadySubscribed(channelName: string): Stream<any> {
         return Stream.of(null).filter(() => this.pusher.channel(channelName).subscribed);
     }
 
-    private bindChannel(channelName: string) {
-        if (this.subscriptions.indexOf(channelName) !== -1) return;
+    private bindChannel(channelName: string): ChannelListeners {
+        const existing = this.subscriptions.get(channelName);
+        if (existing) return existing;
+
+        const events: ChannelListeners = new Map();
         const channel = this.pusher.subscribe(channelName);
         // A synchronous authorization failure can occur before the listener is bound.
         if (
@@ -190,7 +222,6 @@ export class MainPusherSource implements PusherSource {
         ) {
             this.failedSubscriptions.add(channelName);
         }
-
         channel.bind_global((eventName: string, data: any) => {
             if (eventName === SUBSCRIPTION_SUCCEEDED) {
                 this.failedSubscriptions.delete(channelName);
@@ -198,9 +229,11 @@ export class MainPusherSource implements PusherSource {
             } else if (eventName === "pusher:subscription_error") {
                 this.failSubscription(channelName, data);
             }
-            this.events.shamefullySendNext({channelName, eventName, data});
+            const listeners = events.get(eventName);
+            if (listeners) Array.from(listeners).forEach(listener => listener.next(data));
         });
 
-        this.subscriptions.push(channelName);
+        this.subscriptions.set(channelName, events);
+        return events;
     }
 }
