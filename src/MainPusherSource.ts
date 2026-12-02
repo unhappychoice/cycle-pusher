@@ -35,6 +35,10 @@ export class MainPusherSource implements PusherSource {
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
+        if (!channelName.startsWith("presence-")) {
+            throw new Error(`Cannot select members of "${channelName}". A presence channel is required.`);
+        }
+
         const changes$ = Stream.merge(
             this.select(channelName, SUBSCRIPTION_SUCCEEDED),
             this.selectMemberAdded(channelName),
