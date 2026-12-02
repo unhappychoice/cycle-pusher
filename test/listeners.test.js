@@ -173,12 +173,12 @@ test("reconnect drops cancelled pending subscriptions while retaining active cha
     const outbound = listen(source.select("outbound", "message"));
     abandoned.stop();
     resumed.stop();
+    source.send({ channelName: "outbound", eventName: "client-message", data: "hello" });
     outbound.stop();
     await flushStops();
     assert.equal(pusher.channel("abandoned").subscriptionCancelled, true);
 
     const listening = listen(resumed$);
-    source.send({ channelName: "outbound", eventName: "client-message", data: "hello" });
     pusher.sent.length = 0;
     pusher.changeState("connecting");
     pusher.changeState("connected");
@@ -206,12 +206,13 @@ test("authorization failure removes only channels whose pending subscriptions ar
     const abandoned$ = source.select("private-abandoned", "message");
     const resumed$ = source.select("private-resumed", "pusher:subscription_error");
     const outbound$ = source.select("private-outbound", "message");
-    [abandoned$, resumed$, outbound$].map(listen).forEach(listener => listener.stop());
+    const outbound = listen(outbound$);
+    source.send({ channelName: "private-outbound", eventName: "client-message", data: "hello" });
+    [listen(abandoned$), listen(resumed$), outbound].forEach(listener => listener.stop());
     await flushStops();
     assert.equal(pusher.channel("private-abandoned").subscriptionCancelled, true);
 
     const resumed = listen(resumed$);
-    source.send({ channelName: "private-outbound", eventName: "client-message", data: "hello" });
     authorizations.forEach(callback => callback(new Error("Authorization failed"), null));
 
     assert.equal(pusher.channel("private-abandoned"), undefined);
@@ -251,8 +252,8 @@ test("outbound-only channels have no receive binding and presence listeners get 
     const members$ = source.selectMembers("presence-room");
     assert.equal(pusher.channel("presence-room"), undefined);
 
+    const channel = pusher.subscribe("presence-room");
     source.send({ channelName: "presence-room", eventName: "client-message", data: "hello" });
-    const channel = pusher.channel("presence-room");
     assert.equal(channel.callbacks.size, 0);
     channel.subscribed = true;
 
