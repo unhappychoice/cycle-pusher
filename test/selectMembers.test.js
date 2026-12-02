@@ -3,8 +3,12 @@ const {test} = require('node:test');
 const {MainPusherSource} = require('../dist/MainPusherSource');
 
 for (const channelName of ['public-room', 'private-room']) {
-  test(`selectMembers rejects ${channelName} before accessing Pusher`, (t) => {
-    const pusher = {subscribe: t.mock.fn(), channel: t.mock.fn()};
+  test(`selectMembers rejects ${channelName} before accessing a Pusher channel`, (t) => {
+    const pusher = {
+      connection: {state: 'connecting', bind() {}},
+      subscribe: t.mock.fn(),
+      channel: t.mock.fn(),
+    };
     const source = new MainPusherSource(pusher);
 
     assert.throws(
@@ -25,7 +29,11 @@ for (const subscribed of [false, true]) {
       members: {members: {alice: {name: 'Alice'}}},
       bind_global: (callback) => { emit = callback; },
     };
-    const pusher = {subscribe: t.mock.fn(() => channel), channel: () => channel};
+    const pusher = {
+      connection: {state: 'connected', bind() {}},
+      subscribe: t.mock.fn(() => channel),
+      channel: () => channel,
+    };
     const source = new MainPusherSource(pusher);
     const rosters = [];
     const subscription = source.selectMembers('presence-room').subscribe({

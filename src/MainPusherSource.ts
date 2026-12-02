@@ -60,7 +60,7 @@ export class MainPusherSource implements PusherSource {
         } else {
             if (queued) queued.push(payload);
             else this.pending.set(payload.channelName, [payload]);
-            if (channel.subscribed) this.drain(channel, payload.channelName);
+            this.drain(channel, payload.channelName);
         }
     }
 
@@ -131,18 +131,23 @@ export class MainPusherSource implements PusherSource {
 
     private drain(channel: Channel, channelName: string): void {
         const queued = this.pending.get(channelName);
-        if (!queued || this.draining.has(channelName)) return;
+        if (!queued || this.draining.has(channelName) || !this.canSend(channel)) return;
 
         this.draining.add(channelName);
         try {
             const batchSize = queued.length;
             for (let sent = 0; sent < batchSize && this.pending.get(channelName) === queued; sent++) {
+                if (!this.canSend(channel)) break;
                 this.trigger(channel, queued.shift()!);
             }
         } finally {
             if (this.pending.get(channelName) === queued && !queued.length) this.pending.delete(channelName);
             this.continueDrain(channel, channelName);
         }
+    }
+
+    private canSend(channel: Channel): boolean {
+        return this.pusher.connection.state === "connected" && channel.subscribed;
     }
 
     private continueDrain(channel: Channel, channelName: string): void {
@@ -153,7 +158,7 @@ export class MainPusherSource implements PusherSource {
 
         setTimeout(() => {
             this.draining.delete(channelName);
-            if (channel.subscribed && !this.connectionUnavailable()) this.drain(channel, channelName);
+            this.drain(channel, channelName);
         }, 0);
     }
 

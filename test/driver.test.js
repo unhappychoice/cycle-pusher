@@ -4,6 +4,7 @@ const Stream = require("xstream").default;
 
 test("receives only matching events and sends sink payloads to the selected channel", (t) => {
     const receive = new Map();
+    const connection = {state: "connecting", bind() {}};
     const trigger = t.mock.fn(() => true);
     const channels = new Map(["private-chat", "private-other"].map(name => [name, {
         subscribed: false,
@@ -14,7 +15,7 @@ test("receives only matching events and sends sink payloads to the selected chan
     t.mock.module("pusher-js", {
         exports: {
             default: class {
-                connection = {state: "connecting", bind() {}};
+                connection = connection;
 
                 subscribe(name) {
                     return channels.get(name);
@@ -50,6 +51,7 @@ test("receives only matching events and sends sink payloads to the selected chan
     assert.deepEqual(listener.mock.calls.map(call => call.arguments), [[data]]);
     assert.deepEqual(otherListener.mock.calls.map(call => call.arguments), [[otherData]]);
     assert.equal(trigger.mock.calls.length, 0);
+    connection.state = "connected";
     channels.get("private-chat").subscribed = true;
     receive.get("private-chat")("pusher:subscription_succeeded");
     assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [["client-message", data]]);

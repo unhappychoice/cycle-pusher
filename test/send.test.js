@@ -12,6 +12,12 @@ class FakePusher {
         this.connection = new EventEmitter();
         this.connection.bind = this.connection.on.bind(this.connection);
         this.connection.state = "connecting";
+        this.connection.on("connecting", () => {
+            this.channels.forEach(channel => {
+                channel.subscribed = false;
+                channel.subscriptionPending = false;
+            });
+        });
         this.connection.on("connected", () => {
             this.channels.forEach(channel => { channel.subscriptionPending = true; });
         });
@@ -35,10 +41,14 @@ class FakePusher {
     }
 
     connect() {
+        this.changeState("connected");
+    }
+
+    changeState(current) {
         const previous = this.connection.state;
-        this.connection.state = "connected";
-        this.connection.emit("state_change", {previous, current: "connected"});
-        this.connection.emit("connected");
+        this.connection.state = current;
+        this.connection.emit("state_change", {previous, current});
+        this.connection.emit(current);
     }
 }
 
@@ -99,13 +109,36 @@ test("queues sends from state_change before connected starts subscriptions, incl
     channel.emit("pusher:subscription_error", cause);
     assert.deepEqual(errors, [{payload, reason: "subscription-error", cause}]);
 
-    socket.connection.state = "connecting";
-    socket.connection.emit("connecting");
+    socket.changeState("connecting");
     socket.connect();
     assert.deepEqual(channel.sent, []);
     succeed(channel);
     assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
     assert.deepEqual(errors, [{payload, reason: "subscription-error", cause}]);
+});
+
+test("queues sends while reconnecting even before Pusher clears the old subscription", () => {
+    const {sink, socket, channel, errors} = setup();
+    socket.connect();
+    succeed(channel);
+    channel.trigger = (event, data) => {
+        if (socket.connection.state !== "connected") return false;
+        channel.sent.push([event, data]);
+        return true;
+    };
+    socket.connection.on("state_change", ({current}) => {
+        if (current !== "connecting") return;
+        assert.equal(channel.subscribed, true);
+        sink.shamefullySendNext(payload);
+    });
+
+    socket.changeState("connecting");
+    socket.connect();
+    assert.deepEqual(channel.sent, []);
+    assert.deepEqual(errors, []);
+    succeed(channel);
+    assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
+    assert.deepEqual(errors, []);
 });
 
 test("reports each queued send on subscription error and clears the queue", () => {
@@ -120,8 +153,9 @@ test("reports each queued send on subscription error and clears the queue", () =
 });
 
 test("reports both a rejected queued trigger and a thrown immediate trigger", () => {
-    const {sink, channel, errors} = setup();
+    const {sink, socket, channel, errors} = setup();
     sink.shamefullySendNext(payload);
+    socket.connect();
     channel.trigger = () => false;
     succeed(channel);
     const cause = new Error("Invalid event");
@@ -141,7 +175,7 @@ test("reports a synchronous send to a channel that has not been registered", () 
 });
 
 test("sends a synchronous retry after the remaining queued events", async () => {
-    const {sink, source, channel, errors} = setup();
+    const {sink, source, socket, channel, errors} = setup();
     const second = {...payload, data: {id: 2}};
     const third = {...payload, data: {id: 3}};
     channel.trigger = (event, data) => {
@@ -153,6 +187,7 @@ test("sends a synchronous retry after the remaining queued events", async () => 
     });
     [payload, second, third].forEach(event => sink.shamefullySendNext(event));
 
+    socket.connect();
     succeed(channel);
 
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -161,7 +196,7 @@ test("sends a synchronous retry after the remaining queued events", async () => 
 });
 
 test("yields between batches when synchronous retries keep being rejected", async () => {
-    const {sink, source, channel, errors} = setup();
+    const {sink, source, socket, channel, errors} = setup();
     channel.trigger = () => false;
     source.selectSendErrors(payload.channelName).addListener({
         next: error => {
@@ -170,6 +205,7 @@ test("yields between batches when synchronous retries keep being rejected", asyn
     });
     sink.shamefullySendNext(payload);
 
+    socket.connect();
     succeed(channel);
     assert.equal(errors.length, 1);
     await new Promise(resolve => setTimeout(resolve, 0));
