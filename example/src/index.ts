@@ -1,5 +1,5 @@
-import {run} from '@cycle/run';
-import {button, div, MainDOMSource, makeDOMDriver, VNode} from '@cycle/dom';
+import {run} from "@cycle/run";
+import {button, div, MainDOMSource, makeDOMDriver, VNode} from "@cycle/dom";
 import Stream from "xstream";
 import {makePusherDriver, PayloadInput, PusherSource} from "cycle-pusher";
 
@@ -17,20 +17,22 @@ const channelName = "private-channel1";
 const eventName = "client-event1";
 
 function main(sources: Sources): Sinks {
-    const ready$ = sources.pusher.select(channelName, "pusher:subscription_succeeded")
+    const ready$ = sources.pusher
+        .select(channelName, "pusher:subscription_succeeded")
         .mapTo(true)
         .startWith(false);
-    const received$ = sources.pusher.select(channelName, eventName)
+    const received$ = sources.pusher
+        .select(channelName, eventName)
         .map(content => JSON.stringify(content))
         .startWith("Waiting for a message from another client");
 
-    const vdom$ = Stream.combine(ready$, received$)
-        .map(([ready, content]) => div([
-            button(".send", {props: {disabled: !ready}}, "Send message"),
-            div(".pusher-event", content)
-        ]));
+    const vdom$ = Stream.combine(ready$, received$).map(([ready, content]) =>
+        div([button(".send", {props: {disabled: !ready}}, "Send message"), div(".pusher-event", content)])
+    );
 
-    const payload$ = ready$.filter(ready => ready).take(1)
+    const payload$ = ready$
+        .filter(ready => ready)
+        .take(1)
         .map(() => sources.DOM.select(".send").events("click"))
         .flatten()
         .mapTo({channelName, eventName, data: {key: "value"}});
@@ -49,6 +51,6 @@ const config = {
 };
 
 run(main, {
-    DOM: makeDOMDriver('#main-container'),
+    DOM: makeDOMDriver("#main-container"),
     pusher: makePusherDriver(app_key, config)
 });
