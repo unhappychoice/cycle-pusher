@@ -99,3 +99,52 @@ test("emits the presence roster on subscription and membership changes", () => {
     assert.deepEqual(added.values, [bob]);
     assert.deepEqual(removed.values, [alice]);
 });
+
+test("delivers presence events to roster and event selectors in listener order", () => {
+    [true, false].forEach(rosterFirst => {
+        const {source, channels} = makeSource();
+        const name = "presence-room";
+        const members$ = source.selectMembers(name);
+        const added$ = source.selectMemberAdded(name);
+        const notifications = [];
+        const subscribe = (stream, label) => stream.addListener({ next: () => notifications.push(label) });
+
+        if (rosterFirst) {
+            subscribe(members$, "roster");
+            subscribe(added$, "added");
+        } else {
+            subscribe(added$, "added");
+            subscribe(members$, "roster");
+        }
+
+        const room = channels.get(name);
+        const alice = { id: "alice", info: { name: "Alice" } };
+        room.members.members.alice = alice.info;
+        room.emit("pusher:member_added", alice);
+
+        assert.deepEqual(notifications, rosterFirst ? ["roster", "added"] : ["added", "roster"]);
+        assert.deepEqual(observe(members$).values, [[alice]]);
+    });
+});
+
+test("observes membership changes triggered during the initial roster notification", () => {
+    const {source, channels} = makeSource();
+    const members$ = source.selectMembers("presence-room");
+    const room = channels.get("presence-room");
+    const alice = { id: "alice", info: { name: "Alice" } };
+    room.subscribed = true;
+    const rosters = [];
+
+    members$.addListener({
+        next(roster) {
+            rosters.push(roster);
+            if (roster.length === 0) {
+                room.members.members.alice = alice.info;
+                room.emit("pusher:member_added", alice);
+            }
+        }
+    });
+
+    assert.deepEqual(rosters, [[], [alice]]);
+    assert.deepEqual(observe(members$).values, [[alice]]);
+});
