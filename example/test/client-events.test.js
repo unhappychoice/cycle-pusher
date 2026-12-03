@@ -13,6 +13,7 @@ test('sends from a subscribed client and displays the event in another client', 
     class FakePusher {
         subscribe(channelName) {
             assert.equal(channelName, 'private-channel1');
+            if (this.subscription) return this.subscription;
             this.subscription = {
                 bind_global: listener => { this.receive = listener; },
                 trigger: (eventName, data) => {

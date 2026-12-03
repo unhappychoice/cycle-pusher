@@ -17,9 +17,9 @@ npm install cycle-pusher@2.0.9 @cycle/run@3 xstream@11
 ```
 
 The published `2.0.9` package requires `@cycle/run` 3.x and uses `pusher-js` 4.x.
-The [client-event example](#usage) uses the current source's `pusher-js` 8.x
-`channelAuthorization` option. To run it or use presence selectors and channel
-namespace isolation, [build the current source](#build-from-source), which targets
+Follow [Usage with npm 2.0.9](#usage-with-npm-209) to configure the client-event
+example for that release. Presence selectors and channel namespace isolation
+require [building the current source](#build-from-source), which targets
 `@cycle/run` 5.x.
 
 ### Types
@@ -28,42 +28,48 @@ The type reference below describes the current source. The three presence select
 and their `Member` type are available in the source build only.
 
 ```typescript
-const makePusherDriver = (
+import type {Driver} from "@cycle/run";
+import type {Options} from "pusher-js";
+import type Stream from "xstream";
+
+export declare const makePusherDriver: (
     app_key: string,
     configuration: Options,
     onSendFailure?: (failure: SendFailure) => void
-): Driver<Stream<PayloadInput>, PusherSource>
+) => Driver<Stream<PayloadInput>, PusherSource>;
 
-interface PusherSource {
+export interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
+    isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
+    isolateSource(source: PusherSource, scope: string): PusherSource;
 }
 
-interface Member {
+export interface Member {
     id: string;
     info: any;
 }
 
-interface PayloadOutput {
+export interface PayloadOutput {
     channelName: string;
     eventName: string;
     data: any;
 }
 
-interface PayloadInput {
+export interface PayloadInput {
     channelName: string;
     eventName: string;
     data: any;
 }
+
+export type SendFailure =
+    | {payload: PayloadInput; reason: "channel-not-found" | "trigger-rejected"}
+    | {payload: PayloadInput; reason: "trigger-error"; error: unknown};
 ```
 
 ### Usage
-
-For the snippet below, [build and install the current source into your Cycle.js
-project](#build-from-source). You can also [run the bundled example](#run-the-bundled-example)
-with the same Pusher app and authorization endpoint.
 
 1. Enable **Client Events** in your Pusher Channels app settings. Client events use the
    `client-` prefix and are delivered to other subscribers on the channel.
@@ -76,11 +82,32 @@ with the same Pusher app and authorization endpoint.
    [Pusher channel authorization](https://pusher.com/docs/channels/server_api/authorizing-users/)
 3. Set the app key and cluster for the same Pusher Channels app in both clients.
 
+#### Usage with npm 2.0.9
+
+Use the [source build example](#usage-with-the-source-build) with the published
+package installed and replace its `config` declaration with the following.
+The published package's `Config` type uses `encrypted` to enable TLS and
+`authEndpoint` for channel authorization over AJAX.
+
+```typescript
+const config = {
+    cluster: "YOUR_APP_CLUSTER",
+    encrypted: true,
+    authEndpoint: "/pusher/auth"
+};
+```
+
+#### Usage with the source build
+
+[Build and install the current source into your Cycle.js project](#build-from-source).
+You can also [run the bundled example](#run-the-bundled-example) with the same
+Pusher app and authorization endpoint.
+
 Add `<button id="send" disabled>Send message</button>` to the page and run this code.
 
 ```typescript
 import {run} from "@cycle/run";
-import {makePusherDriver, PusherSource} from "cycle-pusher";
+import {makePusherDriver, type PusherSource} from "cycle-pusher";
 import fromEvent from "xstream/extra/fromEvent";
 
 const channelName = "private-channel1";
@@ -103,11 +130,15 @@ function main(sources: {pusher: PusherSource}) {
     return {pusher: payload$};
 }
 
+const app_key = "YOUR_APP_KEY";
+const config = {
+    cluster: "YOUR_APP_CLUSTER",
+    forceTLS: true,
+    channelAuthorization: {endpoint: "/pusher/auth", transport: "ajax"} as const
+};
+
 run(main, {
-    pusher: makePusherDriver("YOUR_APP_KEY", {
-        cluster: "YOUR_APP_CLUSTER",
-        channelAuthorization: {endpoint: "/pusher/auth", transport: "ajax"}
-    })
+    pusher: makePusherDriver(app_key, config)
 });
 ```
 
@@ -169,7 +200,8 @@ In npm `2.0.9`, the isolation hooks pass the source and sink through unchanged.
 The source supports [`@cycle/isolate`](https://cycle.js.org/api/isolate.html). An isolated component gets
 its own channel namespace: the scope is put in front of every channel name it selects or triggers on,
 separated by a `.`. Pusher's `private-`, `private-encrypted-` and `presence-` prefixes stay at the front,
-so the channel type does not change.
+so the channel type does not change. If a scope would change the channel type, the selector throws
+before subscribing and the isolated sink stream errors before forwarding the affected payload.
 
 ```typescript
 const chat = isolate(Chat, "room1");
