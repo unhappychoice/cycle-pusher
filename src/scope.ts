@@ -9,7 +9,13 @@ export const scopeChannelName = (scope: string): ((channelName: string) => strin
 
     return channelName => {
         const prefix = reservedPrefixOf(channelName);
-        return `${prefix}${scope}.${channelName.slice(prefix.length)}`;
+        const scopedName = `${prefix}${scope}.${channelName.slice(prefix.length)}`;
+
+        if (reservedPrefixOf(scopedName) !== prefix) {
+            throw new Error(`Isolation scope "${scope}" changes the channel type of "${channelName}".`);
+        }
+
+        return scopedName;
     };
 };
 
