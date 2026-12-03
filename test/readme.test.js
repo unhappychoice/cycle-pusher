@@ -28,11 +28,15 @@ test("README declarations and usage match the built package", () => {
                 ? [B, keyof B] extends [A, keyof A] ? true : false
                 : false;
 
-            type Factory = Assert<Matches<typeof Published.makePusherDriver, typeof Documented.makePusherDriver>>;
+            type PublishedFactory = typeof Published.makePusherDriver;
+            type DocumentedFactory = typeof Documented.makePusherDriver;
+            type FactoryParameters = Assert<Matches<Parameters<PublishedFactory>, Parameters<DocumentedFactory>>>;
+            type FactoryReturn = Assert<Matches<ReturnType<PublishedFactory>, ReturnType<DocumentedFactory>>>;
             type Source = Assert<Matches<Published.PusherSource, Documented.PusherSource>>;
             type Member = Assert<Matches<Published.Member, Documented.Member>>;
             type Input = Assert<Matches<Published.PayloadInput, Documented.PayloadInput>>;
             type Output = Assert<Matches<Published.PayloadOutput, Documented.PayloadOutput>>;
+            type Failure = Assert<Matches<Published.SendFailure, Documented.SendFailure>>;
         `);
         writeFileSync(join(directory, "tsconfig.json"), JSON.stringify({
             compilerOptions: {

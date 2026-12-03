@@ -32,7 +32,9 @@ import type {Options} from "pusher-js";
 import type Stream from "xstream";
 
 export declare const makePusherDriver: (
-    app_key: string, configuration: Options
+    app_key: string,
+    configuration: Options,
+    onSendFailure?: (failure: SendFailure) => void
 ) => Driver<Stream<PayloadInput>, PusherSource>;
 
 export interface PusherSource {
@@ -60,6 +62,10 @@ export interface PayloadInput {
     eventName: string;
     data: any;
 }
+
+export type SendFailure =
+    | {payload: PayloadInput; reason: "channel-not-found" | "trigger-rejected"}
+    | {payload: PayloadInput; reason: "trigger-error"; error: unknown};
 ```
 
 ### Usage
@@ -115,6 +121,28 @@ run(main, {
 });
 
 ```
+
+### Send failures
+
+The `onSendFailure` callback and `SendFailure` type are available when you
+[build the current source](#build-from-source). The published npm package `2.0.9`
+accepts two arguments in `makePusherDriver`.
+
+Pass an optional callback to `makePusherDriver` to receive a `SendFailure` for each failed
+send. Each failure contains the outgoing `payload` and a `reason`.
+
+```typescript
+const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
+    console.error(`Could not send ${payload.eventName} to ${payload.channelName}: ${reason}`);
+});
+```
+
+- `channel-not-found` means no channel was registered for the outgoing channel name.
+  The driver drops the payload. Use a receive selector to register the channel before sending.
+- `trigger-rejected` means Pusher returned `false` from `trigger`.
+- `trigger-error` means Pusher threw from `trigger`. The failure also contains the thrown value as `error`.
+
+The driver continues processing later payloads after a failed send, including when the callback is omitted.
 
 ### Presence channels
 
