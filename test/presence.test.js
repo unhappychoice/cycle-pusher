@@ -41,16 +41,20 @@ function observe(stream) {
     return {values, unsubscribe: () => subscription.unsubscribe()};
 }
 
-test("independent presence selectors share one conversion per join and leave", () => {
+test("independent presence selectors share one conversion per join and leave", (t) => {
     const roster = {alice: "Alice"};
     const channel = presenceChannel(roster, false);
     const source = sourceFor({"presence-room": channel});
+    const subscribe = t.mock.method(source.pusher, "subscribe");
+    const bindGlobal = t.mock.method(channel, "bind_global");
     const first = observe(source.selectMembers("presence-room"));
     assert.deepEqual(first.values, []);
 
     channel.subscribed = true;
     channel.emit(SUBSCRIPTION_SUCCEEDED);
     const second = observe(source.selectMembers("presence-room"));
+    assert.equal(subscribe.mock.callCount(), 2);
+    assert.equal(bindGlobal.mock.callCount(), 1);
     const alice = {id: "alice", info: "Alice"};
     const bob = {id: "bob", info: "Bob"};
     assert.deepEqual(second.values, [[alice]]);
