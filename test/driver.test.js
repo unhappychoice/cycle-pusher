@@ -14,16 +14,14 @@ test("receives matching events and sends only valid client events to the selecte
     }]));
 
     t.mock.module("pusher-js", {
-        exports: {
-            default: class {
-                subscribe(name) {
-                    return channels.get(name);
-                }
+        defaultExport: class {
+            subscribe(name) {
+                return channels.get(name);
+            }
 
-                channel(name) {
-                    assert.equal(name, "private-chat");
-                    return channels.get(name);
-                }
+            channel(name) {
+                assert.equal(name, "private-chat");
+                return channels.get(name);
             }
         }
     });
