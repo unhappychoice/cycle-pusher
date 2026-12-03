@@ -31,6 +31,28 @@ function observe(stream) {
     return { values, subscription };
 }
 
+test("rejects inherited property names before subscribing", t => {
+    const subscribe = t.mock.fn();
+    const source = new MainPusherSource({subscribe});
+
+    ["constructor", "__proto__", "toString"].forEach(name => {
+        assert.throws(() => source.select(name, "message"), {
+            message: `Invalid channel name "${name}": it conflicts with an inherited property.`
+        });
+    });
+    assert.equal(subscribe.mock.callCount(), 0);
+});
+
+test("subscribes and delivers events using the final scoped channel name", () => {
+    const {source, channels} = makeSource();
+    const scoped = source.isolateSource(source, "room");
+    const messages = observe(scoped.select("constructor", "message"));
+
+    assert.deepEqual([...channels.keys()], ["room.constructor"]);
+    channels.get("room.constructor").emit("message", "received");
+    assert.deepEqual(messages.values, ["received"]);
+});
+
 test("dispatches only to matching selectors without evaluating filters", t => {
     const {source, channels} = makeSource();
     const filter = Stream.prototype.filter;
