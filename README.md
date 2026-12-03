@@ -62,17 +62,32 @@ interface PayloadInput {
 
 Replace `YOUR_APP_KEY` and `YOUR_APP_CLUSTER` with the key and cluster for the same Pusher Channels app. Set those values in `example/src/index.ts` to run the bundled example.
 
-```typescript
-function main(sources) {
-    const content$ = sources.pusher.select("channel1", "event1") // Receive messages
+To send client events with the snippet below, enable client events in your Pusher
+app and serve a private-channel authorization endpoint at `/pusher/auth`.
 
-    const payload$ = Stream.of({ // Send messages
-        channelName: "channel1",
-        eventName: "client-event1",
-        data: { "key": "value" }
-    });
+Cycle.js connects `content$` to the logging driver, which subscribes to the
+receive stream. The send stream waits for Pusher to confirm the channel
+subscription before sending the client event.
+
+```typescript
+import {run} from "@cycle/run";
+import {makePusherDriver} from "cycle-pusher";
+
+function main(sources) {
+    const channelName = "private-channel1";
+    const content$ = sources.pusher.select(channelName, "event1");
+
+    const payload$ = sources.pusher
+        .select(channelName, "pusher:subscription_succeeded")
+        .take(1)
+        .mapTo({
+            channelName,
+            eventName: "client-event1",
+            data: {key: "value"}
+        });
 
     return {
+        log: content$,
         pusher: payload$
     };
 }
@@ -84,6 +99,9 @@ const config = {
 };
 
 run(main, {
+    log: content$ => {
+        content$.addListener({next: content => console.log(content)});
+    },
     pusher: makePusherDriver(app_key, config)
 });
 
