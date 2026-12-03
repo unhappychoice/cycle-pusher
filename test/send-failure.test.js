@@ -107,6 +107,32 @@ test("reports synchronous authorization failure and retries on the next send", (
     assert.deepEqual(sent.slice(1), [[retry.eventName, retry.data, retry.channelName]]);
 });
 
+test("retries the subscription after the authorization handler throws", ({mock}) => {
+    const error = new Error("Authorization handler failed");
+    let attempts = 0;
+    const {failures, sent, sink, source} = setupDriver(mock, {
+        customHandler: (_, callback) => {
+            if (++attempts === 1) throw error;
+            callback(null, {auth: "test:signature"});
+        }
+    });
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    source.select(missing.channelName, "message");
+
+    sink.shamefullySendNext(missing);
+    assert.deepEqual(failures, [{payload: missing, reason: "subscription-error", error}]);
+
+    const retry = {...missing, data: {text: "Retry"}};
+    sink.shamefullySendNext(retry);
+    assert.equal(attempts, 2);
+    assert.deepEqual(sent.map(([event]) => event), ["pusher:subscribe"]);
+
+    pusher.channel(missing.channelName).handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.deepEqual(sent.slice(1), [[retry.eventName, retry.data, retry.channelName]]);
+    assert.equal(failures.length, 1);
+});
+
 function setupDriver(mock, {observeFailures = true, customHandler} = {}) {
     const failures = [];
     const sent = [];

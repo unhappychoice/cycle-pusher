@@ -62,6 +62,8 @@ function watchSubscription(channel: Channel, pending: PendingSend[]): (error: un
     };
     const onError = (error: unknown) => {
         if (pendingSends.get(channel) !== pending) return;
+        // A synchronous authorization throw bypasses Pusher's pending-state reset.
+        channel.subscriptionPending = false;
         cleanup();
         pending.forEach(({payload, report}) => report?.({payload, reason: "subscription-error", error}));
     };
