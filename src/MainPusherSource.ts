@@ -75,6 +75,12 @@ export class MainPusherSource implements PusherSource {
     }
 
     private bindChannel(channelName: string): ChannelListeners {
+        if (channelName in Object.prototype) {
+            throw new Error(
+                `Invalid channel name "${channelName}": it conflicts with an inherited property.`
+            );
+        }
+
         const channel = this.pusher.subscribe(channelName);
         const existing = this.subscriptions.get(channelName);
         if (existing) return existing;
