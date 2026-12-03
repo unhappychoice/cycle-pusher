@@ -35,9 +35,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
-        if (!channelName.startsWith("presence-")) {
-            throw new Error(`Cannot select members of "${channelName}". A presence channel is required.`);
-        }
+        this.requirePresenceChannel(channelName);
 
         const changes$ = Stream.merge(
             this.select(channelName, SUBSCRIPTION_SUCCEEDED),
@@ -51,10 +49,12 @@ export class MainPusherSource implements PusherSource {
     }
 
     public selectMemberAdded(channelName: string): Stream<Member> {
+        this.requirePresenceChannel(channelName);
         return this.select(channelName, MEMBER_ADDED);
     }
 
     public selectMemberRemoved(channelName: string): Stream<Member> {
+        this.requirePresenceChannel(channelName);
         return this.select(channelName, MEMBER_REMOVED);
     }
 
@@ -64,6 +64,12 @@ export class MainPusherSource implements PusherSource {
 
     public isolateSource(source: PusherSource, scope: string): PusherSource {
         return isolatePusherSource(source, scope);
+    }
+
+    private requirePresenceChannel(channelName: string): void {
+        if (!channelName.startsWith("presence-")) {
+            throw new Error(`Cannot select members of "${channelName}". A presence channel is required.`);
+        }
     }
 
     private alreadySubscribed(channelName: string): Stream<any> {
