@@ -122,3 +122,29 @@ test("source disposal unsubscribes from the sink and is idempotent", async () =>
     assert.equal(socket.channels.has("late-room"), false);
     assert.equal(socket.channels.has("presence-late"), false);
 });
+
+test("disposal during dispatch completes every active selector and stops delivery", async () => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    const socket = FakePusher.instances.at(-1);
+    const completed = [];
+    const received = [];
+    source.select("presence-room", "message").addListener({
+        next: () => source.dispose(),
+        complete: () => completed.push("first"),
+    });
+    source.select("presence-room", "message").addListener({
+        next: value => received.push(value),
+        complete: () => completed.push("second"),
+    });
+    source.selectMembers("presence-room").addListener({
+        complete: () => completed.push("members"),
+    });
+
+    socket.channel("presence-room").emit("message", "in flight");
+
+    assert.deepEqual(received, []);
+    assert.deepEqual(completed, ["first", "second", "members"]);
+    assert.equal(socket.disconnectCount, 1);
+    await Promise.resolve();
+    assert.equal(FakePusher.instances.includes(socket), false);
+});
