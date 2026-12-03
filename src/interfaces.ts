@@ -21,6 +21,10 @@ export interface PayloadInput {
     data: any;
 }
 
+export type SendFailure =
+    | {payload: PayloadInput; reason: "channel-not-found" | "trigger-rejected"}
+    | {payload: PayloadInput; reason: "trigger-error"; error: unknown};
+
 export interface Member {
     id: string;
     info: any;
