@@ -5,26 +5,28 @@ const {MainPusherSource} = require("../dist/MainPusherSource");
 
 function makeSource() {
     const channels = new Map();
+    const add = name => {
+        const existing = channels.get(name);
+        if (existing) return existing;
+        const channel = {
+            subscribed: false,
+            members: { members: {} },
+            bind_global(callback) {
+                assert.equal(this.emit, undefined);
+                this.emit = callback;
+            },
+            unbind_global() {
+                delete this.emit;
+            }
+        };
+        channels.set(name, channel);
+        return channel;
+    };
     const source = new MainPusherSource({
         connection: {bind() {}},
         unsubscribe: name => channels.delete(name),
-        subscribe(name) {
-            const existing = channels.get(name);
-            if (existing) return existing;
-            const channel = {
-                subscribed: false,
-                members: { members: {} },
-                bind_global(callback) {
-                    assert.equal(this.emit, undefined);
-                    this.emit = callback;
-                },
-                unbind_global() {
-                    delete this.emit;
-                }
-            };
-            channels.set(name, channel);
-            return channel;
-        },
+        channels: {add},
+        subscribe: add,
         channel: name => channels.get(name)
     });
     return { source, channels };

@@ -16,6 +16,7 @@ test("receives only matching events and sends sink payloads to the selected chan
         exports: {
             default: class {
                 connection = {bind() {}};
+                channels = {add: name => channels.get(name)};
 
                 subscribe(name) {
                     return channels.get(name);

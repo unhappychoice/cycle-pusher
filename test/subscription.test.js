@@ -55,6 +55,26 @@ test("a fresh selector retries failed authorization on the same connection", {ti
     assert.deepEqual(onMessage.mock.calls.map(call => call.arguments), [[data]]);
 });
 
+test("the first listener receives a synchronous authorization failure", (t) => {
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const pusher = new Pusher("test-key", {
+        cluster: "test",
+        channelAuthorization: {
+            customHandler: (_, callback) => callback(new Error("Authorization denied"), null),
+        },
+    });
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+
+    const source = new MainPusherSource(pusher);
+    const errors = [];
+    const subscription = source.select("private-chat", "pusher:subscription_error")
+        .subscribe({next: error => errors.push(error)});
+    t.after(() => subscription.unsubscribe());
+
+    assert.deepEqual(errors, [{type: "AuthError", error: "Authorization denied"}]);
+});
+
 test("presence selectors ignore a removal for an unknown member", (t) => {
     t.mock.method(Pusher.prototype, "connect", () => {});
     const pusher = new Pusher("test-key", {cluster: "test"});

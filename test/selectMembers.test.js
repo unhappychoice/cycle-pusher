@@ -33,6 +33,7 @@ for (const subscribed of [false, true]) {
     const pusher = {
       connection: {bind: t.mock.fn()},
       subscribe: t.mock.fn(() => channel),
+      channels: {add: () => channel},
       unsubscribe: t.mock.fn(),
       channel: () => channel,
     };

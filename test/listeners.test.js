@@ -8,26 +8,30 @@ const {MainPusherSource} = require("../dist/MainPusherSource");
 
 function createPusher() {
     const channels = new Map();
+    const add = name => {
+        if (!channels.has(name)) {
+            const callbacks = new Set();
+            channels.set(name, {
+                callbacks,
+                sent: [],
+                subscribed: true,
+                members: { members: { alice: { name: "Alice" } } },
+                bind_global: callback => callbacks.add(callback),
+                unbind_global: callback => callbacks.delete(callback),
+                emit: (event, data) => callbacks.forEach(callback => callback(event, data)),
+                trigger(event, data) {
+                    this.sent.push([event, data]);
+                }
+            });
+        }
+        return channels.get(name);
+    };
     return {
         connection: { bind() {} },
+        channels: { add },
         channel: name => channels.get(name),
         subscribe(name) {
-            if (!channels.has(name)) {
-                const callbacks = new Set();
-                channels.set(name, {
-                    callbacks,
-                    sent: [],
-                    subscribed: true,
-                    members: { members: { alice: { name: "Alice" } } },
-                    bind_global: callback => callbacks.add(callback),
-                    unbind_global: callback => callbacks.delete(callback),
-                    emit: (event, data) => callbacks.forEach(callback => callback(event, data)),
-                    trigger(event, data) {
-                        this.sent.push([event, data]);
-                    }
-                });
-            }
-            const channel = channels.get(name);
+            const channel = add(name);
             channel.cancelled = false;
             return channel;
         },

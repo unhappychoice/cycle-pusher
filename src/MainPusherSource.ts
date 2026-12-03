@@ -40,6 +40,7 @@ export class MainPusherSource implements PusherSource {
                 const events = this.bindChannel(channelName).events;
                 const listeners = events.get(eventName);
                 events.set(eventName, listeners ? [...listeners, listener] : [listener]);
+                this.pusher.subscribe(channelName);
             },
             stop: () => this.removeReceiver(channelName, eventName, activeListener)
         });
@@ -111,9 +112,10 @@ export class MainPusherSource implements PusherSource {
 
     private bindChannel(channelName: string): ChannelReceivers {
         const {receivers} = this.channelState;
-        const channel = this.pusher.subscribe(channelName);
         const existing = receivers.get(channelName);
         if (existing) return existing;
+
+        const channel = this.pusher.channels.add(channelName, this.pusher);
 
         const events: ChannelListeners = new Map();
         const callback = (eventName: string, data: any) => {

@@ -14,6 +14,7 @@ test("selectMembers replays the latest roster to a later listener", () => {
     const source = new MainPusherSource({
         connection: { bind() {} },
         subscribe: () => channel,
+        channels: {add: () => channel},
         channel: () => channel,
     });
     const members$ = source.selectMembers("presence-room");
@@ -46,6 +47,7 @@ test("isolated selectMembers reads the roster from its scoped presence channel",
     const source = new MainPusherSource({
         connection: {bind() {}},
         unsubscribe() {},
+        channels: {add: () => channel},
         subscribe: name => {
             assert.equal(name, channelName);
             return channel;
@@ -69,10 +71,11 @@ test("isolated presence selectors receive join and leave events only from their 
         connection: {bind() {}},
         channel: () => undefined,
         unsubscribe() {},
-        subscribe: name => ({
+        subscribe() {},
+        channels: {add: name => ({
             bind_global: listener => receive.set(name, listener),
             unbind_global: () => receive.delete(name),
-        }),
+        })},
     });
     const scoped = source.isolateSource(source, "room1");
     const joined = [];

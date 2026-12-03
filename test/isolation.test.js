@@ -9,8 +9,8 @@ const setup = () => {
         connection: {bind() {}},
         subscribe(channelName) {
             subscriptions.push(channelName);
-            return {bind_global() {}};
-        }
+        },
+        channels: {add: () => ({bind_global() {}})}
     });
     return {source, subscriptions};
 };
@@ -65,6 +65,7 @@ test("isolation scopes selected channels and outgoing payloads", (t) => {
     const source = new MainPusherSource({
         connection: {bind() {}},
         subscribe,
+        channels: {add: () => channel},
         channel: () => channel,
         unsubscribe() {}
     });
@@ -102,9 +103,15 @@ test("the driver sends a scoped payload after nullish sink emissions", (t) => {
             default: class {
                 connection = {bind() {}};
 
+                channels = {
+                    add(name) {
+                        channels.set(name, channel);
+                        return channel;
+                    }
+                };
+
                 subscribe(name) {
-                    channels.set(name, channel);
-                    return channel;
+                    return this.channels.add(name);
                 }
 
                 channel(name) {
