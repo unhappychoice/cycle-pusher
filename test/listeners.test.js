@@ -17,6 +17,7 @@ function createPusher() {
                 channels.set(name, {
                     callbacks,
                     sent: [],
+                    subscribed: true,
                     members: { members: { alice: { name: "Alice" } } },
                     bind_global: callback => callbacks.add(callback),
                     unbind_global: callback => callbacks.delete(callback),
@@ -91,6 +92,7 @@ test("driver invocations share receive bindings and outbound channel retention",
 
     const receiver = listen(firstSource.select("private-room", "message"));
     const outboundChannel = pusher.channel("private-room");
+    outboundChannel.subscribed = true;
     const trigger = t.mock.method(outboundChannel, "trigger", () => {});
     outgoing$.shamefullySendNext({
         channelName: "private-room", eventName: "client-message", data: "hello"

@@ -6,6 +6,7 @@ test("receives only matching events and sends sink payloads to the selected chan
     const receive = new Map();
     const trigger = t.mock.fn();
     const channels = new Map(["private-chat", "private-other"].map(name => [name, {
+        subscribed: true,
         bind_global: listener => receive.set(name, listener),
         unbind_global() {},
         trigger

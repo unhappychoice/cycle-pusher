@@ -95,7 +95,7 @@ test("isolation scopes selected channels and outgoing payloads", (t) => {
 
 test("the driver sends a scoped payload after nullish sink emissions", (t) => {
     const trigger = t.mock.fn();
-    const channel = {bind_global() {}, trigger};
+    const channel = {subscribed: true, bind_global() {}, unbind_global() {}, trigger};
     const channels = new Map();
     t.mock.module("pusher-js", {
         exports: {
@@ -117,7 +117,8 @@ test("the driver sends a scoped payload after nullish sink emissions", (t) => {
     const {makePusherDriver} = require("../dist");
     const driver = makePusherDriver("test-key", {cluster: "test"});
     const source = driver(Stream.empty());
-    source.select("private-room1.messages", "client-new");
+    const receive = source.select("private-room1.messages", "client-new").subscribe({});
+    t.after(() => receive.unsubscribe());
 
     const data = {text: "hello"};
     const sink = Stream.of(null, undefined, {channelName: "private-messages", eventName: "client-new", data});

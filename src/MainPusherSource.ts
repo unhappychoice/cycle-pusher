@@ -3,6 +3,7 @@ import Stream, {Listener} from "xstream";
 import {Member, PayloadInput, PusherSource, SendFailure} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {MEMBER_ADDED, MEMBER_REMOVED, SUBSCRIPTION_SUCCEEDED, toMembers} from "./members";
+import {sendWhenSubscribed, trigger, waitsForSubscription} from "./outbound";
 
 const channelStateByConnection = new WeakMap<Pusher, ChannelState>();
 
@@ -76,24 +77,29 @@ export class MainPusherSource implements PusherSource {
         return isolatePusherSource(source, scope);
     }
 
-    public send(payload: PayloadInput): SendFailure | undefined {
-        const {channelName, eventName, data} = payload;
+    public send(payload: PayloadInput, report?: (failure: SendFailure) => void): SendFailure | undefined {
+        const {channelName} = payload;
+        const wait = waitsForSubscription(payload);
+        const selected = this.channelState.selectedChannels.has(channelName);
         try {
             let channel = this.pusher.channel(channelName);
-            if (
-                (!channel || channel.subscriptionCancelled) &&
-                this.channelState.selectedChannels.has(channelName)
-            ) {
-                channel = this.pusher.subscribe(channelName);
+            if ((!channel || channel.subscriptionCancelled) && selected) {
+                // Install send callbacks before authorization can complete synchronously.
+                channel = wait
+                    ? this.pusher.channels.add(channelName, this.pusher)
+                    : this.pusher.subscribe(channelName);
             }
-            if (channel?.subscriptionCancelled || typeof channel?.trigger !== "function") {
+            if (
+                typeof channel?.trigger !== "function" ||
+                (channel.subscriptionCancelled && !(wait && selected))
+            ) {
                 return {payload, reason: "channel-not-found"};
             }
 
             this.channelState.outboundChannels.add(channelName);
-            return channel.trigger(eventName, data) === false
-                ? {payload, reason: "trigger-rejected"}
-                : undefined;
+            return wait
+                ? sendWhenSubscribed(this.pusher, channel, payload, report)
+                : trigger(channel, payload);
         } catch (error) {
             return {payload, reason: "trigger-error", error};
         }
