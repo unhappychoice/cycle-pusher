@@ -98,7 +98,7 @@ test("reports synchronous authorization failure and retries on the next send", (
     sink.shamefullySendNext(retry);
     assert.deepEqual(failures, [{
         payload: missing,
-        reason: "subscription-error",
+        reason: "trigger-error",
         error: {type: "AuthError", error: "Denied"}
     }]);
     assert.deepEqual(sent.map(([event]) => event), ["pusher:subscribe"]);
@@ -121,7 +121,8 @@ test("retries the subscription after the authorization handler throws", ({mock})
     source.select(missing.channelName, "message");
 
     sink.shamefullySendNext(missing);
-    assert.deepEqual(failures, [{payload: missing, reason: "subscription-error", error}]);
+    assert.deepEqual(failures, [{payload: missing, reason: "trigger-error", error}]);
+    assert.equal(failures[0].error, error);
 
     const retry = {...missing, data: {text: "Retry"}};
     sink.shamefullySendNext(retry);

@@ -65,8 +65,7 @@ export interface PayloadInput {
 
 export type SendFailure =
     | {payload: PayloadInput; reason: "channel-not-found" | "trigger-rejected"}
-    | {payload: PayloadInput; reason: "trigger-error"; error: unknown}
-    | {payload: PayloadInput; reason: "subscription-error"; error: unknown};
+    | {payload: PayloadInput; reason: "trigger-error"; error: unknown};
 ```
 
 ### Usage
@@ -158,11 +157,11 @@ const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
   Sending can create or reinstate that channel subscription. The driver queues
   client events on private and presence channels until Pusher confirms the
   subscription, then sends them in order.
-- `subscription-error` means the subscription failed while client events were
-  waiting. The driver drops those events and reports the subscription error
-  for each payload. A later send can retry the subscription.
 - `trigger-rejected` means Pusher returned `false` from `trigger`.
-- `trigger-error` means Pusher threw while preparing or triggering the send. The failure also contains the thrown value as `error`.
+- `trigger-error` means the subscription failed or Pusher threw while preparing
+  or triggering the send. The failure contains the original error as `error`.
+  If the subscription fails, the driver drops the queued client events and
+  reports the error for each payload. A later send can retry the subscription.
 
 The driver continues processing later payloads after a failed send, including when the callback is omitted.
 
