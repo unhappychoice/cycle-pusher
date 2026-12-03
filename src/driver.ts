@@ -1,25 +1,41 @@
 import {Driver} from "@cycle/run";
 import Pusher, {Options} from "pusher-js";
 import Stream from "xstream";
-import {PayloadInput, PusherSource} from "./interfaces";
+import {PayloadInput, PusherSource, SendFailure} from "./interfaces";
 import {MainPusherSource} from "./MainPusherSource";
 
 export const makePusherDriver = (
     app_key: string,
-    configuration: Options
+    configuration: Options,
+    onSendFailure?: (failure: SendFailure) => void
 ): Driver<Stream<PayloadInput>, PusherSource> => {
     const socket = new Pusher(app_key, configuration);
 
     return (payload$: Stream<PayloadInput>): PusherSource => {
         payload$.subscribe({
             next: payload => {
-                if (payload) {
-                    socket.channel(payload.channelName).trigger(payload.eventName, payload.data);
-                }
+                if (!payload) return;
+                const failure = sendPayload(socket, payload);
+                if (failure) onSendFailure?.(failure);
             },
             error: () => {},
             complete: () => {}
         });
         return new MainPusherSource(socket);
     };
+};
+
+const sendPayload = (socket: Pusher, payload: PayloadInput): SendFailure | undefined => {
+    const channel = socket.channel(payload.channelName);
+    if (typeof channel?.trigger !== "function") {
+        return {payload, reason: "channel-not-found"};
+    }
+
+    try {
+        return channel.trigger(payload.eventName, payload.data) === false
+            ? {payload, reason: "trigger-rejected"}
+            : undefined;
+    } catch (error) {
+        return {payload, reason: "trigger-error", error};
+    }
 };
