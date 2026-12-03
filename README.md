@@ -161,6 +161,8 @@ Register `pusher` as the driver in `run`, then receive server-published events w
 check access to the requested channel and return both `auth` and `shared_secret` using an
 encryption-enabled Pusher server SDK. See [Pusher's encrypted channel setup](https://pusher.com/docs/channels/using_channels/encrypted-channels/).
 Encrypted channels receive server-published events and reject client-event sends.
+The driver reports these rejected sends to the optional [`onSendFailure` callback](#send-failures)
+with reason `trigger-error`.
 
 ### Isolation
 

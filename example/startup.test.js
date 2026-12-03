@@ -39,11 +39,16 @@ test('encrypted isolation authorizes the scoped channel and rejects client event
   const authorize = t.mock.fn((_params, callback) => {
     callback(null, {auth: 'test-auth', shared_secret: key.toString('base64')});
   });
-  const driver = makePusherDriver('test-app-key', {
-    cluster: 'eu',
-    nacl,
-    channelAuthorization: {customHandler: authorize},
-  });
+  const onSendFailure = t.mock.fn();
+  const driver = makePusherDriver(
+    'test-app-key',
+    {
+      cluster: 'eu',
+      nacl,
+      channelAuthorization: {customHandler: authorize},
+    },
+    onSendFailure
+  );
   const payload$ = Stream.create();
   const source = driver(payload$);
   const received = t.mock.fn();
@@ -88,12 +93,18 @@ test('encrypted isolation authorizes the scoped channel and rejects client event
     'room1'
   );
   scopedPayload$.addListener({
-    next: (payload) => {
-      assert.equal(payload.channelName, channelName);
-      assert.throws(
-        () => payload$.shamefullySendNext(payload),
-        /Client events are not currently supported for encrypted channels/
-      );
-    },
+    next: (payload) => payload$.shamefullySendNext(payload),
   });
+  assert.equal(onSendFailure.mock.callCount(), 1);
+  const [failure] = onSendFailure.mock.calls[0].arguments;
+  assert.equal(failure.reason, 'trigger-error');
+  assert.deepEqual(failure.payload, {
+    channelName,
+    eventName: 'client-new',
+    data: message,
+  });
+  assert.match(
+    failure.error.message,
+    /Client events are not currently supported for encrypted channels/
+  );
 });
