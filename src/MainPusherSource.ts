@@ -4,44 +4,21 @@ import {Member, PayloadInput, PusherSource} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {MEMBER_ADDED, MEMBER_REMOVED, SUBSCRIPTION_SUCCEEDED, toMembers} from "./members";
 
+type ChannelListeners = Map<string, readonly Listener<any>[]>;
 const SUBSCRIPTION_ERROR = "pusher:subscription_error";
-
-type ChannelListeners = Map<string, Set<Listener<any>>>;
 
 export class MainPusherSource implements PusherSource {
     private pusher: Pusher;
     private subscriptions = new Map<string, ChannelListeners>();
-    private pendingErrors = new Map<string, {data: any}>();
+    private pendingErrors = new Map<string, any>();
+    private subscribing = new Set<string>();
 
     constructor(pusher: Pusher) {
         this.pusher = pusher;
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
-        const events = this.bindChannel(channelName);
-        const pendingErrors = this.pendingErrors;
-        let activeListener: Listener<any>;
-
-        return Stream.create({
-            start(listener) {
-                activeListener = listener;
-                const listeners = events.get(eventName) || new Set<Listener<any>>();
-                listeners.add(listener);
-                events.set(eventName, listeners);
-                if (eventName === SUBSCRIPTION_ERROR) {
-                    const pending = pendingErrors.get(channelName);
-                    if (!pending) return;
-                    pendingErrors.delete(channelName);
-                    listener.next(pending.data);
-                }
-            },
-            stop() {
-                const listeners = events.get(eventName);
-                if (!listeners) return;
-                listeners.delete(activeListener);
-                if (listeners.size === 0) events.delete(eventName);
-            }
-        });
+        return this.selectEvent(this.bindChannel(channelName), channelName, eventName);
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
@@ -49,10 +26,11 @@ export class MainPusherSource implements PusherSource {
             throw new Error(`Cannot select members of "${channelName}". A presence channel is required.`);
         }
 
+        const events = this.bindChannel(channelName);
         const changes$ = Stream.merge(
-            this.select(channelName, SUBSCRIPTION_SUCCEEDED),
-            this.selectMemberAdded(channelName),
-            this.selectMemberRemoved(channelName)
+            this.selectEvent(events, channelName, SUBSCRIPTION_SUCCEEDED),
+            this.selectEvent(events, channelName, MEMBER_ADDED),
+            this.selectEvent(events, channelName, MEMBER_REMOVED)
         );
 
         return Stream.merge(changes$, this.alreadySubscribed(channelName))
@@ -76,35 +54,62 @@ export class MainPusherSource implements PusherSource {
         return isolatePusherSource(source, scope);
     }
 
+    private selectEvent(events: ChannelListeners, channelName: string, eventName: string): Stream<any> {
+        let activeListener: Listener<any>;
+
+        return Stream.create({
+            start: listener => {
+                activeListener = listener;
+                const listeners = events.get(eventName);
+                events.set(eventName, listeners ? [...listeners, listener] : [listener]);
+                if (eventName === SUBSCRIPTION_ERROR && this.pendingErrors.has(channelName)) {
+                    const data = this.pendingErrors.get(channelName);
+                    this.pendingErrors.delete(channelName);
+                    listener.next(data);
+                }
+            },
+            stop() {
+                const listeners = events.get(eventName);
+                if (!listeners) return;
+                const remaining = listeners.filter(listener => listener !== activeListener);
+                if (remaining.length === 0) events.delete(eventName);
+                else events.set(eventName, remaining);
+            }
+        });
+    }
+
     private alreadySubscribed(channelName: string): Stream<any> {
         return Stream.of(null).filter(() => this.pusher.channel(channelName).subscribed);
     }
 
     private bindChannel(channelName: string): ChannelListeners {
-        const existing = this.subscriptions.get(channelName);
-        if (existing) return existing;
+        const events = this.subscriptions.get(channelName) ?? this.bindChannelEvents(channelName);
+        const alreadySubscribing = this.subscribing.has(channelName);
+        this.subscribing.add(channelName);
+        try {
+            this.pusher.subscribe(channelName);
+        } finally {
+            if (!alreadySubscribing) this.subscribing.delete(channelName);
+        }
+        return events;
+    }
 
+    private bindChannelEvents(channelName: string): ChannelListeners {
         const events: ChannelListeners = new Map();
         const channel = this.pusher.channels.add(channelName, this.pusher);
-        let subscribing = true;
         channel.bind_global((eventName: string, data: any) => {
-            if (eventName === SUBSCRIPTION_ERROR && subscribing) {
-                this.pendingErrors.set(channelName, {data});
+            const listeners = events.get(eventName);
+            if (eventName === SUBSCRIPTION_ERROR && !listeners && this.subscribing.has(channelName)) {
+                if (!this.pendingErrors.has(channelName)) this.pendingErrors.set(channelName, data);
                 return;
             }
             if (eventName === SUBSCRIPTION_ERROR || eventName === SUBSCRIPTION_SUCCEEDED) {
                 this.pendingErrors.delete(channelName);
             }
-            const listeners = events.get(eventName);
-            if (listeners) Array.from(listeners).forEach(listener => listener.next(data));
+            listeners?.forEach(listener => listener.next(data));
         });
 
         this.subscriptions.set(channelName, events);
-        try {
-            this.pusher.subscribe(channelName);
-        } finally {
-            subscribing = false;
-        }
         return events;
     }
 }

@@ -6,20 +6,20 @@ const {MainPusherSource} = require("../dist/MainPusherSource");
 function makeSource() {
     const channels = new Map();
     const source = new MainPusherSource({
-        channels: {
-            add(name) {
-                assert.equal(channels.has(name), false);
-                const channel = {
-                    subscribed: false,
-                    members: { members: {} },
-                    bind_global(callback) {
-                        this.emit = callback;
-                    }
-                };
-                channels.set(name, channel);
-                return channel;
-            }
-        },
+        channels: {add(name) {
+            const existing = channels.get(name);
+            if (existing) return existing;
+            const channel = {
+                subscribed: false,
+                members: { members: {} },
+                bind_global(callback) {
+                    assert.equal(this.emit, undefined);
+                    this.emit = callback;
+                }
+            };
+            channels.set(name, channel);
+            return channel;
+        }},
         subscribe: name => channels.get(name),
         channel: name => channels.get(name)
     });
@@ -59,6 +59,48 @@ test("dispatches only to matching selectors without evaluating filters", t => {
     assert.deepEqual(otherEvent.values, [false]);
     assert.ok(otherChannels.every(({values}) => values.length === 0));
     assert.equal(predicate.mock.callCount(), 0);
+});
+
+test("reuses listener snapshots until selector membership changes", async () => {
+    const {source, channels} = makeSource();
+    const deliveries = [];
+    const subscribe = label => source.select("room", "message").subscribe({
+        next: value => deliveries.push([label, value])
+    });
+    source.select("room", "message").addListener({
+        next(value) {
+            deliveries.push(["first", value]);
+            if (value === 2) {
+                subscribe("third");
+                room.emit("message", 3);
+            }
+        }
+    });
+    const second = subscribe("second");
+    const room = channels.get("room");
+    const events = source.subscriptions.get("room");
+    const snapshot = events.get("message");
+
+    room.emit("message", 0);
+    room.emit("message", 1);
+    assert.ok(Array.isArray(snapshot));
+    assert.strictEqual(events.get("message"), snapshot);
+    room.emit("message", 2);
+    const expanded = events.get("message");
+    assert.notStrictEqual(expanded, snapshot);
+
+    second.unsubscribe();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.notStrictEqual(events.get("message"), expanded);
+    room.emit("message", 4);
+    assert.deepEqual(deliveries, [
+        ["first", 0], ["second", 0],
+        ["first", 1], ["second", 1],
+        ["first", 2],
+        ["first", 3], ["second", 3], ["third", 3],
+        ["second", 2],
+        ["first", 4], ["third", 4]
+    ]);
 });
 
 test("restarts a selector after its last listener unsubscribes", async () => {
