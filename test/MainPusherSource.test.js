@@ -7,11 +7,13 @@ function makeSource() {
     const channels = new Map();
     const source = new MainPusherSource({
         subscribe(name) {
-            assert.equal(channels.has(name), false);
+            const existing = channels.get(name);
+            if (existing) return existing;
             const channel = {
                 subscribed: false,
                 members: { members: {} },
                 bind_global(callback) {
+                    assert.equal(this.emit, undefined);
                     this.emit = callback;
                 }
             };

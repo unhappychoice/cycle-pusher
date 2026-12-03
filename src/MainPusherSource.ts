@@ -15,23 +15,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
-        const events = this.bindChannel(channelName);
-        let activeListener: Listener<any>;
-
-        return Stream.create({
-            start(listener) {
-                activeListener = listener;
-                const listeners = events.get(eventName) || new Set<Listener<any>>();
-                listeners.add(listener);
-                events.set(eventName, listeners);
-            },
-            stop() {
-                const listeners = events.get(eventName);
-                if (!listeners) return;
-                listeners.delete(activeListener);
-                if (listeners.size === 0) events.delete(eventName);
-            }
-        });
+        return this.selectEvent(this.bindChannel(channelName), eventName);
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
@@ -39,10 +23,11 @@ export class MainPusherSource implements PusherSource {
             throw new Error(`Cannot select members of "${channelName}". A presence channel is required.`);
         }
 
+        const events = this.bindChannel(channelName);
         const changes$ = Stream.merge(
-            this.select(channelName, SUBSCRIPTION_SUCCEEDED),
-            this.selectMemberAdded(channelName),
-            this.selectMemberRemoved(channelName)
+            this.selectEvent(events, SUBSCRIPTION_SUCCEEDED),
+            this.selectEvent(events, MEMBER_ADDED),
+            this.selectEvent(events, MEMBER_REMOVED)
         );
 
         return Stream.merge(changes$, this.alreadySubscribed(channelName))
@@ -66,6 +51,25 @@ export class MainPusherSource implements PusherSource {
         return isolatePusherSource(source, scope);
     }
 
+    private selectEvent(events: ChannelListeners, eventName: string): Stream<any> {
+        let activeListener: Listener<any>;
+
+        return Stream.create({
+            start(listener) {
+                activeListener = listener;
+                const listeners = events.get(eventName) || new Set<Listener<any>>();
+                listeners.add(listener);
+                events.set(eventName, listeners);
+            },
+            stop() {
+                const listeners = events.get(eventName);
+                if (!listeners) return;
+                listeners.delete(activeListener);
+                if (listeners.size === 0) events.delete(eventName);
+            }
+        });
+    }
+
     private alreadySubscribed(channelName: string): Stream<any> {
         return Stream.of(null).filter(() => this.pusher.channel(channelName).subscribed);
     }
@@ -77,11 +81,11 @@ export class MainPusherSource implements PusherSource {
             );
         }
 
+        const channel = this.pusher.subscribe(channelName);
         const existing = this.subscriptions.get(channelName);
         if (existing) return existing;
 
         const events: ChannelListeners = new Map();
-        const channel = this.pusher.subscribe(channelName);
         channel.bind_global((eventName: string, data: any) => {
             const listeners = events.get(eventName);
             if (listeners) Array.from(listeners).forEach(listener => listener.next(data));
