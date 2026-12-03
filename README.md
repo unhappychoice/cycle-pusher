@@ -110,6 +110,8 @@ const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
 - `trigger-error` means Pusher threw from `trigger`. The failure also contains the thrown value as `error`.
 
 The driver continues processing later payloads after a failed send, including when the callback is omitted.
+If `onSendFailure` throws synchronously, the driver reports the thrown value via `console.error`
+and continues processing later payloads.
 
 ### Presence channels
 
