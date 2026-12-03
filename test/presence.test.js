@@ -22,8 +22,8 @@ function presenceChannel(roster, subscribed = true) {
         get enumerations() {
             return enumerations;
         },
-        emit(event) {
-            emit(event);
+        emit(event, data) {
+            emit(event, data);
         }
     };
 }
@@ -56,11 +56,16 @@ test("independent presence selectors share one conversion per join and leave", (
     assert.deepEqual(second.values, [[alice]]);
     assert.equal(channel.enumerations, 1);
 
+    channel.emit("message");
+    assert.equal(channel.enumerations, 1);
+    const added = observe(source.selectMemberAdded("presence-room"));
+
     roster.bob = "Bob";
-    channel.emit(MEMBER_ADDED);
+    channel.emit(MEMBER_ADDED, bob);
     assert.equal(channel.enumerations, 2);
     assert.deepEqual(first.values[1], [alice, bob]);
     assert.deepEqual(second.values[1], [alice, bob]);
+    assert.deepEqual(added.values, [bob]);
 
     delete roster.alice;
     channel.emit(MEMBER_REMOVED);
