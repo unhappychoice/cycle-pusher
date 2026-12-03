@@ -9,7 +9,8 @@ This guide describes the source in this repository.
 - **Outgoing events.** [`src/driver.ts`](../src/driver.ts) creates the Pusher client
   from the app key and options. The driver subscribes to the Cycle.js sink and
   passes each payload's `eventName` and `data` to the registered channel's
-  `trigger` method. The optional failure callback reports missing channels and
+  `trigger` method. If a selector registered the name, a send can create or
+  reinstate its subscription without binding a receive handler. The optional failure callback reports missing channels and
   rejected or throwing triggers. A channel used for sending stays registered
   after its receive listeners leave.
 - **Incoming events.** The driver returns a
@@ -17,9 +18,10 @@ This guide describes the source in this repository.
   The first stream listener for a channel starts the Pusher subscription if
   needed and binds a global event handler. Active streams for the channel share
   that handler, which delivers event data directly to listeners registered for
-  the matching event name. After
-  the last listener leaves, the source unbinds the handler and releases the
-  subscription if the channel has only been used to receive events.
+  the matching event name. Starting another selector can retry a failed
+  authorization on the same channel. After the last listener leaves, the source
+  unbinds the handler and releases the subscription if the channel has only been
+  used to receive events.
 - **Presence rosters.** `selectMembers` reads the Pusher presence channel's roster
   if the channel is already subscribed and updates it on subscription success,
   member joins, and member departures. [`src/members.ts`](../src/members.ts) defines

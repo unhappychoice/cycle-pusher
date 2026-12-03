@@ -123,9 +123,11 @@ const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
 ```
 
 - `channel-not-found` means no channel was registered for the outgoing channel name.
-  The driver drops the payload. Start listening to a receive selector to register the channel before sending.
+  The driver drops the payload. Calling `select` registers the name for sending.
+  Sending can create or reinstate that channel subscription. For client events,
+  listen for `pusher:subscription_succeeded` before sending to wait for authorization.
 - `trigger-rejected` means Pusher returned `false` from `trigger`.
-- `trigger-error` means Pusher threw from `trigger`. The failure also contains the thrown value as `error`.
+- `trigger-error` means Pusher threw while preparing or triggering the send. The failure also contains the thrown value as `error`.
 
 The driver continues processing later payloads after a failed send, including when the callback is omitted.
 
@@ -160,7 +162,8 @@ In npm `2.0.9`, the isolation hooks pass the source and sink through unchanged.
 The source supports [`@cycle/isolate`](https://cycle.js.org/api/isolate.html). An isolated component gets
 its own channel namespace: the scope is put in front of every channel name it selects or triggers on,
 separated by a `.`. Pusher's `private-`, `private-encrypted-` and `presence-` prefixes stay at the front,
-so the channel type does not change.
+so the channel type does not change. If a scope would change the channel type, the selector throws
+before subscribing and the isolated sink stream errors before forwarding the affected payload.
 
 ```typescript
 const chat = isolate(Chat, "room1");

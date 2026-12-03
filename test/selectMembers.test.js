@@ -27,7 +27,7 @@ for (const subscribed of [false, true]) {
     const channel = {
       subscribed,
       members: {members: {alice: {name: 'Alice'}}},
-      bind_global: (callback) => { emit = callback; },
+      bind_global: t.mock.fn((callback) => { emit = callback; }),
       unbind_global: t.mock.fn(),
     };
     const pusher = {
@@ -46,8 +46,8 @@ for (const subscribed of [false, true]) {
     });
     t.after(() => subscription.unsubscribe());
 
-    assert.equal(pusher.subscribe.mock.callCount(), 1);
-    assert.deepEqual(pusher.subscribe.mock.calls[0].arguments, ['presence-room']);
+    assert.equal(channel.bind_global.mock.callCount(), 1);
+    assert.deepEqual(new Set(pusher.subscribe.mock.calls.map(call => call.arguments[0])), new Set(['presence-room']));
     if (!subscribed) {
       assert.deepEqual(rosters, []);
       channel.subscribed = true;

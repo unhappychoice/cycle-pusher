@@ -49,6 +49,23 @@ test("reports Pusher trigger failures and processes later payloads", ({mock}) =>
     ]);
 });
 
+test("sends to a channel selected without receive listeners", ({mock}) => {
+    const {failures, sent, sink, source} = setupDriver(mock);
+    const pusher = Pusher.instances.at(-1);
+    const bind = mock.method(Object.getPrototypeOf(pusher.channel(valid.channelName)), "bind_global");
+    const payload = {...valid, channelName: missing.channelName};
+
+    source.select(payload.channelName, "message");
+    assert.equal(pusher.channel(payload.channelName), undefined);
+
+    sink.shamefullySendNext(payload);
+    const channel = pusher.channel(payload.channelName);
+    assert.ok(channel);
+    assert.equal(bind.mock.callCount(), 0);
+    assert.deepEqual(failures, []);
+    assert.deepEqual(sent, [[payload.eventName, payload.data, payload.channelName]]);
+});
+
 function setupDriver(mock, {observeFailures = true} = {}) {
     const failures = [];
     const sent = [];
@@ -61,8 +78,7 @@ function setupDriver(mock, {observeFailures = true} = {}) {
     const onSendFailure = observeFailures ? failure => failures.push(failure) : undefined;
     const sink = Stream.create();
     const source = makePusherDriver("test", {cluster: "mt1"}, onSendFailure)(sink);
-    source.select(missing.channelName, missing.eventName);
     source.select(valid.channelName, valid.eventName).addListener({});
     Pusher.instances.at(-1).channel(valid.channelName).subscribed = true;
-    return {failures, sent, sink};
+    return {failures, sent, sink, source};
 }
