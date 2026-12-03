@@ -82,6 +82,48 @@ test("dispatches only to matching selectors without evaluating filters", t => {
     assert.equal(predicate.mock.callCount(), 0);
 });
 
+test("reuses listener snapshots until selector membership changes", async () => {
+    const {source, channels} = makeSource();
+    const deliveries = [];
+    const subscribe = label => source.select("room", "message").subscribe({
+        next: value => deliveries.push([label, value])
+    });
+    source.select("room", "message").addListener({
+        next(value) {
+            deliveries.push(["first", value]);
+            if (value === 2) {
+                subscribe("third");
+                room.emit("message", 3);
+            }
+        }
+    });
+    const second = subscribe("second");
+    const room = channels.get("room");
+    const events = source.subscriptions.get("room");
+    const snapshot = events.get("message");
+
+    room.emit("message", 0);
+    room.emit("message", 1);
+    assert.ok(Array.isArray(snapshot));
+    assert.strictEqual(events.get("message"), snapshot);
+    room.emit("message", 2);
+    const expanded = events.get("message");
+    assert.notStrictEqual(expanded, snapshot);
+
+    second.unsubscribe();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.notStrictEqual(events.get("message"), expanded);
+    room.emit("message", 4);
+    assert.deepEqual(deliveries, [
+        ["first", 0], ["second", 0],
+        ["first", 1], ["second", 1],
+        ["first", 2],
+        ["first", 3], ["second", 3], ["third", 3],
+        ["second", 2],
+        ["first", 4], ["third", 4]
+    ]);
+});
+
 test("restarts a selector after its last listener unsubscribes", async () => {
     const {source, channels} = makeSource();
     const messages = source.select("room", "message");
