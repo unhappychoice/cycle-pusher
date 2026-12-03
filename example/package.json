@@ -20,6 +20,7 @@
   "scripts": {
     "start": "node fuse.js",
     "build": "node build.js",
+    "typecheck": "tsc --project src/tsconfig.json --noEmit",
     "test": "node --test"
   },
   "author": "unhappychoice",
