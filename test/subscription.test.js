@@ -54,3 +54,33 @@ test("a fresh selector retries failed authorization on the same connection", {ti
     pusher.connection.emit("message", {channel: channelName, event: "message", data});
     assert.deepEqual(onMessage.mock.calls.map(call => call.arguments), [[data]]);
 });
+
+test("presence selectors ignore a removal for an unknown member", (t) => {
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const pusher = new Pusher("test-key", {cluster: "test"});
+    const source = new MainPusherSource(pusher);
+    const channel = "presence-chat";
+    const rosters = [];
+    const removals = [];
+    const roster = source.selectMembers(channel).subscribe({next: members => rosters.push(members)});
+    const removed = source.selectMemberRemoved(channel).subscribe({next: member => removals.push(member)});
+    t.after(() => {
+        roster.unsubscribe();
+        removed.unsubscribe();
+    });
+
+    const emit = (event, data) => pusher.connection.emit("message", {
+        channel,
+        event: `pusher_internal:${event}`,
+        data,
+    });
+    const alice = {id: "alice", info: {name: "Alice"}};
+    emit("subscription_succeeded", {presence: {hash: {alice: alice.info}, count: 1}});
+    emit("member_removed", {user_id: "unknown"});
+    assert.deepEqual(rosters, [[alice]]);
+    assert.deepEqual(removals, []);
+
+    emit("member_removed", {user_id: "alice"});
+    assert.deepEqual(rosters, [[alice], []]);
+    assert.deepEqual(removals, [alice]);
+});
