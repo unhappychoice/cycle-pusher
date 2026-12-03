@@ -4,7 +4,7 @@ import {Member, PayloadInput, PusherSource} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {MEMBER_ADDED, MEMBER_REMOVED, SUBSCRIPTION_SUCCEEDED, toMembers} from "./members";
 
-type ChannelListeners = Map<string, Set<Listener<any>>>;
+type ChannelListeners = Map<string, readonly Listener<any>[]>;
 
 export class MainPusherSource implements PusherSource {
     private pusher: Pusher;
@@ -63,15 +63,15 @@ export class MainPusherSource implements PusherSource {
         return Stream.create({
             start(listener) {
                 activeListener = listener;
-                const listeners = events.get(eventName) || new Set<Listener<any>>();
-                listeners.add(listener);
-                events.set(eventName, listeners);
+                const listeners = events.get(eventName);
+                events.set(eventName, listeners ? [...listeners, listener] : [listener]);
             },
             stop() {
                 const listeners = events.get(eventName);
                 if (!listeners) return;
-                listeners.delete(activeListener);
-                if (listeners.size === 0) events.delete(eventName);
+                const remaining = listeners.filter(listener => listener !== activeListener);
+                if (remaining.length === 0) events.delete(eventName);
+                else events.set(eventName, remaining);
             }
         });
     }
@@ -81,6 +81,12 @@ export class MainPusherSource implements PusherSource {
     }
 
     private bindChannel(channelName: string): ChannelListeners {
+        if (channelName in Object.prototype) {
+            throw new Error(
+                `Invalid channel name "${channelName}": it conflicts with an inherited property.`
+            );
+        }
+
         const channel = this.pusher.subscribe(channelName);
         const existing = this.subscriptions.get(channelName);
         if (existing) return existing;
@@ -88,7 +94,7 @@ export class MainPusherSource implements PusherSource {
         const events: ChannelListeners = new Map();
         channel.bind_global((eventName: string, data: any) => {
             const listeners = events.get(eventName);
-            if (listeners) Array.from(listeners).forEach(listener => listener.next(data));
+            if (listeners) listeners.forEach(listener => listener.next(data));
         });
 
         this.subscriptions.set(channelName, events);
