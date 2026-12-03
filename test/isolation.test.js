@@ -23,3 +23,34 @@ test("isolation scopes selected channels and outgoing payloads", (t) => {
     ]);
     assert.equal(payload.channelName, "private-messages");
 });
+
+test("the driver sends a scoped payload after nullish sink emissions", (t) => {
+    const trigger = t.mock.fn();
+    const channel = {bind_global() {}, trigger};
+    const channels = new Map();
+    t.mock.module("pusher-js", {
+        exports: {
+            default: class {
+                subscribe(name) {
+                    channels.set(name, channel);
+                    return channel;
+                }
+
+                channel(name) {
+                    return channels.get(name);
+                }
+            }
+        }
+    });
+
+    const {makePusherDriver} = require("../dist");
+    const driver = makePusherDriver("test-key", {cluster: "test"});
+    const source = driver(Stream.empty());
+    source.select("private-room1.messages", "client-new");
+
+    const data = {text: "hello"};
+    const sink = Stream.of(null, undefined, {channelName: "private-messages", eventName: "client-new", data});
+    driver(source.isolateSink(sink, "room1"));
+
+    assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [["client-new", data]]);
+});
