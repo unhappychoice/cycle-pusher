@@ -13,9 +13,10 @@ This guide describes the source in this repository.
   `trigger` method and reports send failures through the optional callback.
 - **Incoming events.** The driver returns a
   [`MainPusherSource`](../src/MainPusherSource.ts) backed by the same client.
-  Selecting a channel registers a Pusher subscription and a global event handler
-  the first time the source sees that channel. The handler looks up active
-  selectors by event name and delivers the event data directly to them.
+  Each selector requests a Pusher subscription, so a new selector can retry
+  after authorization fails. The source binds one global event handler per
+  channel. The handler looks up active selectors by event name and delivers the
+  event data directly to them.
 - **Presence rosters.** `selectMembers` reads the Pusher presence channel's roster
   if the channel is already subscribed and updates it on subscription success,
   member joins, and member departures. [`src/members.ts`](../src/members.ts) defines
