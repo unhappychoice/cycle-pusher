@@ -16,8 +16,8 @@ Install the published npm package and its peer dependencies in your Cycle.js pro
 npm install cycle-pusher@2.0.9 @cycle/run@3 xstream@11
 ```
 
-The published `2.0.9` package requires `@cycle/run` 3.x and supports sending and
-receiving events as shown in [Usage](#usage). Presence selectors and channel
+The published `2.0.9` package requires `@cycle/run` 3.x. To send and receive
+events, follow [Usage with npm 2.0.9](#usage-with-npm-209). Presence selectors and channel
 namespace isolation require [building the current source](#build-from-source),
 which targets `@cycle/run` 5.x.
 
@@ -27,56 +27,89 @@ The type reference below describes the current source. The presence selectors,
 `selectSendErrors`, `onSendFailure`, and their associated types are available in the source build only.
 
 ```typescript
-const makePusherDriver = (
-    app_key: string,
-    configuration: Config,
-    onSendFailure?: (failure: SendFailure) => void
-): Driver<Stream<PayloadInput>, PusherSource>
+import type {Driver} from "@cycle/run";
+import type {Options} from "pusher-js";
+import type Stream from "xstream";
 
-interface PusherSource {
+export declare const makePusherDriver: (
+    app_key: string,
+    configuration: Options,
+    onSendFailure?: (failure: SendFailure) => void
+) => Driver<Stream<PayloadInput>, PusherSource>;
+
+export interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
     selectSendErrors(channelName: string): Stream<SendError>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
+    isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
+    isolateSource(source: PusherSource, scope: string): PusherSource;
 }
 
-type SendFailure =
-    | {payload: PayloadInput; reason: "channel-not-found" | "trigger-rejected"}
-    | {payload: PayloadInput; reason: "trigger-error"; error: unknown};
-
-interface Member {
+export interface Member {
     id: string;
     info: any;
 }
 
-interface SendError {
+export interface SendError {
     payload: PayloadInput;
-    reason: "channel-not-registered" | "subscription-error" | "connection-unavailable"
-        | "trigger-rejected" | "trigger-error";
+    reason:
+        | "channel-not-registered"
+        | "connection-unavailable"
+        | "subscription-error"
+        | "trigger-rejected"
+        | "trigger-error";
     cause?: unknown;
 }
 
-interface PayloadOutput {
+export interface PayloadOutput {
     channelName: string;
     eventName: string;
     data: any;
 }
 
-interface PayloadInput {
+export interface PayloadInput {
     channelName: string;
     eventName: string;
     data: any;
 }
+
+export type SendFailure =
+    | {payload: PayloadInput; reason: "channel-not-found" | "trigger-rejected"}
+    | {payload: PayloadInput; reason: "trigger-error"; error: unknown};
 ```
 
 ### Usage
 
+#### Usage with npm 2.0.9
+
+Use the [source build example](#usage-with-the-source-build) with your Pusher
+app key and cluster. Replace its `config` declaration with the following
+configuration. The published package's `Config` type uses `encrypted` to
+enable TLS.
+
+```typescript
+const config = {
+    cluster: "YOUR_APP_CLUSTER",
+    encrypted: true
+};
+```
+
+#### Usage with the source build
+
+The following example uses the [current source build](#build-from-source) and
+its `forceTLS` option.
+
 Replace `YOUR_APP_KEY` and `YOUR_APP_CLUSTER` with the key and cluster for the same Pusher Channels app. Set those values in `example/src/index.ts` to run the bundled example.
 
 ```typescript
-function main(sources) {
-    const content$ = sources.pusher.select("private-channel1", "event1") // Receive messages
+import {run} from "@cycle/run";
+import {makePusherDriver, type PusherSource} from "cycle-pusher";
+import Stream from "xstream";
+
+function main(sources: {pusher: PusherSource}) {
+    const content$ = sources.pusher.select("private-channel1", "event1"); // Receive messages
 
     const payload$ = Stream.of({ // Send messages
         channelName: "private-channel1",
@@ -92,7 +125,7 @@ function main(sources) {
 const app_key = "YOUR_APP_KEY";
 const config = {
     cluster: "YOUR_APP_CLUSTER",
-    encrypted: true
+    forceTLS: true
 };
 
 run(main, {
