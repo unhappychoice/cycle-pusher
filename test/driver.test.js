@@ -2,9 +2,12 @@ const assert = require("node:assert/strict");
 const {test} = require("node:test");
 const Stream = require("xstream").default;
 
-test("receives only matching events and sends sink payloads to the selected channel", (t) => {
+test("receives matching events and sends only valid client events to the selected channel", (t) => {
     const receive = new Map();
-    const trigger = t.mock.fn();
+    const trigger = t.mock.fn(eventName => {
+        assert.equal(typeof eventName, "string");
+        assert.ok(eventName.startsWith("client-"));
+    });
     const channelsByName = new Map(["private-chat", "private-other"].map(name => [name, {
         bind_global: listener => receive.set(name, listener),
         trigger
@@ -26,7 +29,8 @@ test("receives only matching events and sends sink payloads to the selected chan
     });
     const {makePusherDriver} = require("../dist");
     const sink = Stream.create();
-    const source = makePusherDriver("test-key", {cluster: "test"})(sink);
+    const onSendFailure = t.mock.fn();
+    const source = makePusherDriver("test-key", {cluster: "test"}, onSendFailure)(sink);
     const listener = t.mock.fn();
     const otherListener = t.mock.fn();
     const subscription = source.select("private-chat", "client-message").subscribe({next: listener});
@@ -42,9 +46,21 @@ test("receives only matching events and sends sink payloads to the selected chan
     receive.get("private-other")("client-message", otherData);
     receive.get("private-chat")("client-typing", {});
     receive.get("private-chat")("client-message", data);
+
+    const invalidPayloads = ["message", 42, null, undefined].map(eventName => ({
+        channelName: "private-chat", eventName, data: {}
+    }));
+    invalidPayloads.forEach(payload => {
+        assert.doesNotThrow(() => sink.shamefullySendNext(payload));
+    });
+    assert.deepEqual(onSendFailure.mock.calls.map(call => call.arguments), invalidPayloads.map(payload => [
+        {payload, reason: "invalid-event-name"}
+    ]));
+
     sink.shamefullySendNext({channelName: "private-chat", eventName: "client-message", data});
 
     assert.deepEqual(listener.mock.calls.map(call => call.arguments), [[data]]);
     assert.deepEqual(otherListener.mock.calls.map(call => call.arguments), [[otherData]]);
     assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [["client-message", data]]);
+    assert.equal(onSendFailure.mock.callCount(), invalidPayloads.length);
 });
