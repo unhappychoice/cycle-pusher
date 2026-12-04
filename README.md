@@ -60,11 +60,13 @@ export interface PayloadOutput {
 
 export interface PayloadInput {
     channelName: string;
+    /** Outgoing event names must start with `client-`. */
     eventName: string;
     data: any;
 }
 
 export type SendFailure =
+    | {payload: Omit<PayloadInput, "eventName"> & {eventName?: unknown}; reason: "invalid-event-name"}
     | {payload: PayloadInput; reason: "channel-not-found" | "trigger-rejected"}
     | {payload: PayloadInput; reason: "trigger-error"; error: unknown};
 ```
@@ -142,6 +144,9 @@ const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
 });
 ```
 
+- `invalid-event-name` means the event name is missing, is not a string, or does not start
+  with `client-` (for example, `client-message` is valid). The driver drops the payload
+  before looking up the channel and reports the failure synchronously.
 - `channel-not-found` means no channel was registered for the outgoing channel name.
   The driver drops the payload. Use a receive selector to register the channel before sending.
 - `trigger-rejected` means Pusher returned `false` from `trigger`.
