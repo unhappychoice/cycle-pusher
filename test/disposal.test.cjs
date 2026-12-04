@@ -40,7 +40,8 @@ class FakePusher {
     static instances = [];
     static isReady = true;
     connection = {state: "connected"};
-    channels = new Map();
+    channelMap = new Map();
+    channels = {add: name => this.addChannel(name)};
     disconnectCount = 0;
 
     constructor() {
@@ -48,12 +49,16 @@ class FakePusher {
     }
 
     subscribe(name) {
-        if (!this.channels.has(name)) this.channels.set(name, new FakeChannel());
+        return this.addChannel(name);
+    }
+
+    addChannel(name) {
+        if (!this.channelMap.has(name)) this.channelMap.set(name, new FakeChannel());
         return this.channel(name);
     }
 
     channel(name) {
-        return this.channels.get(name);
+        return this.channelMap.get(name);
     }
 
     disconnect() {
@@ -93,7 +98,7 @@ test("Cycle run disposes each Pusher client and its channel handlers", async () 
 
         dispose();
         assert.equal(socket.disconnectCount, 1);
-        socket.channels.forEach(channel => assert.equal(channel.handlers.size, 0));
+        socket.channelMap.forEach(channel => assert.equal(channel.handlers.size, 0));
         room.emit("message", "after disposal");
         assert.deepEqual(received, ["before disposal"]);
         await Promise.resolve();
@@ -135,8 +140,8 @@ test("source disposal unsubscribes from the sink and is idempotent", async () =>
     assert.equal(stopCount, 1);
     assert.equal(socket.disconnectCount, 1);
     assert.deepEqual(completed, ["message", "other", "delayed", "delayed members", "restarted", "late"]);
-    assert.equal(socket.channels.has("late-room"), false);
-    assert.equal(socket.channels.has("presence-late"), false);
+    assert.equal(socket.channelMap.has("late-room"), false);
+    assert.equal(socket.channelMap.has("presence-late"), false);
 });
 
 test("disposal during dispatch completes every active selector and stops delivery", async () => {
@@ -204,5 +209,5 @@ test("source disposal unbinds and completes metadata selectors", () => {
     assert.deepEqual(completed, ["presence", "encrypted", "delayed", "late"]);
     assert.deepEqual([...presenceChannel.eventHandlers.get(event)], [externalHandler]);
     assert.equal(encryptedChannel.handlers.size, 0);
-    assert.equal(socket.channels.has("late-room"), false);
+    assert.equal(socket.channelMap.has("late-room"), false);
 });

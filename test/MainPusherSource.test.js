@@ -6,7 +6,7 @@ const {MainPusherSource} = require("../dist/MainPusherSource");
 function makeSource() {
     const channels = new Map();
     const source = new MainPusherSource({
-        subscribe(name) {
+        channels: {add(name) {
             const existing = channels.get(name);
             if (existing) return existing;
             const callbacks = new Map();
@@ -34,6 +34,9 @@ function makeSource() {
             };
             channels.set(name, channel);
             return channel;
+        }},
+        subscribe(name) {
+            return this.channels.add(name);
         },
         channel: name => channels.get(name)
     });
