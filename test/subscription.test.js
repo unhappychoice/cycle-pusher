@@ -75,6 +75,28 @@ test("the first listener receives a synchronous authorization failure", (t) => {
     assert.deepEqual(errors, [{type: "AuthError", error: "Authorization denied"}]);
 });
 
+test("each roster selector start tries synchronous authorization once", (t) => {
+    const authorize = t.mock.fn((_, callback) => {
+        callback(new Error("Authorization denied"), null);
+    });
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const pusher = new Pusher("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: authorize},
+    });
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+
+    const source = new MainPusherSource(pusher);
+    const first = source.selectMembers("presence-chat").subscribe({next: assert.fail});
+    t.after(() => first.unsubscribe());
+    assert.equal(authorize.mock.callCount(), 1);
+
+    const second = source.selectMembers("presence-chat").subscribe({next: assert.fail});
+    t.after(() => second.unsubscribe());
+    assert.equal(authorize.mock.callCount(), 2);
+});
+
 test("presence selectors ignore a removal for an unknown member", (t) => {
     t.mock.method(Pusher.prototype, "connect", () => {});
     const pusher = new Pusher("test-key", {cluster: "test"});

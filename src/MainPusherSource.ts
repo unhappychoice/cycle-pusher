@@ -46,18 +46,19 @@ export class MainPusherSource implements PusherSource {
         }
 
         this.channelState.selectedChannels.add(channelName);
-        const events$ = this.selectEvent(channelName, eventName);
+        const events$ = this.selectEvents(channelName, [eventName]);
         return isMemberEvent(eventName) ? events$.map(toMember) : events$;
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
         this.requirePresenceChannel(channelName);
 
-        const changes$ = Stream.merge(
-            this.select(channelName, SUBSCRIPTION_SUCCEEDED),
-            this.selectEvent(channelName, MEMBER_ADDED),
-            this.selectEvent(channelName, MEMBER_REMOVED)
-        );
+        this.channelState.selectedChannels.add(channelName);
+        const changes$ = this.selectEvents(channelName, [
+            SUBSCRIPTION_SUCCEEDED,
+            MEMBER_ADDED,
+            MEMBER_REMOVED
+        ]);
 
         return Stream.merge(changes$, this.alreadySubscribed(channelName))
             .map(() => toMembers((this.pusher.channel(channelName) as PresenceChannel).members))
@@ -120,17 +121,20 @@ export class MainPusherSource implements PusherSource {
         }
     }
 
-    private selectEvent(channelName: string, eventName: string): Stream<any> {
+    private selectEvents(channelName: string, eventNames: readonly string[]): Stream<any> {
         let activeListener: Listener<any>;
         return Stream.create({
             start: listener => {
                 activeListener = listener;
                 const events = this.bindChannel(channelName).events;
-                const listeners = events.get(eventName);
-                events.set(eventName, listeners ? [...listeners, listener] : [listener]);
+                eventNames.forEach(eventName => {
+                    const listeners = events.get(eventName) ?? [];
+                    events.set(eventName, [...listeners, listener]);
+                });
                 this.pusher.subscribe(channelName);
             },
-            stop: () => this.removeReceiver(channelName, eventName, activeListener)
+            stop: () =>
+                eventNames.forEach(eventName => this.removeReceiver(channelName, eventName, activeListener))
         });
     }
 

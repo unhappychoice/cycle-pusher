@@ -55,7 +55,7 @@ for (const subscribed of [false, true]) {
     t.after(() => subscription.unsubscribe());
 
     assert.equal(channel.bind_global.mock.callCount(), 1);
-    assert.deepEqual(new Set(pusher.subscribe.mock.calls.map(call => call.arguments[0])), new Set(['presence-room']));
+    assert.deepEqual(pusher.subscribe.mock.calls.map(call => call.arguments), [['presence-room']]);
     if (!subscribed) {
       assert.deepEqual(rosters, []);
       channel.subscribed = true;
