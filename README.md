@@ -24,8 +24,8 @@ Event-name filtering, presence selectors, and channel namespace isolation requir
 
 ### Types
 
-The type reference below describes the current source. The three presence selectors
-and their `Member` type are available in the source build only.
+The type reference below describes the current source. The presence selectors, metadata selector, and their result types are available in
+the source build only.
 
 ```typescript
 import type {Driver} from "@cycle/run";
@@ -40,11 +40,17 @@ export declare const makePusherDriver: (
 
 export interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
+    selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
     isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
     isolateSource(source: PusherSource, scope: string): PusherSource;
+}
+
+export interface EventWithMetadata {
+    data: any;
+    metadata: {user_id?: string};
 }
 
 export interface Member {
@@ -178,6 +184,21 @@ function main(sources) {
 ```
 
 Subscribing to a presence channel requires an authorization endpoint (see `channelAuthorization` in the pusher options).
+
+### Sender IDs on presence client events
+
+Use `selectWithMetadata` in the source build to receive the payload and Pusher's
+[sender ID from channel authorization](https://pusher.com/docs/channels/using_channels/events/#user_id-in-client-events).
+
+```typescript
+const typing$ = sources.pusher.selectWithMetadata("presence-room", "client-typing");
+const senderIds$ = typing$.map(({metadata}) => metadata.user_id);
+```
+
+Each event emits `{data, metadata}`. The metadata contains only the optional
+`user_id`, which matches the sender's `id` in `selectMembers`. Events without a
+sender ID emit an empty metadata object. The selector uses the same channel
+scoping rules as `select`.
 
 ### Encrypted channels
 
