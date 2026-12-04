@@ -235,7 +235,7 @@ the development server, run `npm run build` from `example` after completing the 
 ### Tests
 
 With Node.js 24 and dependencies installed via `npm ci`, run `npm test` to build the library,
-run the test suite, and print coverage. The suite requires at least 77% line coverage
+run the test suite, and print coverage. The suite requires 100% line coverage
 for the compiled library.
 
 See the [architecture guide](./docs/architecture.md) for an overview of the driver
