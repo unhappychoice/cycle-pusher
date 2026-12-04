@@ -3,7 +3,7 @@ import {ConnectionState, Member, PayloadInput, PusherSource} from "./interfaces"
 import {scopeChannelName, scopePayload} from "./scope";
 
 export const isolatePusherSink = (sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput> =>
-    sink.map(scopePayload(scope));
+    sink.filter(payload => payload != null).map(scopePayload(scope));
 
 export const isolatePusherSource = (source: PusherSource, scope: string): PusherSource =>
     new ScopedPusherSource(source, scope);

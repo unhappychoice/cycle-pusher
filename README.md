@@ -16,59 +16,97 @@ Install the published npm package and its peer dependencies in your Cycle.js pro
 npm install cycle-pusher@2.0.9 @cycle/run@3 xstream@11
 ```
 
-The published `2.0.9` package requires `@cycle/run` 3.x and supports sending and
-receiving events as shown in [Usage](#usage). Presence selectors and channel
-namespace isolation require [building the current source](#build-from-source),
-which targets `@cycle/run` 5.x.
+The published `2.0.9` package requires `@cycle/run` 3.x. In this version,
+`select("channel1", "event1")` can also emit payloads from `event2` on `channel1`.
+See [Usage with npm 2.0.9](#usage-with-npm-209) for configuration.
+Event-name filtering, presence selectors, and channel namespace isolation require
+[building the current source](#build-from-source), which targets `@cycle/run` 5.x.
 
 ### Types
 
-The type reference below describes the current source. The three presence selectors
-and their `Member` type are available in the source build only.
+The type reference below describes the current source. The connection state stream,
+the three presence selectors, and their associated types are available in the source build only.
 
 ```typescript
-const makePusherDriver = (
-    app_key: string,
-    configuration: Config,
-    onSendFailure?: (failure: SendFailure) => void
-): Driver<Stream<PayloadInput>, PusherSource>
+import type {Driver} from "@cycle/run";
+import type {Options} from "pusher-js";
+import type {default as Stream, MemoryStream} from "xstream";
 
-interface PusherSource {
+export declare const makePusherDriver: (
+    app_key: string,
+    configuration: Options,
+    onSendFailure?: (failure: SendFailure) => void
+) => Driver<Stream<PayloadInput>, PusherSource>;
+
+export interface PusherSource {
     connectionState(): MemoryStream<ConnectionState>;
     select(channelName: string, eventName: string): Stream<any>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
+    isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
+    isolateSource(source: PusherSource, scope: string): PusherSource;
 }
 
-type ConnectionState =
+export type ConnectionState =
     "initialized" | "connecting" | "connected" | "unavailable" | "failed" | "disconnected";
 
-interface Member {
+export interface Member {
     id: string;
     info: any;
 }
 
-interface PayloadOutput {
+export interface PayloadOutput {
     channelName: string;
     eventName: string;
     data: any;
 }
 
-interface PayloadInput {
+export interface PayloadInput {
     channelName: string;
     eventName: string;
     data: any;
 }
+
+export type SendFailure =
+    | {payload: PayloadInput; reason: "channel-not-found" | "trigger-rejected"}
+    | {payload: PayloadInput; reason: "trigger-error"; error: unknown};
 ```
 
 ### Usage
 
+#### Usage with npm 2.0.9
+
+In npm `2.0.9`, the example's `select("channel1", "event1")` can also emit
+`event2` payloads from `channel1`. If you need the selector to emit only
+payloads for the requested event name, [build the current source](#build-from-source).
+
+Use the [source build example](#usage-with-the-source-build) with your Pusher
+app key and cluster. Replace its `config` declaration with the following
+configuration. The published package's `Config` type uses `encrypted` to
+enable TLS.
+
+```typescript
+const config = {
+    cluster: "YOUR_APP_CLUSTER",
+    encrypted: true
+};
+```
+
+#### Usage with the source build
+
+The following example uses the [current source build](#build-from-source) and
+its `forceTLS` option.
+
 Replace `YOUR_APP_KEY` and `YOUR_APP_CLUSTER` with the key and cluster for the same Pusher Channels app. Set those values in `example/src/index.ts` to run the bundled example.
 
 ```typescript
-function main(sources) {
-    const content$ = sources.pusher.select("channel1", "event1") // Receive messages
+import {run} from "@cycle/run";
+import {makePusherDriver, type PusherSource} from "cycle-pusher";
+import Stream from "xstream";
+
+function main(sources: {pusher: PusherSource}) {
+    const content$ = sources.pusher.select("channel1", "event1"); // Receive messages
 
     const payload$ = Stream.of({ // Send messages
         channelName: "channel1",
@@ -84,7 +122,7 @@ function main(sources) {
 const app_key = "YOUR_APP_KEY";
 const config = {
     cluster: "YOUR_APP_CLUSTER",
-    encrypted: true
+    forceTLS: true
 };
 
 run(main, {
@@ -157,7 +195,8 @@ In npm `2.0.9`, the isolation hooks pass the source and sink through unchanged.
 The source supports [`@cycle/isolate`](https://cycle.js.org/api/isolate.html). An isolated component gets
 its own channel namespace: the scope is put in front of every channel name it selects or triggers on,
 separated by a `.`. Pusher's `private-`, `private-encrypted-` and `presence-` prefixes stay at the front,
-so the channel type does not change.
+so the channel type does not change. If a scope would change the channel type, the selector throws
+before subscribing and the isolated sink stream errors before forwarding the affected payload.
 
 ```typescript
 const chat = isolate(Chat, "room1");
