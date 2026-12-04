@@ -84,6 +84,8 @@ test("the driver sends a scoped payload after nullish sink emissions", (t) => {
     t.mock.module("pusher-js", {
         exports: {
             default: class {
+                config = {};
+
                 subscribe(name) {
                     channels.set(name, channel);
                     return channel;

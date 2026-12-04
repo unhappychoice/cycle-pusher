@@ -167,6 +167,10 @@ function main(sources) {
 
 Subscribing to a presence channel requires an authorization endpoint (see `channelAuthorization` in the pusher options).
 
+In the source build, private and presence channel authorization times out after
+10 seconds and emits `pusher:subscription_error`. A fresh selector can retry
+on the same connection.
+
 ### Isolation
 
 Channel namespace isolation requires [building the current source](#build-from-source).

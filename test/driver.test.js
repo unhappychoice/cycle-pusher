@@ -12,6 +12,8 @@ test("receives only matching events and sends sink payloads to the selected chan
 
     t.mock.module("pusher-js", {
         defaultExport: class {
+            config = {};
+
             subscribe(name) {
                 return channels.get(name);
             }
