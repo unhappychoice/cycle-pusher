@@ -19,12 +19,37 @@ test("reports a send to a missing channel and processes the next payload", ({moc
 });
 
 test("continues after an invalid event and a missing channel when no callback is supplied", ({mock}) => {
-    const {sent, sink} = setupDriver(mock, {observeFailures: false});
+    const {sent, sink} = setupDriver(mock, {onSendFailure: undefined});
+
     sink.shamefullySendNext({...valid, eventName: "message"});
 
     sink.shamefullySendNext(missing);
     sink.shamefullySendNext(valid);
 
+    assert.deepEqual(sent, [[valid.eventName, valid.data, valid.channelName]]);
+});
+
+test("reports callback exceptions and processes the next payload", ({mock}) => {
+    const error = new Error("reporting failed");
+    const onSendFailure = mock.fn(() => {
+        throw error;
+    });
+    const report = mock.method(console, "error", () => {});
+    const {sent, sink} = setupDriver(mock, {onSendFailure});
+    const trigger = mock.method(Pusher.instances.at(-1).channel(valid.channelName), "trigger");
+
+    assert.doesNotThrow(() => {
+        sink.shamefullySendNext(missing);
+        sink.shamefullySendNext(valid);
+    });
+
+    assert.deepEqual(onSendFailure.mock.calls.map(call => call.arguments), [
+        [{payload: missing, reason: "channel-not-found"}]
+    ]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher onSendFailure callback threw", error]
+    ]);
+    assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [[valid.eventName, valid.data]]);
     assert.deepEqual(sent, [[valid.eventName, valid.data, valid.channelName]]);
 });
 
@@ -55,7 +80,7 @@ test("reports Pusher trigger failures and processes later payloads", ({mock}) =>
 
 const triggerError = new Error("Pusher could not send the event");
 
-function setupDriver(mock, {observeFailures = true} = {}) {
+function setupDriver(mock, options) {
     const failures = [];
     const sent = [];
     mock.method(Pusher.prototype, "connect", () => {});
@@ -65,7 +90,7 @@ function setupDriver(mock, {observeFailures = true} = {}) {
         return args[0] !== "client-reject";
     });
 
-    const onSendFailure = observeFailures ? failure => failures.push(failure) : undefined;
+    const {onSendFailure} = options ?? {onSendFailure: failure => failures.push(failure)};
     const sink = Stream.create();
     const source = makePusherDriver("test", {cluster: "mt1"}, onSendFailure)(sink);
     source.select(valid.channelName, valid.eventName);
