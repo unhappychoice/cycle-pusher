@@ -33,6 +33,7 @@ test("README declarations and usage match the built package", () => {
             type FactoryParameters = Assert<Matches<Parameters<PublishedFactory>, Parameters<DocumentedFactory>>>;
             type FactoryReturn = Assert<Matches<ReturnType<PublishedFactory>, ReturnType<DocumentedFactory>>>;
             type Source = Assert<Matches<Published.PusherSource, Documented.PusherSource>>;
+            type Metadata = Assert<Matches<Published.EventWithMetadata, Documented.EventWithMetadata>>;
             type State = Assert<Matches<Published.ConnectionState, Documented.ConnectionState>>;
             type Member = Assert<Matches<Published.Member, Documented.Member>>;
             type Input = Assert<Matches<Published.PayloadInput, Documented.PayloadInput>>;

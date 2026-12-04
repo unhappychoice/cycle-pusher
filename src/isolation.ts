@@ -1,5 +1,5 @@
 import Stream, {MemoryStream} from "xstream";
-import {ConnectionState, Member, PayloadInput, PusherSource} from "./interfaces";
+import {ConnectionState, EventWithMetadata, Member, PayloadInput, PusherSource} from "./interfaces";
 import {scopeChannelName, scopePayload} from "./scope";
 
 export const isolatePusherSink = (sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput> =>
@@ -23,6 +23,10 @@ class ScopedPusherSource implements PusherSource {
 
     public select(channelName: string, eventName: string): Stream<any> {
         return this.source.select(this.scoped(channelName), eventName);
+    }
+
+    public selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata> {
+        return this.source.selectWithMetadata(this.scoped(channelName), eventName);
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {

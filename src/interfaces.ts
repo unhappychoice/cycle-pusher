@@ -3,6 +3,7 @@ import Stream, {MemoryStream} from "xstream";
 export interface PusherSource {
     connectionState(): MemoryStream<ConnectionState>;
     select(channelName: string, eventName: string): Stream<any>;
+    selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
@@ -12,6 +13,11 @@ export interface PusherSource {
 
 export type ConnectionState =
     "initialized" | "connecting" | "connected" | "unavailable" | "failed" | "disconnected";
+
+export interface EventWithMetadata {
+    data: any;
+    metadata: {user_id?: string};
+}
 
 export interface PayloadOutput {
     channelName: string;

@@ -1,2 +1,10 @@
 export {makePusherDriver} from "./driver";
-export {ConnectionState, Member, PayloadInput, PayloadOutput, PusherSource, SendFailure} from "./interfaces";
+export {
+    ConnectionState,
+    EventWithMetadata,
+    Member,
+    PayloadInput,
+    PayloadOutput,
+    PusherSource,
+    SendFailure
+} from "./interfaces";
