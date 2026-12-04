@@ -43,6 +43,15 @@ export class MainPusherSource implements PusherSource {
         }
 
         return this.selectEvent(events, eventName, emit => {
+            if (channelName.startsWith("private-encrypted-")) {
+                // Pusher's event-specific callbacks omit falsy decrypted data.
+                const callback = (name: string, data: any) => {
+                    if (name === eventName) emit({data, metadata: {}});
+                };
+                channel.bind_global(callback);
+                return () => channel.unbind_global(callback);
+            }
+
             const callback = (data: any, metadata?: EventWithMetadata["metadata"]) => {
                 const userId = metadata?.user_id;
                 emit({data, metadata: userId === undefined ? {} : {user_id: userId}});
