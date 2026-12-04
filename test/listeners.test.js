@@ -58,40 +58,35 @@ async function flushStops() {
     for (let layer = 0; layer < 5; layer++) await delay(0);
 }
 
-test("driver invocations share receive bindings and outbound channel retention", async t => {
+test("driver invocations keep receive bindings and outbound retention independent", async t => {
     const connect = t.mock.method(Pusher.prototype, "connect", () => {});
     const driver = makePusherDriver("test", { cluster: "mt1" });
     const firstSource = driver(Stream.never());
     const outgoing$ = Stream.create();
     const secondSource = driver(outgoing$);
     assert.notEqual(firstSource, secondSource);
-    assert.equal(connect.mock.callCount(), 1);
-    const pusher = connect.mock.calls[0].this;
+    assert.equal(connect.mock.callCount(), 2);
+    const [firstPusher, secondPusher] = connect.mock.calls.map(call => call.this);
 
-    const first = listen(firstSource.select("room", "message"));
-    const second = listen(secondSource.select("room", "message"));
-    const channel = pusher.channel("room");
-    first.stop();
-    await flushStops();
-    assert.equal(pusher.channel("room"), channel);
-    channel.emit("message", "still listening");
+    const first = listen(firstSource.select("private-room", "message"));
+    const second = listen(secondSource.select("private-room", "message"));
+    const firstChannel = firstPusher.channel("private-room");
+    const secondChannel = secondPusher.channel("private-room");
+    assert.notEqual(firstChannel, secondChannel);
+    secondChannel.emit("message", "only the second client");
     assert.deepEqual(first.values, []);
-    assert.deepEqual(second.values, ["still listening"]);
+    assert.deepEqual(second.values, ["only the second client"]);
 
-    second.stop();
-    await flushStops();
-    assert.equal(pusher.channel("room"), undefined);
-
-    const receiver = listen(firstSource.select("private-room", "message"));
-    const outboundChannel = pusher.channel("private-room");
-    outboundChannel.subscribed = true;
-    const trigger = t.mock.method(outboundChannel, "trigger", () => {});
+    secondChannel.subscribed = true;
+    const trigger = t.mock.method(secondChannel, "trigger", () => {});
     outgoing$.shamefullySendNext({
         channelName: "private-room", eventName: "client-message", data: "hello"
     });
-    receiver.stop();
+    first.stop();
+    second.stop();
     await flushStops();
-    assert.equal(pusher.channel("private-room"), outboundChannel);
+    assert.equal(firstPusher.channel("private-room"), undefined);
+    assert.equal(secondPusher.channel("private-room"), secondChannel);
     assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [["client-message", "hello"]]);
 });
 

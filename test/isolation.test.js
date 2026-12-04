@@ -139,14 +139,14 @@ test("sink isolation rejects a literal dotted scope before consuming the stream"
 test("the driver sends a scoped payload after nullish sink emissions", (t) => {
     const trigger = t.mock.fn();
     const channel = {subscribed: true, bind_global() {}, unbind_global() {}, trigger};
-    const channels = new Map();
     t.mock.module("pusher-js", {
         defaultExport: class {
             connection = {bind() {}};
+            channelMap = new Map();
 
             channels = {
-                add(name) {
-                    channels.set(name, channel);
+                add: name => {
+                    this.channelMap.set(name, channel);
                     return channel;
                 }
             };
@@ -156,20 +156,23 @@ test("the driver sends a scoped payload after nullish sink emissions", (t) => {
             }
 
             channel(name) {
-                return channels.get(name);
+                return this.channelMap.get(name);
             }
         }
     });
 
     const {makePusherDriver} = require("../dist");
     const driver = makePusherDriver("test-key", {cluster: "test"});
-    const source = driver(Stream.empty());
+    const outgoing$ = Stream.create();
+    const source = driver(outgoing$);
     const receive = source.select("private-room1.messages", "client-new").subscribe({});
     t.after(() => receive.unsubscribe());
 
     const data = {text: "hello"};
     const sink = Stream.of(null, undefined, {channelName: "private-messages", eventName: "client-new", data});
-    driver(source.isolateSink(sink, "room1"));
+    source.isolateSink(sink, "room1").addListener({
+        next: payload => outgoing$.shamefullySendNext(payload)
+    });
 
     assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [["client-new", data]]);
 });

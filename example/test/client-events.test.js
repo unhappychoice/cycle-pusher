@@ -11,15 +11,34 @@ const Stream = require('xstream').default;
 test('sends from a subscribed client and displays the event in another client', async () => {
     const clients = [];
     class FakePusher {
-        connection = {bind() {}};
+        static instances = [];
+        static isReady = true;
+        connection = {state: 'connected', bind() {}, unbind() {}};
+
+        constructor() {
+            FakePusher.instances.push(this);
+        }
+
+        disconnect() {
+            this.subscribed = false;
+            this.connection.state = 'disconnected';
+        }
         channels = {add: channelName => this.addChannel(channelName)};
+
+        subscribe(channelName) {
+            const channel = this.channels.add(channelName);
+            if (!clients.includes(this)) clients.push(this);
+            return channel;
+        }
 
         addChannel(channelName) {
             assert.equal(channelName, 'private-channel1');
             if (this.subscription) return this.subscription;
             this.subscription = {
                 bind_global: listener => { this.receive = listener; },
-                unbind_global: () => { this.receive = undefined; },
+                unbind_global: listener => {
+                    if (this.receive === listener) this.receive = undefined;
+                },
                 trigger: (eventName, data) => {
                     assert.ok(this.subscribed);
                     assert.equal(eventName, 'client-event1');
@@ -30,15 +49,8 @@ test('sends from a subscribed client and displays the event in another client', 
             return this.subscription;
         }
 
-        subscribe(channelName) {
-            const channel = this.channels.add(channelName);
-            if (!clients.includes(this)) clients.push(this);
-            return channel;
-        }
-
-        unsubscribe() {
-            this.subscription = undefined;
-            this.subscribed = false;
+        allChannels() {
+            return this.subscription ? [this.subscription] : [];
         }
 
         channel() {
@@ -111,4 +123,11 @@ test('sends from a subscribed client and displays the event in another client', 
         sender.dispose();
         receiver.dispose();
     }
+
+    await Promise.resolve();
+    assert.deepEqual(FakePusher.instances, []);
+    clients.forEach(client => {
+        assert.equal(client.connection.state, 'disconnected');
+        assert.equal(client.receive, undefined);
+    });
 });
