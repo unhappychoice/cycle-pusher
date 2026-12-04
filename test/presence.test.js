@@ -32,6 +32,7 @@ function presenceChannel(roster, subscribed = true) {
 function sourceFor(channels) {
     return new MainPusherSource({
         connection: {bind() {}},
+        channels: {add: name => channels[name]},
         subscribe: name => channels[name],
         channel: name => channels[name]
     });
@@ -42,6 +43,24 @@ function observe(stream) {
     const subscription = stream.subscribe({next: value => values.push(value)});
     return {values, unsubscribe: () => subscription.unsubscribe()};
 }
+
+test("a successful presence subscription clears a buffered authorization failure", (t) => {
+    const channelName = "presence-room";
+    const errorEvent = "pusher:subscription_error";
+    const channel = presenceChannel({alice: "Alice"}, false);
+    const source = sourceFor({[channelName]: channel});
+    const subscribe = t.mock.method(source.pusher, "subscribe", () => {
+        channel.emit(errorEvent, {type: "AuthError", error: "Authorization denied"});
+    });
+    const roster = observe(source.selectMembers(channelName));
+    assert.deepEqual(roster.values, []);
+
+    subscribe.mock.restore();
+    channel.subscribed = true;
+    channel.emit(SUBSCRIPTION_SUCCEEDED);
+    assert.deepEqual(roster.values, [[{id: "alice", info: "Alice"}]]);
+    assert.deepEqual(observe(source.select(channelName, errorEvent)).values, []);
+});
 
 test("independent presence selectors share one conversion per join and leave", (t) => {
     const roster = {alice: "Alice"};
@@ -238,6 +257,7 @@ test("isolated selectMembers reads the roster from its scoped presence channel",
     };
     const source = new MainPusherSource({
         connection: { bind() {} },
+        channels: { add: () => channel },
         subscribe: name => {
             assert.equal(name, channelName);
             return channel;
@@ -259,9 +279,10 @@ test("isolated presence selectors receive join and leave events only from their 
     const receive = new Map();
     const source = new MainPusherSource({
         connection: { bind() {} },
-        subscribe: name => ({
-            bind_global: listener => receive.set(name, listener),
-        }),
+        channels: {
+            add: name => ({ bind_global: listener => receive.set(name, listener) }),
+        },
+        subscribe: () => {},
     });
     const scoped = source.isolateSource(source, "room1");
     const joined = [];

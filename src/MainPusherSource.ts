@@ -23,6 +23,7 @@ interface EventListeners<T> {
 }
 
 type ChannelListeners<T = any> = Map<string, EventListeners<T>>;
+const SUBSCRIPTION_ERROR = "pusher:subscription_error";
 
 export class MainPusherSource implements PusherSource {
     private pusher: Pusher;
@@ -32,6 +33,8 @@ export class MainPusherSource implements PusherSource {
     private sendErrors = new Map<string, Stream<SendError>>();
     private reportingSendError = false;
     private subscriptions = new Map<string, ChannelListeners>();
+    private pendingErrors = new Map<string, any>();
+    private subscribing = new Set<string>();
     private metadataListeners = new WeakMap<Channel, ChannelListeners<EventWithMetadata>>();
     private memberStreams = new Map<string, Stream<Member[]>>();
 
@@ -49,11 +52,20 @@ export class MainPusherSource implements PusherSource {
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
-        const events$ = this.selectEvent(this.bindChannel(channelName), eventName);
+        const events = this.bindChannel(channelName);
+        const events$ = this.selectEvent(events, eventName, undefined, listener => {
+            if (eventName === SUBSCRIPTION_ERROR && this.pendingErrors.has(channelName)) {
+                const data = this.pendingErrors.get(channelName);
+                this.pendingErrors.delete(channelName);
+                listener.next(data);
+            }
+        });
         return isMemberEvent(eventName) ? events$.map(toMember) : events$;
     }
 
     public selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata> {
+        this.validateChannelName(channelName);
+        this.ensureChannelEvents(channelName);
         const channel = this.subscribe(channelName);
         let events = this.metadataListeners.get(channel);
         if (!events) {
@@ -272,7 +284,8 @@ export class MainPusherSource implements PusherSource {
     private selectEvent<T>(
         events: ChannelListeners<T>,
         eventName: string,
-        bind?: (emit: (data: T) => void) => () => void
+        bind?: (emit: (data: T) => void) => () => void,
+        onFirstListener?: (listener: Listener<T>) => void
     ): Stream<T> {
         let activeListener: Listener<T>;
 
@@ -289,6 +302,7 @@ export class MainPusherSource implements PusherSource {
                 const listeners: EventListeners<T> = {active: new Set([listener])};
                 events.set(eventName, listeners);
                 listeners.unbind = bind?.(data => this.dispatch(listeners, data));
+                onFirstListener?.(listener);
             },
             stop() {
                 const listeners = events.get(eventName);
@@ -319,45 +333,59 @@ export class MainPusherSource implements PusherSource {
         return toMembers((this.pusher.channel(channelName) as PresenceChannel).members);
     }
 
-    private bindChannel(channelName: string): ChannelListeners {
-        this.subscribe(channelName);
-        return this.subscriptions.get(channelName)!;
-    }
-
-    private subscribe(channelName: string): Channel {
+    private validateChannelName(channelName: string): void {
         if (channelName in Object.prototype) {
             throw new Error(
                 `Invalid channel name "${channelName}": it conflicts with an inherited property.`
             );
         }
+    }
 
-        const channel = this.pusher.subscribe(channelName);
-        // A synchronous authorization failure can occur before the first listener is bound.
-        if (
-            this.pusher.connection.state === "connected" &&
-            !channel.subscribed &&
-            !channel.subscriptionPending
-        ) {
-            this.failedSubscriptions.add(channelName);
+    private subscribe(channelName: string): Channel {
+        const alreadySubscribing = this.subscribing.has(channelName);
+        this.subscribing.add(channelName);
+        try {
+            return this.pusher.subscribe(channelName);
+        } finally {
+            if (!alreadySubscribing) this.subscribing.delete(channelName);
         }
+    }
 
-        if (this.subscriptions.has(channelName)) return channel;
+    private bindChannel(channelName: string): ChannelListeners {
+        this.validateChannelName(channelName);
+        const events = this.ensureChannelEvents(channelName);
+        this.subscribe(channelName);
+        return events;
+    }
 
+    private ensureChannelEvents(channelName: string): ChannelListeners {
+        return this.subscriptions.get(channelName) ?? this.bindChannelEvents(channelName);
+    }
+
+    private bindChannelEvents(channelName: string): ChannelListeners {
         const events: ChannelListeners = new Map();
+        const channel = this.pusher.channels.add(channelName, this.pusher);
         channel.bind_global((eventName: string, data: any) => {
             if (eventName === SUBSCRIPTION_SUCCEEDED) {
                 this.failedSubscriptions.delete(channelName);
                 this.drain(channel, channelName);
-            } else if (eventName === "pusher:subscription_error") {
+            } else if (eventName === SUBSCRIPTION_ERROR) {
                 this.failSubscription(channelName, data);
             }
             const listeners = events.get(eventName);
+            if (eventName === SUBSCRIPTION_ERROR && !listeners && this.subscribing.has(channelName)) {
+                if (!this.pendingErrors.has(channelName)) this.pendingErrors.set(channelName, data);
+                return;
+            }
+            if (eventName === SUBSCRIPTION_ERROR || eventName === SUBSCRIPTION_SUCCEEDED) {
+                this.pendingErrors.delete(channelName);
+            }
             if (!listeners) return;
             this.dispatch(listeners, data);
         });
 
         this.subscriptions.set(channelName, events);
-        return channel;
+        return events;
     }
 
     private dispatch<T>(listeners: EventListeners<T>, data: T): void {

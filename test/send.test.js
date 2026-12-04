@@ -9,6 +9,7 @@ require("pusher-js");
 class FakePusher {
     constructor() {
         this.channels = new Map();
+        this.channels.add = name => this.addChannel(name);
         this.connection = new EventEmitter();
         this.connection.bind = this.connection.on.bind(this.connection);
         this.connection.state = "connecting";
@@ -29,9 +30,16 @@ class FakePusher {
     }
 
     subscribe(name) {
+        const channel = this.channels.add(name);
+        if (!channel.subscribed) channel.subscriptionPending = this.connection.state === "connected";
+        return channel;
+    }
+
+    addChannel(name) {
+        if (this.channels.has(name)) return this.channels.get(name);
         const channel = {
             subscribed: false,
-            subscriptionPending: this.connection.state === "connected",
+            subscriptionPending: false,
             sent: [],
             bind_global(callback) { this.emit = callback; },
             trigger(event, data) { this.sent.push([event, data]); return true; }

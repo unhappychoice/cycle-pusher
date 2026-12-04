@@ -21,6 +21,7 @@ test("receives matching events and sends only valid client events to the selecte
         exports: {
             default: class {
                 connection = connection;
+                channels = {add: name => channels.get(name)};
 
                 subscribe(name) {
                     return channels.get(name);
