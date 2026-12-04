@@ -2,7 +2,14 @@ import Pusher, {PresenceChannel} from "pusher-js";
 import Stream, {Listener, Subscription} from "xstream";
 import {Member, PayloadInput, PusherSource} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
-import {MEMBER_ADDED, MEMBER_REMOVED, SUBSCRIPTION_SUCCEEDED, toMembers} from "./members";
+import {
+    isMemberEvent,
+    MEMBER_ADDED,
+    MEMBER_REMOVED,
+    SUBSCRIPTION_SUCCEEDED,
+    toMember,
+    toMembers
+} from "./members";
 
 type ChannelListeners = Map<string, readonly Listener<any>[]>;
 
@@ -35,13 +42,12 @@ export class MainPusherSource implements PusherSource {
 
     public select(channelName: string, eventName: string): Stream<any> {
         if (this.disposed) return Stream.empty();
-        return this.selectEvent(this.bindChannel(channelName), eventName);
+        const events$ = this.selectEvent(this.bindChannel(channelName), eventName);
+        return isMemberEvent(eventName) ? events$.map(toMember) : events$;
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
-        if (!channelName.startsWith("presence-")) {
-            throw new Error(`Cannot select members of "${channelName}". A presence channel is required.`);
-        }
+        this.requirePresenceChannel(channelName);
 
         if (this.disposed) return Stream.empty();
         const events = this.bindChannel(channelName);
@@ -57,10 +63,12 @@ export class MainPusherSource implements PusherSource {
     }
 
     public selectMemberAdded(channelName: string): Stream<Member> {
+        this.requirePresenceChannel(channelName);
         return this.select(channelName, MEMBER_ADDED);
     }
 
     public selectMemberRemoved(channelName: string): Stream<Member> {
+        this.requirePresenceChannel(channelName);
         return this.select(channelName, MEMBER_REMOVED);
     }
 
@@ -84,6 +92,12 @@ export class MainPusherSource implements PusherSource {
             remove();
             if (this.pusher.connection.state !== "disconnected") this.pusher.disconnect();
         });
+    }
+
+    private requirePresenceChannel(channelName: string): void {
+        if (!channelName.startsWith("presence-")) {
+            throw new Error(`Cannot select members of "${channelName}". A presence channel is required.`);
+        }
     }
 
     private selectEvent(events: ChannelListeners, eventName: string): Stream<any> {
@@ -111,6 +125,12 @@ export class MainPusherSource implements PusherSource {
     }
 
     private bindChannel(channelName: string): ChannelListeners {
+        if (channelName in Object.prototype) {
+            throw new Error(
+                `Invalid channel name "${channelName}": it conflicts with an inherited property.`
+            );
+        }
+
         const channel = this.pusher.subscribe(channelName);
         const existing = this.subscriptions.get(channelName);
         if (existing) return existing.events;

@@ -139,11 +139,14 @@ test("disposal during dispatch completes every active selector and stops deliver
     source.selectMembers("presence-room").addListener({
         complete: () => completed.push("members"),
     });
+    source.selectMemberAdded("presence-room").addListener({
+        complete: () => completed.push("member added"),
+    });
 
     socket.channel("presence-room").emit("message", "in flight");
 
     assert.deepEqual(received, []);
-    assert.deepEqual(completed, ["first", "second", "members"]);
+    assert.deepEqual(completed.sort(), ["first", "member added", "members", "second"]);
     assert.equal(socket.disconnectCount, 1);
     await Promise.resolve();
     assert.equal(FakePusher.instances.includes(socket), false);
