@@ -55,6 +55,56 @@ test("a fresh selector retries failed authorization on the same connection", {ti
     assert.deepEqual(onMessage.mock.calls.map(call => call.arguments), [[data]]);
 });
 
+test("encrypted metadata selectors preserve falsy decrypted payloads and release their shared binding", async (t) => {
+    const channelName = "private-encrypted-room";
+    const key = Buffer.alloc(32);
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const pusher = new Pusher("test-key", {
+        cluster: "test",
+        channelAuthorization: {
+            customHandler: (_, callback) => callback(null, {
+                auth: "test-key:test-signature",
+                shared_secret: key.toString("base64"),
+            }),
+        },
+    });
+    pusher.connection.state = "connected";
+    t.mock.method(pusher, "send_event", () => true);
+    const channel = pusher.subscribe(channelName);
+    const bindGlobal = t.mock.method(channel, "bind_global");
+    const unbindGlobal = t.mock.method(channel, "unbind_global");
+    const source = new MainPusherSource(pusher);
+    const events = [[], []];
+    const subscriptions = events.map(values => source.selectWithMetadata(channelName, "update")
+        .subscribe({next: value => values.push(value)}));
+    t.after(() => subscriptions.forEach(subscription => subscription.unsubscribe()));
+
+    const send = (event, data) => {
+        const nonce = channel.nacl.randomBytes(channel.nacl.secretbox.nonceLength);
+        const ciphertext = channel.nacl.secretbox(Buffer.from(JSON.stringify(data)), nonce, key);
+        pusher.connection.emit("message", {
+            channel: channelName,
+            event,
+            data: {ciphertext: Buffer.from(ciphertext).toString("base64"), nonce: Buffer.from(nonce).toString("base64")},
+        });
+    };
+    const payloads = [false, 0, "", null, "message"];
+    send("other", false);
+    payloads.forEach(data => send("update", data));
+    const expected = payloads.map(data => ({data, metadata: {}}));
+    assert.deepEqual(events, [expected, expected]);
+    assert.equal(bindGlobal.mock.callCount(), 1);
+
+    const stop = async subscription => {
+        subscription.unsubscribe();
+        await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    await stop(subscriptions[0]);
+    assert.equal(unbindGlobal.mock.callCount(), 0);
+    await stop(subscriptions[1]);
+    assert.deepEqual(unbindGlobal.mock.calls.map(call => call.arguments), [bindGlobal.mock.calls[0].arguments]);
+});
+
 test("presence selectors ignore a removal for an unknown member", (t) => {
     t.mock.method(Pusher.prototype, "connect", () => {});
     const pusher = new Pusher("test-key", {cluster: "test"});

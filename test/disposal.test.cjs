@@ -6,6 +6,7 @@ const Stream = require("xstream").default;
 
 class FakeChannel {
     handlers = new Set();
+    eventHandlers = new Map();
     triggered = [];
 
     bind_global(handler) {
@@ -16,7 +17,17 @@ class FakeChannel {
         this.handlers.delete(handler);
     }
 
-    emit(eventName, data) {
+    bind(eventName, handler) {
+        if (!this.eventHandlers.has(eventName)) this.eventHandlers.set(eventName, new Set());
+        this.eventHandlers.get(eventName).add(handler);
+    }
+
+    unbind(eventName, handler) {
+        this.eventHandlers.get(eventName).delete(handler);
+    }
+
+    emit(eventName, data, metadata) {
+        this.eventHandlers.get(eventName)?.forEach(handler => handler(data, metadata));
         this.handlers.forEach(handler => handler(eventName, data));
     }
 
@@ -155,4 +166,43 @@ test("disposal during dispatch completes every active selector and stops deliver
     assert.equal(socket.disconnectCount, 1);
     await Promise.resolve();
     assert.equal(FakePusher.instances.includes(socket), false);
+});
+
+test("source disposal unbinds and completes metadata selectors", () => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    const socket = FakePusher.instances.at(-1);
+    const received = [];
+    const completed = [];
+    const event = "client-message";
+    const presence = source.selectWithMetadata("presence-room", event);
+    const encrypted = source.selectWithMetadata("private-encrypted-room", event);
+    const delayed = source.selectWithMetadata("presence-room", "delayed");
+    const observe = name => ({
+        next: value => received.push(value),
+        complete: () => completed.push(name),
+    });
+    presence.addListener(observe("presence"));
+    encrypted.addListener(observe("encrypted"));
+
+    const presenceChannel = socket.channel("presence-room");
+    const encryptedChannel = socket.channel("private-encrypted-room");
+    const externalHandler = () => {};
+    presenceChannel.bind(event, externalHandler);
+    presenceChannel.emit(event, "before", {user_id: "sender"});
+    encryptedChannel.emit(event, false);
+
+    source.dispose();
+    presenceChannel.emit(event, "after", {user_id: "sender"});
+    encryptedChannel.emit(event, true);
+    delayed.addListener(observe("delayed"));
+    source.selectWithMetadata("late-room", event).addListener(observe("late"));
+
+    assert.deepEqual(received, [
+        {data: "before", metadata: {user_id: "sender"}},
+        {data: false, metadata: {}},
+    ]);
+    assert.deepEqual(completed, ["presence", "encrypted", "delayed", "late"]);
+    assert.deepEqual([...presenceChannel.eventHandlers.get(event)], [externalHandler]);
+    assert.equal(encryptedChannel.handlers.size, 0);
+    assert.equal(socket.channels.has("late-room"), false);
 });
