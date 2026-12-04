@@ -5,6 +5,7 @@ const {join} = require('node:path');
 const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
 const {transformSync} = require('esbuild');
+const {default: Stream} = require('xstream');
 
 const requireFromDriver = createRequire(require.resolve('cycle-pusher'));
 const Pusher = requireFromDriver('pusher-js');
@@ -17,7 +18,12 @@ test('the example enters Pusher connection setup with its app key and cluster', 
   const {code} = transformSync(source, {loader: 'ts', format: 'cjs'});
   const modules = {
     '@cycle/dom': {makeDOMDriver: () => {}},
-    '@cycle/run': {run: () => {}},
+    '@cycle/run': {
+      run: (_main, drivers) => {
+        const source = drivers.pusher(Stream.never());
+        t.after(() => source.dispose());
+      },
+    },
   };
 
   runInNewContext(code, {require: (name) => modules[name] ?? require(name)});
@@ -60,9 +66,14 @@ test('encrypted isolation authorizes the scoped channel and rejects client event
   const socket = connect.mock.calls[0].this;
   const channelName = 'private-encrypted-room1.messages';
   const channel = socket.channel(channelName);
-  channel.authorize('1.2', (error) => assert.ifError(error));
+  const socketId = '1.2';
+  socket.connection.state = 'connected';
+  socket.connection.socket_id = socketId;
+  const onAuthorized = t.mock.fn((error) => assert.ifError(error));
+  channel.authorize(socketId, onAuthorized);
+  assert.equal(onAuthorized.mock.callCount(), 1);
   assert.deepEqual(authorize.mock.calls[0].arguments[0], {
-    socketId: '1.2',
+    socketId,
     channelName,
   });
   channel.handleEvent({event: 'pusher_internal:subscription_succeeded'});

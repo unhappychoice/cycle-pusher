@@ -3,6 +3,7 @@ import Pusher, {Options} from "pusher-js";
 import Stream from "xstream";
 import {PayloadInput, PusherSource, SendFailure} from "./interfaces";
 import {MainPusherSource} from "./MainPusherSource";
+import {withChannelAuthorizationTimeout} from "./authorization";
 
 declare const console: {error(message: string, error: unknown): void};
 
@@ -11,10 +12,10 @@ export const makePusherDriver = (
     configuration: Options,
     onSendFailure?: (failure: SendFailure) => void
 ): Driver<Stream<PayloadInput>, PusherSource> => {
-    const socket = new Pusher(app_key, configuration);
-
     return (payload$: Stream<PayloadInput>): PusherSource => {
-        payload$.subscribe({
+        const socket = new Pusher(app_key, configuration);
+        socket.config.channelAuthorizer = withChannelAuthorizationTimeout(socket, configuration);
+        const subscription = payload$.subscribe({
             next: payload => {
                 if (!payload) return;
                 const failure = sendPayload(socket, payload);
@@ -23,7 +24,7 @@ export const makePusherDriver = (
             error: () => {},
             complete: () => {}
         });
-        return new MainPusherSource(socket);
+        return new MainPusherSource(socket, subscription);
     };
 };
 

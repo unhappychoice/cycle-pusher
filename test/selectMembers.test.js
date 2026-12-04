@@ -33,6 +33,7 @@ for (const subscribed of [false, true]) {
       bind_global: (callback) => { emit = callback; },
     };
     const pusher = {
+      connection: {bind: t.mock.fn(), unbind: t.mock.fn()},
       channels: {add: () => channel},
       subscribe: t.mock.fn(() => channel),
       channel: () => channel,

@@ -12,17 +12,29 @@ const Stream = require('xstream').default;
 test('sends from a subscribed client and displays the event in another client', async () => {
     const clients = [];
     class FakePusher {
+        config = {};
+        static instances = [];
+        static isReady = true;
+        connectionEvents = new EventEmitter();
+        connection = {
+            state: 'connecting',
+            bind: this.connectionEvents.on.bind(this.connectionEvents),
+            unbind: this.connectionEvents.off.bind(this.connectionEvents)
+        };
+
         constructor() {
-            const events = new EventEmitter();
-            this.connection = {
-                state: 'connecting',
-                bind: events.on.bind(events),
-                unbind: events.off.bind(events)
-            };
-            this.connect = () => {
-                this.connection.state = 'connected';
-                events.emit('state_change', {current: this.connection.state});
-            };
+            FakePusher.instances.push(this);
+        }
+
+        connect() {
+            this.connection.state = 'connected';
+            this.connectionEvents.emit('state_change', {current: this.connection.state});
+        }
+
+        disconnect() {
+            this.subscribed = false;
+            this.connection.state = 'disconnected';
+            this.connectionEvents.emit('state_change', {current: this.connection.state});
         }
         channels = {add: channelName => this.addChannel(channelName)};
 
@@ -37,6 +49,9 @@ test('sends from a subscribed client and displays the event in another client', 
             if (this.subscription) return this.subscription;
             this.subscription = {
                 bind_global: listener => { this.receive = listener; },
+                unbind_global: listener => {
+                    if (this.receive === listener) this.receive = undefined;
+                },
                 trigger: (eventName, data) => {
                     assert.ok(this.subscribed);
                     assert.equal(eventName, 'client-event1');
@@ -123,4 +138,12 @@ test('sends from a subscribed client and displays the event in another client', 
         sender.dispose();
         receiver.dispose();
     }
+
+    await Promise.resolve();
+    assert.deepEqual(FakePusher.instances, []);
+    clients.forEach(client => {
+        assert.equal(client.connection.state, 'disconnected');
+        assert.equal(client.receive, undefined);
+        assert.deepEqual(client.connectionEvents.eventNames(), []);
+    });
 });

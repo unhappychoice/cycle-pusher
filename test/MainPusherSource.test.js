@@ -6,6 +6,7 @@ const {MainPusherSource} = require("../dist/MainPusherSource");
 function makeSource() {
     const channels = new Map();
     const source = new MainPusherSource({
+        connection: { bind() {}, unbind() {} },
         channels: {add(name) {
             const existing = channels.get(name);
             if (existing) return existing;
@@ -117,7 +118,7 @@ test("starts and stops matching selectors with one registry operation each and n
     const count = 1000;
     const selectors = Array.from({length: count}, () => source.select("room", "update"));
     const first = observe(selectors[0]);
-    const events = source.subscriptions.get("room");
+    const {events} = source.subscriptions.get("room");
     const registry = events.get("update");
     const add = t.mock.method(registry.active, "add");
     const remove = t.mock.method(registry.active, "delete");
@@ -142,7 +143,7 @@ test("reuses dispatch snapshots until selector membership changes", () => {
     const {source, channels} = makeSource();
     observe(source.select("room", "message"));
     const room = channels.get("room");
-    const registry = source.subscriptions.get("room").get("message");
+    const registry = source.subscriptions.get("room").events.get("message");
 
     room.emit("message", 0);
     const snapshot = registry.snapshot;
@@ -250,6 +251,7 @@ test("delivers presence events to roster and event selectors in listener order",
 
         const room = channels.get(name);
         const alice = { id: "alice", info: { name: "Alice" } };
+        room.subscribed = true;
         room.members.members.alice = alice.info;
         room.emit("pusher:member_added", alice);
 

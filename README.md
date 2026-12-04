@@ -171,6 +171,7 @@ to the console with the snippet above. The sending connection does not receive i
 as soon as you subscribe, then emits the current state on each transition.
 Listeners, including those in isolated components, share the same stream and receive the latest state on subscription.
 Pusher uses `connecting` for connection attempts, including reconnection attempts.
+The stream completes when Cycle.js disposes the driver.
 
 Individual channel subscriptions can still be pending when the client reaches `connected`.
 Listen for `pusher:subscription_succeeded` on a channel to observe when its subscription is ready.
@@ -210,6 +211,9 @@ npm `2.0.9`. [Build the current source](#build-from-source) to use these selecto
 `selectMembers`, `selectMemberAdded` and `selectMemberRemoved` observe the members of a
 [presence channel](https://pusher.com/docs/channels/using_channels/presence-channels/).
 
+`selectMembers` emits an empty array when Pusher resets its channels and publishes the
+synchronized roster once the channel resubscribes.
+
 ```typescript
 function main(sources) {
     // Current members; emits on subscription and whenever a member joins or leaves
@@ -224,6 +228,10 @@ function main(sources) {
 ```
 
 Subscribing to a presence channel requires an authorization endpoint (see `channelAuthorization` in the pusher options).
+
+In the source build, private and presence channel authorization times out after
+10 seconds and emits `pusher:subscription_error`. The built-in AJAX authorizer
+aborts the expired request. A fresh selector can retry on the same connection.
 
 ### Sender IDs on presence client events
 
