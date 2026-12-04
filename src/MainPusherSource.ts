@@ -1,6 +1,6 @@
 import Pusher, {Channel, PresenceChannel} from "pusher-js";
 import Stream, {Listener} from "xstream";
-import {Member, PayloadInput, PusherSource, SendError, SendFailure} from "./interfaces";
+import {EventWithMetadata, Member, PayloadInput, PusherSource, SendError, SendFailure} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {
     isMemberEvent,
@@ -15,12 +15,14 @@ declare function setTimeout(callback: () => void, delay: number): unknown;
 declare const console: {error(message: string, error: unknown): void};
 
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
-interface EventListeners {
-    active: Set<Listener<any>>;
-    snapshot?: readonly Listener<any>[];
+
+interface EventListeners<T> {
+    active: Set<Listener<T>>;
+    snapshot?: readonly Listener<T>[];
+    unbind?: () => void;
 }
 
-type ChannelListeners = Map<string, EventListeners>;
+type ChannelListeners<T = any> = Map<string, EventListeners<T>>;
 
 export class MainPusherSource implements PusherSource {
     private pusher: Pusher;
@@ -30,6 +32,7 @@ export class MainPusherSource implements PusherSource {
     private sendErrors = new Map<string, Stream<SendError>>();
     private reportingSendError = false;
     private subscriptions = new Map<string, ChannelListeners>();
+    private metadataListeners = new WeakMap<Channel, ChannelListeners<EventWithMetadata>>();
     private memberStreams = new Map<string, Stream<Member[]>>();
 
     constructor(
@@ -48,6 +51,33 @@ export class MainPusherSource implements PusherSource {
     public select(channelName: string, eventName: string): Stream<any> {
         const events$ = this.selectEvent(this.bindChannel(channelName), eventName);
         return isMemberEvent(eventName) ? events$.map(toMember) : events$;
+    }
+
+    public selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata> {
+        const channel = this.subscribe(channelName);
+        let events = this.metadataListeners.get(channel);
+        if (!events) {
+            events = new Map();
+            this.metadataListeners.set(channel, events);
+        }
+
+        return this.selectEvent(events, eventName, emit => {
+            if (channelName.startsWith("private-encrypted-")) {
+                // Pusher's event-specific callbacks omit falsy decrypted data.
+                const callback = (name: string, data: any) => {
+                    if (name === eventName) emit({data, metadata: {}});
+                };
+                channel.bind_global(callback);
+                return () => channel.unbind_global(callback);
+            }
+
+            const callback = (data: any, metadata?: EventWithMetadata["metadata"]) => {
+                const userId = metadata?.user_id;
+                emit({data, metadata: userId === undefined ? {} : {user_id: userId}});
+            };
+            channel.bind(eventName, callback);
+            return () => channel.unbind(eventName, callback);
+        });
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
@@ -239,26 +269,36 @@ export class MainPusherSource implements PusherSource {
         }
     }
 
-    private selectEvent(events: ChannelListeners, eventName: string): Stream<any> {
-        let activeListener: Listener<any>;
+    private selectEvent<T>(
+        events: ChannelListeners<T>,
+        eventName: string,
+        bind?: (emit: (data: T) => void) => () => void
+    ): Stream<T> {
+        let activeListener: Listener<T>;
 
         return Stream.create({
-            start(listener) {
+            start: listener => {
                 activeListener = listener;
-                let listeners = events.get(eventName);
-                if (!listeners) {
-                    listeners = {active: new Set()};
-                    events.set(eventName, listeners);
+                const existing = events.get(eventName);
+                if (existing) {
+                    existing.active.add(listener);
+                    existing.snapshot = undefined;
+                    return;
                 }
-                listeners.active.add(listener);
-                listeners.snapshot = undefined;
+
+                const listeners: EventListeners<T> = {active: new Set([listener])};
+                events.set(eventName, listeners);
+                listeners.unbind = bind?.(data => this.dispatch(listeners, data));
             },
             stop() {
                 const listeners = events.get(eventName);
                 if (!listeners) return;
                 listeners.active.delete(activeListener);
                 listeners.snapshot = undefined;
-                if (listeners.active.size === 0) events.delete(eventName);
+                if (listeners.active.size === 0) {
+                    events.delete(eventName);
+                    listeners.unbind?.();
+                }
             }
         });
     }
@@ -280,6 +320,11 @@ export class MainPusherSource implements PusherSource {
     }
 
     private bindChannel(channelName: string): ChannelListeners {
+        this.subscribe(channelName);
+        return this.subscriptions.get(channelName)!;
+    }
+
+    private subscribe(channelName: string): Channel {
         if (channelName in Object.prototype) {
             throw new Error(
                 `Invalid channel name "${channelName}": it conflicts with an inherited property.`
@@ -296,8 +341,7 @@ export class MainPusherSource implements PusherSource {
             this.failedSubscriptions.add(channelName);
         }
 
-        const existing = this.subscriptions.get(channelName);
-        if (existing) return existing;
+        if (this.subscriptions.has(channelName)) return channel;
 
         const events: ChannelListeners = new Map();
         channel.bind_global((eventName: string, data: any) => {
@@ -309,11 +353,15 @@ export class MainPusherSource implements PusherSource {
             }
             const listeners = events.get(eventName);
             if (!listeners) return;
-            const snapshot = (listeners.snapshot ??= [...listeners.active]);
-            snapshot.forEach(listener => listener.next(data));
+            this.dispatch(listeners, data);
         });
 
         this.subscriptions.set(channelName, events);
-        return events;
+        return channel;
+    }
+
+    private dispatch<T>(listeners: EventListeners<T>, data: T): void {
+        const snapshot = (listeners.snapshot ??= [...listeners.active]);
+        snapshot.forEach(listener => listener.next(data));
     }
 }

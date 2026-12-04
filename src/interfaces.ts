@@ -2,12 +2,18 @@ import Stream from "xstream";
 
 export interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
+    selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
     selectSendErrors(channelName: string): Stream<SendError>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
     isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
     isolateSource(source: PusherSource, scope: string): PusherSource;
+}
+
+export interface EventWithMetadata {
+    data: any;
+    metadata: {user_id?: string};
 }
 
 export interface PayloadOutput {

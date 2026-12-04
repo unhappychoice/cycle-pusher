@@ -94,6 +94,20 @@ test("sends a completed one-shot sink after subscription succeeds", () => {
     assert.deepEqual(errors, []);
 });
 
+test("drains sends for a channel registered only through the metadata selector", () => {
+    const sink = Stream.create();
+    const source = makePusherDriver("key", {})(sink);
+    const socket = FakePusher.instance;
+    source.selectWithMetadata(payload.channelName, "message");
+    const channel = socket.channel(payload.channelName);
+
+    sink.shamefullySendNext(payload);
+    assert.deepEqual(channel.sent, []);
+    socket.connect();
+    succeed(channel);
+    assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
+});
+
 test("preserves queued payload fields when the input object is reused", () => {
     const {sink, socket, channel, errors} = setup();
     const input = {...payload};
