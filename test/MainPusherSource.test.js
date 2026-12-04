@@ -93,45 +93,81 @@ test("dispatches only to matching selectors without evaluating filters", t => {
     assert.equal(predicate.mock.callCount(), 0);
 });
 
-test("reuses listener snapshots until selector membership changes", async () => {
+test("starts and stops matching selectors with one registry operation each and no traversal", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {source} = makeSource();
+    const count = 1000;
+    const selectors = Array.from({length: count}, () => source.select("room", "update"));
+    const first = observe(selectors[0]);
+    const {events} = source.subscriptions.get("room");
+    const registry = events.get("update");
+    const add = t.mock.method(registry.active, "add");
+    const remove = t.mock.method(registry.active, "delete");
+    const iterate = t.mock.method(registry.active, Symbol.iterator);
+    const forEach = t.mock.method(registry.active, "forEach");
+
+    const rest = selectors.slice(1).map(observe);
+    assert.strictEqual(events.get("update"), registry);
+    assert.equal(registry.active.size, count);
+    [first, ...rest].forEach(({subscription}) => subscription.unsubscribe());
+    t.mock.timers.runAll();
+
+    assert.equal(add.mock.callCount(), count - 1);
+    assert.equal(remove.mock.callCount(), count);
+    assert.equal(iterate.mock.callCount(), 0);
+    assert.equal(forEach.mock.callCount(), 0);
+    assert.equal(registry.snapshot, undefined);
+    assert.equal(events.has("update"), false);
+});
+
+test("reuses dispatch snapshots until selector membership changes", () => {
+    const {source, channels} = makeSource();
+    observe(source.select("room", "message"));
+    const room = channels.get("room");
+    const registry = source.subscriptions.get("room").events.get("message");
+
+    room.emit("message", 0);
+    const snapshot = registry.snapshot;
+    assert.equal(snapshot.length, 1);
+    room.emit("message", 1);
+    assert.strictEqual(registry.snapshot, snapshot);
+
+    observe(source.select("room", "message"));
+    room.emit("message", 2);
+    assert.notStrictEqual(registry.snapshot, snapshot);
+    assert.equal(registry.snapshot.length, 2);
+});
+
+test("preserves dispatch order and membership across callback changes and nested dispatches", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
     const {source, channels} = makeSource();
     const deliveries = [];
-    const subscribe = label => source.select("room", "message").subscribe({
-        next: value => deliveries.push([label, value])
-    });
     source.select("room", "message").addListener({
         next(value) {
             deliveries.push(["first", value]);
-            if (value === 2) {
-                subscribe("third");
-                room.emit("message", 3);
+            if (value === "outer") {
+                second.unsubscribe();
+                t.mock.timers.runAll();
+                source.select("room", "message").addListener({
+                    next: value => deliveries.push(["third", value])
+                });
+                room.emit("message", "nested");
             }
         }
     });
-    const second = subscribe("second");
+    const second$ = source.select("room", "message");
+    const second = second$.subscribe({next() {}});
+    // Observe deliveries to the stream even after its subscriber is removed.
+    second$.setDebugListener({next: value => deliveries.push(["second", value])});
     const room = channels.get("room");
-    const {events} = source.subscriptions.get("room");
-    const snapshot = events.get("message");
 
-    room.emit("message", 0);
-    room.emit("message", 1);
-    assert.ok(Array.isArray(snapshot));
-    assert.strictEqual(events.get("message"), snapshot);
-    room.emit("message", 2);
-    const expanded = events.get("message");
-    assert.notStrictEqual(expanded, snapshot);
-
-    second.unsubscribe();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    assert.notStrictEqual(events.get("message"), expanded);
-    room.emit("message", 4);
+    room.emit("message", "outer");
+    room.emit("message", "later");
     assert.deepEqual(deliveries, [
-        ["first", 0], ["second", 0],
-        ["first", 1], ["second", 1],
-        ["first", 2],
-        ["first", 3], ["second", 3], ["third", 3],
-        ["second", 2],
-        ["first", 4], ["third", 4]
+        ["first", "outer"],
+        ["first", "nested"], ["third", "nested"],
+        ["second", "outer"],
+        ["first", "later"], ["third", "later"]
     ]);
 });
 

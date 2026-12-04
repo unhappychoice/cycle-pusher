@@ -100,6 +100,7 @@ test("source disposal unsubscribes from the sink and is idempotent", async () =>
     messages.addListener({complete: () => completed.push("message")});
     source.select("room", "other").addListener({complete: () => completed.push("other")});
     const delayed = source.select("room", "delayed");
+    const delayedMembers = source.selectMembers("presence-room");
     const room = socket.channel("room");
     const externalHandler = () => {};
     room.bind_global(externalHandler);
@@ -109,6 +110,10 @@ test("source disposal unsubscribes from the sink and is idempotent", async () =>
     source.dispose();
     sink.shamefullySendNext(payload);
     delayed.addListener({complete: () => completed.push("delayed")});
+    delayedMembers.addListener({
+        next: () => assert.fail("Disposed selectors must not emit a roster"),
+        complete: () => completed.push("delayed members"),
+    });
     messages.addListener({complete: () => completed.push("restarted")});
     source.select("late-room", "message").addListener({complete: () => completed.push("late")});
     source.selectMembers("presence-late").addListener({});
@@ -118,7 +123,7 @@ test("source disposal unsubscribes from the sink and is idempotent", async () =>
     assert.deepEqual([...room.handlers], [externalHandler]);
     assert.equal(stopCount, 1);
     assert.equal(socket.disconnectCount, 1);
-    assert.deepEqual(completed, ["message", "other", "delayed", "restarted", "late"]);
+    assert.deepEqual(completed, ["message", "other", "delayed", "delayed members", "restarted", "late"]);
     assert.equal(socket.channels.has("late-room"), false);
     assert.equal(socket.channels.has("presence-late"), false);
 });

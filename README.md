@@ -153,6 +153,8 @@ const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
 - `trigger-error` means Pusher threw from `trigger`. The failure also contains the thrown value as `error`.
 
 The driver continues processing later payloads after a failed send, including when the callback is omitted.
+If `onSendFailure` throws synchronously, the driver reports the thrown value via `console.error`
+and continues processing later payloads.
 
 ### Presence channels
 
@@ -177,13 +179,43 @@ function main(sources) {
 
 Subscribing to a presence channel requires an authorization endpoint (see `channelAuthorization` in the pusher options).
 
+### Encrypted channels
+
+The encrypted channel configuration below requires [building the current source](#build-from-source).
+
+Install `tweetnacl` in your application (`npm install tweetnacl`) and pass it as `nacl` to
+`makePusherDriver`. The driver uses the default `pusher-js` entry point, which requires this
+option to subscribe to `private-encrypted-` channels.
+
+```typescript
+import {makePusherDriver} from "cycle-pusher";
+import * as nacl from "tweetnacl";
+
+const pusher = makePusherDriver("YOUR_APP_KEY", {
+    cluster: "YOUR_APP_CLUSTER",
+    nacl,
+    channelAuthorization: {
+        endpoint: "/pusher/auth",
+        transport: "ajax"
+    }
+});
+```
+
+Register `pusher` as the driver in `run`, then receive server-published events with
+`sources.pusher.select("private-encrypted-messages", "new")`. The authorization endpoint must
+check access to the requested channel and return both `auth` and `shared_secret` using an
+encryption-enabled Pusher server SDK. See [Pusher's encrypted channel setup](https://pusher.com/docs/channels/using_channels/encrypted-channels/).
+Encrypted channels receive server-published events and reject client-event sends.
+The driver reports these rejected sends to the optional [`onSendFailure` callback](#send-failures)
+with reason `trigger-error`.
+
 ### Isolation
 
 Channel namespace isolation requires [building the current source](#build-from-source).
 In npm `2.0.9`, the isolation hooks pass the source and sink through unchanged.
 
 The source supports [`@cycle/isolate`](https://cycle.js.org/api/isolate.html). An isolated component gets
-its own channel namespace: the scope is put in front of every channel name it selects or triggers on,
+its own channel namespace. The scope is put in front of every channel name it selects or passes to the sink,
 separated by a `.`. Pusher's `private-`, `private-encrypted-` and `presence-` prefixes stay at the front,
 so the channel type does not change. If a scope would change the channel type, the selector throws
 before subscribing and the isolated sink stream errors before forwarding the affected payload.
@@ -193,14 +225,19 @@ const chat = isolate(Chat, "room1");
 
 // Inside Chat:
 sources.pusher.select("messages", "new");                   // listens on "room1.messages"
+sources.pusher.select("private-encrypted-messages", "new"); // listens on "private-encrypted-room1.messages"
 sources.pusher.select("presence-members", "pusher:member_added"); // listens on "presence-room1.members"
 // A sink payload with channelName "private-messages" triggers on "private-room1.messages"
 ```
 
 Nested isolation stacks the scopes from the outside in (`outer.inner.messages`). Scope names
 must be strings without dots. A scope such as `team.chat` throws when applied to a source or sink.
-Use nested scopes `team` and `chat` to produce `team.chat.messages`. Your channel authorization
-endpoint has to accept the scoped names.
+Use nested scopes `team` and `chat` to produce `team.chat.messages`.
+
+Your channel authorization endpoint must authorize the scoped channel name, such as
+`private-encrypted-room1.messages`. With encryption and authorization configured, an isolated
+component can receive events on this channel. Scoping a sink payload only rewrites its channel
+name. Pusher rejects client-event sends on encrypted channels even after a successful subscription.
 
 ### Build from source
 
@@ -219,6 +256,8 @@ replacing `/path/to/cycle-pusher` with the path to the built checkout.
 
 To send a test event and see it in the browser, follow the
 [getting-started guide](./docs/getting-started.md).
+See [FAQ and troubleshooting](./docs/troubleshooting.md) for help with channel
+subscriptions and presence rosters.
 
 The [example](./example) links to the local `cycle-pusher` package. After
 [building the library](#build-from-source), run these commands from the repository root:
@@ -235,7 +274,7 @@ the development server, run `npm run build` from `example` after completing the 
 ### Tests
 
 With Node.js 24 and dependencies installed via `npm ci`, run `npm test` to build the library,
-run the test suite, and print coverage. The suite requires at least 77% line coverage
+run the test suite, and print coverage. The suite requires 100% line coverage
 for the compiled library.
 
 See the [architecture guide](./docs/architecture.md) for an overview of the driver
