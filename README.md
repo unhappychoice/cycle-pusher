@@ -219,6 +219,8 @@ replacing `/path/to/cycle-pusher` with the path to the built checkout.
 
 To send a test event and see it in the browser, follow the
 [getting-started guide](./docs/getting-started.md).
+See [FAQ and troubleshooting](./docs/troubleshooting.md) for help with channel
+subscriptions and presence rosters.
 
 The [example](./example) links to the local `cycle-pusher` package. After
 [building the library](#build-from-source), run these commands from the repository root:
