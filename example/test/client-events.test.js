@@ -24,8 +24,15 @@ test('sends from a subscribed client and displays the event in another client', 
                 events.emit('state_change', {current: this.connection.state});
             };
         }
+        channels = {add: channelName => this.addChannel(channelName)};
 
         subscribe(channelName) {
+            const channel = this.channels.add(channelName);
+            if (!clients.includes(this)) clients.push(this);
+            return channel;
+        }
+
+        addChannel(channelName) {
             assert.equal(channelName, 'private-channel1');
             if (this.subscription) return this.subscription;
             this.subscription = {
@@ -37,7 +44,6 @@ test('sends from a subscribed client and displays the event in another client', 
                         .forEach(client => client.receive(eventName, data));
                 }
             };
-            clients.push(this);
             return this.subscription;
         }
 
