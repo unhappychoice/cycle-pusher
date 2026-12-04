@@ -11,7 +11,12 @@ import {
     toMembers
 } from "./members";
 
-type ChannelListeners = Map<string, readonly Listener<any>[]>;
+interface EventListeners {
+    active: Set<Listener<any>>;
+    snapshot?: readonly Listener<any>[];
+}
+
+type ChannelListeners = Map<string, EventListeners>;
 
 export class MainPusherSource implements PusherSource {
     private pusher: Pusher;
@@ -91,15 +96,20 @@ export class MainPusherSource implements PusherSource {
         return Stream.create({
             start(listener) {
                 activeListener = listener;
-                const listeners = events.get(eventName);
-                events.set(eventName, listeners ? [...listeners, listener] : [listener]);
+                let listeners = events.get(eventName);
+                if (!listeners) {
+                    listeners = {active: new Set()};
+                    events.set(eventName, listeners);
+                }
+                listeners.active.add(listener);
+                listeners.snapshot = undefined;
             },
             stop() {
                 const listeners = events.get(eventName);
                 if (!listeners) return;
-                const remaining = listeners.filter(listener => listener !== activeListener);
-                if (remaining.length === 0) events.delete(eventName);
-                else events.set(eventName, remaining);
+                listeners.active.delete(activeListener);
+                listeners.snapshot = undefined;
+                if (listeners.active.size === 0) events.delete(eventName);
             }
         });
     }
@@ -134,7 +144,9 @@ export class MainPusherSource implements PusherSource {
         const events: ChannelListeners = new Map();
         channel.bind_global((eventName: string, data: any) => {
             const listeners = events.get(eventName);
-            if (listeners) listeners.forEach(listener => listener.next(data));
+            if (!listeners) return;
+            const snapshot = (listeners.snapshot ??= [...listeners.active]);
+            snapshot.forEach(listener => listener.next(data));
         });
 
         this.subscriptions.set(channelName, events);
