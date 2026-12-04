@@ -11,7 +11,11 @@ for (const [selector, channelName] of [
   ['selectMemberRemoved', 'private-room'],
 ]) {
   test(`${selector} rejects ${channelName} before accessing Pusher`, (t) => {
-    const pusher = {subscribe: t.mock.fn(), channel: t.mock.fn()};
+    const pusher = {
+      connection: {bind: t.mock.fn()},
+      subscribe: t.mock.fn(),
+      channel: t.mock.fn(),
+    };
     const source = new MainPusherSource(pusher);
 
     assert.throws(
@@ -30,23 +34,28 @@ for (const subscribed of [false, true]) {
     const channel = {
       subscribed,
       members: {members: {alice: {name: 'Alice'}}},
-      bind_global: (callback) => { emit = callback; },
+      bind_global: t.mock.fn((callback) => { emit = callback; }),
+      unbind_global: t.mock.fn(),
     };
     const pusher = {
       connection: {bind: t.mock.fn(), unbind: t.mock.fn()},
-      channels: {add: () => channel},
       subscribe: t.mock.fn(() => channel),
+      channels: {add: () => channel},
+      unsubscribe: t.mock.fn(),
       channel: () => channel,
     };
     const source = new MainPusherSource(pusher);
     const rosters = [];
-    const subscription = source.selectMembers('presence-room').subscribe({
+    const members$ = source.selectMembers('presence-room');
+    assert.equal(pusher.subscribe.mock.callCount(), 0);
+
+    const subscription = members$.subscribe({
       next: (roster) => rosters.push(roster),
     });
     t.after(() => subscription.unsubscribe());
 
-    assert.equal(pusher.subscribe.mock.callCount(), 1);
-    assert.deepEqual(pusher.subscribe.mock.calls[0].arguments, ['presence-room']);
+    assert.equal(channel.bind_global.mock.callCount(), 1);
+    assert.deepEqual(pusher.subscribe.mock.calls.map(call => call.arguments), [['presence-room']]);
     if (!subscribed) {
       assert.deepEqual(rosters, []);
       channel.subscribed = true;

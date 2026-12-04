@@ -14,7 +14,7 @@ test('sends from a subscribed client and displays the event in another client', 
         config = {};
         static instances = [];
         static isReady = true;
-        connection = {state: 'connected'};
+        connection = {state: 'connected', bind() {}, unbind() {}};
 
         constructor() {
             FakePusher.instances.push(this);
@@ -48,6 +48,10 @@ test('sends from a subscribed client and displays the event in another client', 
                 }
             };
             return this.subscription;
+        }
+
+        allChannels() {
+            return this.subscription ? [this.subscription] : [];
         }
 
         channel() {

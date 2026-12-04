@@ -130,7 +130,7 @@ test("custom authorization ignores late results and clears timers after synchron
     assert.equal(callback.mock.callCount(), 1);
 });
 
-test("a fresh selector retries failed authorization on the same connection", {timeout: 1000}, async (t) => {
+test("a selector started by a subscription error listener retries authorization", {timeout: 1000}, async (t) => {
     const channelName = "private-chat";
     const socketId = "123.456";
     const auth = "test-key:test-signature";
@@ -150,7 +150,11 @@ test("a fresh selector retries failed authorization on the same connection", {ti
     pusher.connection.socket_id = socketId;
     const sendEvent = t.mock.method(pusher, "send_event", () => true);
     const source = new MainPusherSource(pusher);
-    const onError = t.mock.fn();
+    const onMessage = t.mock.fn();
+    const onError = t.mock.fn(() => {
+        const messages = source.select(channelName, "message").subscribe({next: onMessage});
+        t.after(() => messages.unsubscribe());
+    });
     const errors = source.select(channelName, "pusher:subscription_error").subscribe({next: onError});
     t.after(() => errors.unsubscribe());
 
@@ -161,9 +165,6 @@ test("a fresh selector retries failed authorization on the same connection", {ti
     }]]);
     assert.equal(sendEvent.mock.callCount(), 0);
 
-    const onMessage = t.mock.fn();
-    const messages = source.select(channelName, "message").subscribe({next: onMessage});
-    t.after(() => messages.unsubscribe());
     await nextTurn();
 
     assert.deepEqual(authorize.mock.calls.map(call => call.arguments[0]), [
@@ -179,6 +180,48 @@ test("a fresh selector retries failed authorization on the same connection", {ti
     const data = {text: "hello"};
     pusher.connection.emit("message", {channel: channelName, event: "message", data});
     assert.deepEqual(onMessage.mock.calls.map(call => call.arguments), [[data]]);
+});
+
+test("the first listener receives a synchronous authorization failure", (t) => {
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const pusher = new Pusher("test-key", {
+        cluster: "test",
+        channelAuthorization: {
+            customHandler: (_, callback) => callback(new Error("Authorization denied"), null),
+        },
+    });
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+
+    const source = new MainPusherSource(pusher);
+    const errors = [];
+    const subscription = source.select("private-chat", "pusher:subscription_error")
+        .subscribe({next: error => errors.push(error)});
+    t.after(() => subscription.unsubscribe());
+
+    assert.deepEqual(errors, [{type: "AuthError", error: "Authorization denied"}]);
+});
+
+test("each roster selector start tries synchronous authorization once", (t) => {
+    const authorize = t.mock.fn((_, callback) => {
+        callback(new Error("Authorization denied"), null);
+    });
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const pusher = new Pusher("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: authorize},
+    });
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+
+    const source = new MainPusherSource(pusher);
+    const first = source.selectMembers("presence-chat").subscribe({next: assert.fail});
+    t.after(() => first.unsubscribe());
+    assert.equal(authorize.mock.callCount(), 1);
+
+    const second = source.selectMembers("presence-chat").subscribe({next: assert.fail});
+    t.after(() => second.unsubscribe());
+    assert.equal(authorize.mock.callCount(), 2);
 });
 
 test("encrypted metadata selectors preserve falsy decrypted payloads and release their shared binding", async (t) => {
@@ -223,6 +266,8 @@ test("encrypted metadata selectors preserve falsy decrypted payloads and release
 
     const stop = async subscription => {
         subscription.unsubscribe();
+        // xstream defers teardown of both the mapped stream and its input.
+        await new Promise(resolve => setTimeout(resolve, 0));
         await new Promise(resolve => setTimeout(resolve, 0));
     };
     await stop(subscriptions[0]);

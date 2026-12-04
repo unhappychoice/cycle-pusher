@@ -1,0 +1,399 @@
+const assert = require("node:assert/strict");
+const {test} = require("node:test");
+const {setTimeout: delay} = require("node:timers/promises");
+const Pusher = require("pusher-js");
+const Stream = require("xstream").default;
+const {makePusherDriver} = require("../dist");
+const {MainPusherSource} = require("../dist/MainPusherSource");
+
+function createPusher() {
+    const channels = new Map();
+    const add = name => {
+        if (!channels.has(name)) {
+            const callbacks = new Set();
+            channels.set(name, {
+                callbacks,
+                subscribed: true,
+                members: { members: { alice: { name: "Alice" } } },
+                bind_global: callback => callbacks.add(callback),
+                unbind_global: callback => callbacks.delete(callback),
+                emit: (event, data) => callbacks.forEach(callback => callback(event, data))
+            });
+        }
+        return channels.get(name);
+    };
+    return {
+        connection: { bind() {}, unbind() {} },
+        channels: { add },
+        channel: name => channels.get(name),
+        subscribe: add,
+        unsubscribe: name => channels.delete(name)
+    };
+}
+
+class OfflinePusher extends Pusher {
+    sent = [];
+
+    connect() {}
+
+    send_event(event, data) {
+        this.sent.push([event, data]);
+        return true;
+    }
+
+    changeState(state) {
+        this.connection.state = state;
+        this.connection.emit(state);
+    }
+}
+
+function listen(stream) {
+    const values = [];
+    const subscription = stream.subscribe({ next: value => values.push(value) });
+    return { values, stop: () => subscription.unsubscribe() };
+}
+
+async function flushStops() {
+    // xstream defers producer teardown by one timer per stream layer.
+    for (let layer = 0; layer < 5; layer++) await delay(0);
+}
+
+test("driver invocations keep receive bindings and outbound retention independent", async t => {
+    const connect = t.mock.method(Pusher.prototype, "connect", () => {});
+    const driver = makePusherDriver("test", { cluster: "mt1" });
+    const firstSource = driver(Stream.never());
+    const outgoing$ = Stream.create();
+    const secondSource = driver(outgoing$);
+    assert.notEqual(firstSource, secondSource);
+    assert.equal(connect.mock.callCount(), 2);
+    const [firstPusher, secondPusher] = connect.mock.calls.map(call => call.this);
+
+    const first = listen(firstSource.select("private-room", "message"));
+    const second = listen(secondSource.select("private-room", "message"));
+    const firstChannel = firstPusher.channel("private-room");
+    const secondChannel = secondPusher.channel("private-room");
+    assert.notEqual(firstChannel, secondChannel);
+    secondChannel.emit("message", "only the second client");
+    assert.deepEqual(first.values, []);
+    assert.deepEqual(second.values, ["only the second client"]);
+
+    secondChannel.subscribed = true;
+    const trigger = t.mock.method(secondChannel, "trigger", () => {});
+    outgoing$.shamefullySendNext({
+        channelName: "private-room", eventName: "client-message", data: "hello"
+    });
+    first.stop();
+    second.stop();
+    await flushStops();
+    assert.equal(firstPusher.channel("private-room"), undefined);
+    assert.equal(secondPusher.channel("private-room"), secondChannel);
+    assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [["client-message", "hello"]]);
+});
+
+test("selectors bind lazily, share a callback and resume after the last listener leaves", async () => {
+    const pusher = createPusher();
+    const source = new MainPusherSource(pusher);
+    const message$ = source.select("room", "message");
+    const typing$ = source.select("room", "typing");
+    assert.equal(pusher.channel("room"), undefined);
+
+    const messages = listen(message$);
+    const otherMessages = listen(message$);
+    const typing = listen(typing$);
+    const channel = pusher.channel("room");
+    assert.equal(channel.callbacks.size, 1);
+    channel.emit("message", "hello");
+    assert.deepEqual(messages.values, ["hello"]);
+    assert.deepEqual(otherMessages.values, ["hello"]);
+    assert.deepEqual(typing.values, []);
+
+    messages.stop();
+    typing.stop();
+    await flushStops();
+    assert.equal(channel.callbacks.size, 1);
+    channel.emit("message", "still listening");
+    assert.deepEqual(messages.values, ["hello"]);
+    assert.deepEqual(otherMessages.values, ["hello", "still listening"]);
+
+    otherMessages.stop();
+    await flushStops();
+    assert.equal(channel.callbacks.size, 0);
+    assert.equal(pusher.channel("room"), undefined);
+
+    const restarted = listen(message$);
+    const restartedChannel = pusher.channel("room");
+    assert.equal(restartedChannel.callbacks.size, 1);
+    restartedChannel.emit("message", "back");
+    assert.deepEqual(restarted.values, ["back"]);
+    restarted.stop();
+    await flushStops();
+});
+
+test("listening again reinstates a cancelled pending subscription", async () => {
+    const pusher = new OfflinePusher("test", { cluster: "mt1" });
+    const source = new MainPusherSource(pusher);
+    pusher.changeState("connected");
+    const message$ = source.select("room", "message");
+    const first = listen(message$);
+    const channel = pusher.channel("room");
+    assert.equal(channel.subscriptionPending, true);
+    first.stop();
+    await flushStops();
+    assert.equal(channel.subscriptionCancelled, true);
+
+    const restarted = listen(message$);
+    assert.equal(pusher.channel("room"), channel);
+    assert.equal(channel.subscriptionCancelled, false);
+    channel.handleEvent({ event: "pusher_internal:subscription_succeeded", data: {} });
+    assert.equal(channel.subscribed, true);
+    channel.emit("message", "back");
+    assert.deepEqual(restarted.values, ["back"]);
+    restarted.stop();
+    await flushStops();
+});
+
+test("sending to a cancelled channel leaves it eligible for cleanup", async t => {
+    const connect = t.mock.method(Pusher.prototype, "connect", () => {});
+    const failures = [];
+    const outgoing$ = Stream.create();
+    const source = makePusherDriver("test", { cluster: "mt1" }, failure => failures.push(failure))(outgoing$);
+    const pusher = connect.mock.calls[0].this;
+    pusher.send_event = () => true;
+    pusher.connection.state = "connected";
+    const channelName = "room";
+    const receiver = listen(source.select(channelName, "message"));
+    receiver.stop();
+    await flushStops();
+
+    const payload = { channelName, eventName: "client-message", data: "hello" };
+    assert.equal(pusher.channel(channelName).subscriptionCancelled, true);
+    outgoing$.shamefullySendNext(payload);
+    assert.deepEqual(failures, [{ payload, reason: "channel-not-found" }]);
+    pusher.connection.emit("connecting");
+    assert.equal(pusher.channel(channelName), undefined);
+});
+
+test("a listener resumed during connecting keeps its channel for resubscription", async () => {
+    const pusher = new OfflinePusher("test", { cluster: "mt1" });
+    let resumeOnConnecting;
+    pusher.connection.bind("connecting", () => resumeOnConnecting());
+    const source = new MainPusherSource(pusher);
+    pusher.changeState("connected");
+
+    const abandoned = listen(source.select("abandoned", "message"));
+    const resumed$ = source.select("resumed", "message");
+    const resumed = listen(resumed$);
+    const outbound = listen(source.select("outbound", "message"));
+    abandoned.stop();
+    resumed.stop();
+    source.retainChannel("outbound");
+    outbound.stop();
+    await flushStops();
+    assert.equal(pusher.channel("abandoned").subscriptionCancelled, true);
+
+    const resumedChannel = pusher.channel("resumed");
+    assert.equal(resumedChannel.subscriptionCancelled, true);
+    let listening;
+    resumeOnConnecting = () => {
+        assert.equal(resumedChannel.subscriptionPending, false);
+        listening = listen(resumed$);
+    };
+    pusher.sent.length = 0;
+    pusher.changeState("connecting");
+    pusher.changeState("connected");
+
+    assert.equal(pusher.channel("abandoned"), undefined);
+    assert.equal(pusher.channel("resumed"), resumedChannel);
+    assert.equal(resumedChannel.subscriptionCancelled, false);
+    const subscriptions = pusher.sent
+        .filter(([event]) => event === "pusher:subscribe")
+        .map(([, data]) => data.channel);
+    assert.deepEqual(subscriptions.sort(), ["outbound", "resumed"]);
+    resumedChannel.handleEvent({ event: "pusher_internal:subscription_succeeded", data: {} });
+    pusher.connection.emit("message", { channel: "resumed", event: "message", data: "back" });
+    assert.deepEqual(listening.values, ["back"]);
+    listening.stop();
+    await flushStops();
+});
+
+test("channel creation errors reach the listener only when it starts", t => {
+    const pusher = new OfflinePusher("test", { cluster: "mt1" });
+    const add = t.mock.method(pusher.channels, "add");
+    const subscribe = t.mock.method(pusher, "subscribe");
+    const source = new MainPusherSource(pusher);
+    const messages$ = source.select("#room", "message");
+    assert.equal(add.mock.callCount(), 0);
+
+    const errors = [];
+    messages$.addListener({ next: assert.fail, error: error => errors.push(error) });
+    assert.equal(add.mock.callCount(), 1);
+    assert.match(errors[0]?.message, /Cannot create a channel with name "#room"/);
+    assert.equal(errors.length, 1);
+    assert.equal(subscribe.mock.callCount(), 0);
+    assert.equal(pusher.channel("#room"), undefined);
+});
+
+test("a new selector retries after authorization throws synchronously", () => {
+    const failure = new Error("Authorization failed");
+    let attempts = 0;
+    const pusher = new OfflinePusher("test", {
+        cluster: "mt1",
+        channelAuthorization: {
+            customHandler: (_, callback) => {
+                if (++attempts === 1) throw failure;
+                callback(null, { auth: "test" });
+            }
+        }
+    });
+    const source = new MainPusherSource(pusher);
+    const channelName = "private-room";
+    pusher.changeState("connected");
+
+    const errors = [];
+    source.select(channelName, "message").addListener({ error: error => errors.push(error) });
+    assert.deepEqual(errors, [failure]);
+    assert.equal(pusher.channel(channelName), undefined);
+
+    const retried = listen(source.select(channelName, "message"));
+    assert.equal(attempts, 2);
+    assert.deepEqual(pusher.sent, [
+        ["pusher:subscribe", { auth: "test", channel: channelName, channel_data: undefined }]
+    ]);
+    const channel = pusher.channel(channelName);
+    channel.handleEvent({ event: "pusher_internal:subscription_succeeded", data: {} });
+    assert.equal(channel.subscribed, true);
+    channel.emit("message", "received");
+    assert.deepEqual(retried.values, ["received"]);
+    retried.stop();
+});
+
+test("authorization failure removes only channels whose pending subscriptions are still cancelled", async () => {
+    const authorizations = new Map();
+    const pusher = new OfflinePusher("test", {
+        cluster: "mt1",
+        channelAuthorization: {
+            customHandler: ({ channelName }, callback) => authorizations.set(channelName, callback)
+        }
+    });
+    const source = new MainPusherSource(pusher);
+    pusher.changeState("connected");
+
+    const abandoned$ = source.select("private-abandoned", "message");
+    const resumed$ = source.select("private-resumed", "pusher:subscription_error");
+    const outbound$ = source.select("private-outbound", "message");
+    const outbound = listen(outbound$);
+    source.retainChannel("private-outbound");
+    [listen(abandoned$), listen(resumed$), outbound].forEach(listener => listener.stop());
+    await flushStops();
+    assert.equal(pusher.channel("private-abandoned").subscriptionCancelled, true);
+
+    const resumed = listen(resumed$);
+    authorizations.forEach(callback => callback(new Error("Authorization failed"), null));
+
+    assert.equal(pusher.channel("private-abandoned"), undefined);
+    assert.deepEqual(resumed.values, [{ type: "AuthError", error: "Authorization failed" }]);
+    assert.ok(pusher.channel("private-resumed"));
+    assert.ok(pusher.channel("private-outbound"));
+    resumed.stop();
+    await flushStops();
+});
+
+test("outbound use retains the channel after receive teardown", async () => {
+    const pusher = createPusher();
+    const source = new MainPusherSource(pusher);
+    const message$ = source.select("private-room", "message");
+    const messages = listen(message$);
+    const channel = pusher.channel("private-room");
+    source.retainChannel("private-room");
+
+    messages.stop();
+    await flushStops();
+    assert.equal(pusher.channel("private-room"), channel);
+    assert.equal(channel.callbacks.size, 0);
+
+    const restarted = listen(message$);
+    assert.equal(pusher.channel("private-room"), channel);
+    channel.emit("message", "back");
+    assert.deepEqual(restarted.values, ["back"]);
+    restarted.stop();
+    await flushStops();
+});
+
+test("outbound-only channels have no receive binding and presence listeners get the current snapshot", {timeout: 1000}, async t => {
+    const pusher = createPusher();
+    const source = new MainPusherSource(pusher);
+    const members$ = source.selectMembers("presence-room");
+    assert.equal(pusher.channel("presence-room"), undefined);
+
+    const channel = pusher.subscribe("presence-room");
+    const unbind = channel.unbind_global;
+    let stop;
+    t.mock.method(channel, "unbind_global", callback => {
+        unbind(callback);
+        stop.resolve();
+    });
+    source.retainChannel("presence-room");
+    assert.equal(channel.callbacks.size, 0);
+    channel.subscribed = true;
+
+    const members = listen(members$);
+    const joined = listen(source.selectMemberAdded("presence-room"));
+    const alice = { id: "alice", info: { name: "Alice" } };
+    const bob = { id: "bob", info: { name: "Bob" } };
+    assert.deepEqual(members.values, [[alice]]);
+    assert.equal(channel.callbacks.size, 1);
+    channel.members.members.bob = bob.info;
+    channel.emit("pusher:member_added", bob);
+    assert.deepEqual(members.values, [[alice], [alice, bob]]);
+    assert.deepEqual(joined.values, [bob]);
+
+    stop = Promise.withResolvers();
+    members.stop();
+    joined.stop();
+    await stop.promise;
+    assert.equal(channel.callbacks.size, 0);
+
+    delete channel.members.members.alice;
+    const restarted = listen(members$);
+    assert.deepEqual(restarted.values, [[bob]]);
+    assert.equal(channel.callbacks.size, 1);
+    stop = Promise.withResolvers();
+    restarted.stop();
+    await stop.promise;
+    assert.equal(channel.callbacks.size, 0);
+});
+
+test("an authorization error listener can start a fresh subscription and send after it succeeds", t => {
+    const connect = t.mock.method(Pusher.prototype, "connect", () => {});
+    const authorize = t.mock.fn();
+    const outgoing$ = Stream.create();
+    const onSendFailure = t.mock.fn();
+    const source = makePusherDriver("test", {
+        cluster: "mt1",
+        channelAuthorization: {customHandler: authorize}
+    }, onSendFailure)(outgoing$);
+    const pusher = connect.mock.calls[0].this;
+    pusher.connection.state = "connected";
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const channelName = "private-room";
+    const payload = {channelName, eventName: "client-message", data: "retried"};
+    const errors = source.select(channelName, "pusher:subscription_error").subscribe({
+        next: () => {
+            const retry = source.select(channelName, "pusher:subscription_succeeded").take(1)
+                .subscribe({next: () => outgoing$.shamefullySendNext(payload)});
+            t.after(() => retry.unsubscribe());
+        }
+    });
+    t.after(() => errors.unsubscribe());
+
+    authorize.mock.calls[0].arguments[1](new Error("First authorization failed"), null);
+    assert.equal(authorize.mock.callCount(), 2);
+    authorize.mock.calls[1].arguments[1](null, {auth: "test"});
+    pusher.channel(channelName).handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth: "test", channel: channelName, channel_data: undefined}],
+        [payload.eventName, payload.data, channelName]
+    ]);
+    assert.equal(onSendFailure.mock.callCount(), 0);
+});

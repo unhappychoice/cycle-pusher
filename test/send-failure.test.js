@@ -8,13 +8,16 @@ const missing = {channelName: "private-outbox", eventName: "client-message", dat
 const valid = {channelName: "private-room", eventName: "client-message", data: {text: "Hello"}};
 
 test("reports a send to a missing channel and processes the next payload", ({mock}) => {
-    const {failures, sent, sink} = setupDriver(mock);
+    const {failures, sent, sink, source} = setupDriver(mock);
+    source.select(missing.channelName, "message");
 
+    assert.equal(Pusher.instances.at(-1).channel(missing.channelName), undefined);
     sink.shamefullySendNext(null);
     sink.shamefullySendNext(missing);
     sink.shamefullySendNext(valid);
 
     assert.deepEqual(failures, [{payload: missing, reason: "channel-not-found"}]);
+    assert.equal(Pusher.instances.at(-1).channel(missing.channelName), undefined);
     assert.deepEqual(sent, [[valid.eventName, valid.data, valid.channelName]]);
 });
 
@@ -93,7 +96,7 @@ function setupDriver(mock, options) {
     const {onSendFailure} = options ?? {onSendFailure: failure => failures.push(failure)};
     const sink = Stream.create();
     const source = makePusherDriver("test", {cluster: "mt1"}, onSendFailure)(sink);
-    source.select(valid.channelName, valid.eventName);
+    source.select(valid.channelName, valid.eventName).addListener({});
     Pusher.instances.at(-1).channel(valid.channelName).subscribed = true;
-    return {failures, sent, sink};
+    return {failures, sent, sink, source};
 }

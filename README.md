@@ -178,7 +178,7 @@ const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
   with `client-` (for example, `client-message` is valid). The driver drops the payload
   before looking up the channel and reports the failure synchronously.
 - `channel-not-found` means no channel was registered for the outgoing channel name.
-  The driver drops the payload. Use a receive selector to register the channel before sending.
+  The driver drops the payload. Start listening to a receive selector to register the channel before sending.
 - `trigger-rejected` means Pusher returned `false` from `trigger`.
 - `trigger-error` means Pusher threw from `trigger`. The failure also contains the thrown value as `error`.
 

@@ -15,16 +15,17 @@ export const makePusherDriver = (
     return (payload$: Stream<PayloadInput>): PusherSource => {
         const socket = new Pusher(app_key, configuration);
         socket.config.channelAuthorizer = withChannelAuthorizationTimeout(socket, configuration);
+        const source = new MainPusherSource(socket, () => subscription.unsubscribe());
         const subscription = payload$.subscribe({
             next: payload => {
                 if (!payload) return;
-                const failure = sendPayload(socket, payload);
+                const failure = sendPayload(socket, source, payload);
                 if (failure && onSendFailure) notifySendFailure(onSendFailure, failure);
             },
             error: () => {},
             complete: () => {}
         });
-        return new MainPusherSource(socket, subscription);
+        return source;
     };
 };
 
@@ -36,17 +37,22 @@ const notifySendFailure = (callback: (failure: SendFailure) => void, failure: Se
     }
 };
 
-const sendPayload = (socket: Pusher, payload: PayloadInput): SendFailure | undefined => {
+const sendPayload = (
+    socket: Pusher,
+    source: MainPusherSource,
+    payload: PayloadInput
+): SendFailure | undefined => {
     const {eventName} = payload;
     if (typeof eventName !== "string" || !eventName.startsWith("client-")) {
         return {payload, reason: "invalid-event-name"};
     }
 
     const channel = socket.channel(payload.channelName);
-    if (typeof channel?.trigger !== "function") {
+    if (typeof channel?.trigger !== "function" || channel.subscriptionCancelled) {
         return {payload, reason: "channel-not-found"};
     }
 
+    source.retainChannel(payload.channelName);
     try {
         return channel.trigger(eventName, payload.data) === false
             ? {payload, reason: "trigger-rejected"}
