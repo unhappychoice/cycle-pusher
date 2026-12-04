@@ -194,6 +194,9 @@ npm `2.0.9`. [Build the current source](#build-from-source) to use these selecto
 `selectMembers`, `selectMemberAdded` and `selectMemberRemoved` observe the members of a
 [presence channel](https://pusher.com/docs/channels/using_channels/presence-channels/).
 
+`selectMembers` emits an empty array when Pusher resets its channels and publishes the
+synchronized roster once the channel resubscribes.
+
 ```typescript
 function main(sources) {
     // Current members; emits on subscription and whenever a member joins or leaves

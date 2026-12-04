@@ -6,6 +6,7 @@ const {MainPusherSource} = require("../dist/MainPusherSource");
 function makeSource() {
     const channels = new Map();
     const source = new MainPusherSource({
+        connection: { bind() {}, unbind() {} },
         channels: {add(name) {
             const existing = channels.get(name);
             if (existing) return existing;
@@ -250,6 +251,7 @@ test("delivers presence events to roster and event selectors in listener order",
 
         const room = channels.get(name);
         const alice = { id: "alice", info: { name: "Alice" } };
+        room.subscribed = true;
         room.members.members.alice = alice.info;
         room.emit("pusher:member_added", alice);
 
