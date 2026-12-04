@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
+const {readFileSync} = require('node:fs');
 const {networkInterfaces} = require('node:os');
+const {join} = require('node:path');
 const {createInterface} = require('node:readline');
 const {test} = require('node:test');
 
@@ -27,6 +29,8 @@ test(
       break;
     }
     assert.equal(startup, `Dev server running at ${url}`);
+    const readme = readFileSync(join(__dirname, '../README.md'), 'utf8');
+    assert.ok(readme.includes(`Open \`${url}\` to view the example.`));
 
     const page = await fetch(url, {signal: t.signal});
     assert.equal(page.status, 200);

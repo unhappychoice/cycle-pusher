@@ -94,6 +94,48 @@ test("isolation scopes selected channels and outgoing payloads", (t) => {
     assert.equal(payload.channelName, "private-messages");
 });
 
+const dottedScopeError = /Pusher isolation scopes must not contain dots/;
+
+test("source isolation rejects a literal dotted scope and preserves nested channel names", () => {
+    const subscriptions = new Set();
+    const source = new MainPusherSource({
+        connection: {bind() {}},
+        channels: {add: () => ({bind_global() {}})},
+        channel: () => undefined,
+        subscribe: channelName => subscriptions.add(channelName)
+    });
+
+    assert.throws(() => source.isolateSource(source, "team.chat"), dottedScopeError);
+    assert.equal(subscriptions.size, 0);
+
+    const team = source.isolateSource(source, "team");
+    const chat = team.isolateSource(team, "chat");
+    const streams = [
+        team.select("messages", "new"),
+        chat.select("messages", "new"),
+        chat.selectMembers("presence-members")
+    ];
+    assert.equal(subscriptions.size, 0);
+    streams.forEach(stream => stream.addListener({}));
+
+    assert.deepEqual([...subscriptions], ["team.messages", "team.chat.messages", "presence-team.chat.members"]);
+});
+
+test("sink isolation rejects a literal dotted scope before consuming the stream", () => {
+    const source = new MainPusherSource({connection: {bind() {}}});
+    const payload = {channelName: "private-messages", eventName: "client-new", data: {id: 1}};
+    const sink = Stream.of(payload);
+
+    assert.throws(() => source.isolateSink(Stream.never(), "team.chat"), dottedScopeError);
+
+    const team = source.isolateSource(source, "team");
+    const chatSink = team.isolateSink(sink, "chat");
+    const sent = [];
+    source.isolateSink(chatSink, "team").subscribe({next: value => sent.push(value)});
+
+    assert.deepEqual(sent, [{...payload, channelName: "private-team.chat.messages"}]);
+});
+
 test("the driver sends a scoped payload after nullish sink emissions", (t) => {
     const trigger = t.mock.fn();
     const channel = {subscribed: true, bind_global() {}, unbind_global() {}, trigger};

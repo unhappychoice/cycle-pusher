@@ -8,13 +8,15 @@ This guide describes the source in this repository.
 
 - **Outgoing events.** [`src/driver.ts`](../src/driver.ts) creates the Pusher client
   from the app key and options. The driver subscribes to the Cycle.js sink and
-  passes each payload's `eventName` and `data` to the registered channel's
+  validates that `eventName` starts with `client-` before looking up the channel.
+  It passes each payload's `eventName` and `data` to the registered channel's
   `trigger` method. If a selector registered the name, a send can create or
   reinstate its subscription without binding a receive handler.
   [`src/outbound.ts`](../src/outbound.ts) queues private and presence client events
   until Pusher confirms the subscription. The optional failure callback reports
-  missing channels, failed subscriptions, and rejected or throwing triggers. A channel used for sending stays registered
-  after its receive listeners leave.
+  invalid event names, missing channels, failed subscriptions, and rejected or
+  throwing triggers. A channel used for sending stays registered after its
+  receive listeners leave.
 - **Incoming events.** The driver returns a
   [`MainPusherSource`](../src/MainPusherSource.ts) backed by the same client.
   The first stream listener for a channel starts the Pusher subscription if
