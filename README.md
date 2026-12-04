@@ -18,9 +18,9 @@ npm install cycle-pusher@2.0.9 @cycle/run@3 xstream@11
 
 The published `2.0.9` package requires `@cycle/run` 3.x and uses `pusher-js` 4.x.
 Follow [Usage with npm 2.0.9](#usage-with-npm-209) to configure the client-event
-example for that release. Presence selectors and channel namespace isolation
-require [building the current source](#build-from-source), which targets
-`@cycle/run` 5.x.
+example for that release. Event-name filtering, presence selectors, and channel
+namespace isolation require [building the current source](#build-from-source),
+which targets `@cycle/run` 5.x.
 
 ### Types
 
@@ -60,11 +60,13 @@ export interface PayloadOutput {
 
 export interface PayloadInput {
     channelName: string;
+    /** Outgoing event names must start with `client-`. */
     eventName: string;
     data: any;
 }
 
 export type SendFailure =
+    | {payload: Omit<PayloadInput, "eventName"> & {eventName?: unknown}; reason: "invalid-event-name"}
     | {payload: PayloadInput; reason: "channel-not-found" | "trigger-rejected"}
     | {payload: PayloadInput; reason: "trigger-error"; error: unknown};
 ```
@@ -83,6 +85,10 @@ export type SendFailure =
 3. Set the app key and cluster for the same Pusher Channels app in both clients.
 
 #### Usage with npm 2.0.9
+
+In npm `2.0.9`, `select("private-channel1", "client-event1")` can also emit
+payloads for other events on `private-channel1`. If you need the selector to emit
+only payloads for the requested event name, [build the current source](#build-from-source).
 
 Use the [source build example](#usage-with-the-source-build) with the published
 package installed and replace its `config` declaration with the following.
@@ -162,6 +168,9 @@ const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
 });
 ```
 
+- `invalid-event-name` means the event name is missing, is not a string, or does not start
+  with `client-` (for example, `client-message` is valid). The driver drops the payload
+  before looking up the channel and reports the failure synchronously.
 - `channel-not-found` means no channel was registered for the outgoing channel name.
   The driver drops the payload. Use a receive selector to register the channel before sending.
 - `trigger-rejected` means Pusher returned `false` from `trigger`.
@@ -212,8 +221,10 @@ sources.pusher.select("presence-members", "pusher:member_added"); // listens on 
 // A sink payload with channelName "private-messages" triggers on "private-room1.messages"
 ```
 
-Nested isolation stacks the scopes from the outside in (`outer.inner.messages`). Your channel
-authorization endpoint has to accept the scoped names.
+Nested isolation stacks the scopes from the outside in (`outer.inner.messages`). Scope names
+must be strings without dots. A scope such as `team.chat` throws when applied to a source or sink.
+Use nested scopes `team` and `chat` to produce `team.chat.messages`. Your channel authorization
+endpoint has to accept the scoped names.
 
 ### Build from source
 
@@ -230,10 +241,12 @@ replacing `/path/to/cycle-pusher` with the path to the built checkout.
 
 ### Run the bundled example
 
-The [example](./example) links to the local `cycle-pusher` package. Follow the Pusher
-setup in [Usage](#usage) and update the app key, cluster, and authorization endpoint
-in `example/src/index.ts`. After [building the library](#build-from-source), run
-these commands from the repository root:
+The [getting-started guide](./docs/getting-started.md) walks through sending and
+receiving a client event in the [bundled example](./example). The example links
+to the local `cycle-pusher` package. Follow the Pusher setup in [Usage](#usage) and
+update the app key, cluster, and authorization endpoint in `example/src/index.ts`.
+After [building the library](#build-from-source), run these commands from the
+repository root:
 
 ```sh
 cd example
@@ -241,7 +254,7 @@ npm ci
 npm start
 ```
 
-Open `http://localhost:4444` to view the example. To build the example bundle without starting
+Open `http://127.0.0.1:4444` to view the example. To build the example bundle without starting
 the development server, run `npm run build` from `example` after completing the installation steps.
 
 ### Tests
