@@ -28,8 +28,10 @@ This guide describes the source in this repository.
   used to receive events.
 - **Presence rosters.** `selectMembers` reads the Pusher presence channel's roster
   if the channel is already subscribed and updates it on subscription success,
-  member joins, and member departures. [`src/members.ts`](../src/members.ts) defines
-  those events and converts the roster to an array of `{id, info}` objects.
+  member joins, and member departures. Active roster selectors share one
+  conversion per update and each selector receives its own copy.
+  [`src/members.ts`](../src/members.ts) defines those events and converts the roster
+  to an array of `{id, info}` objects.
 - **Isolation.** [`src/isolation.ts`](../src/isolation.ts) wraps source selectors and
   maps outgoing sink payloads to scoped channel names.
   [`src/scope.ts`](../src/scope.ts) applies the same rewrite on both paths, placing
