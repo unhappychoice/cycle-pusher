@@ -198,6 +198,40 @@ test("reconnect drops cancelled pending subscriptions while retaining active cha
     await flushStops();
 });
 
+test("a new selector retries after authorization throws synchronously", () => {
+    const failure = new Error("Authorization failed");
+    let attempts = 0;
+    const pusher = new OfflinePusher("test", {
+        cluster: "mt1",
+        channelAuthorization: {
+            customHandler: (_, callback) => {
+                if (++attempts === 1) throw failure;
+                callback(null, { auth: "test" });
+            }
+        }
+    });
+    const source = new MainPusherSource(pusher);
+    const channelName = "private-room";
+    pusher.changeState("connected");
+
+    const errors = [];
+    source.select(channelName, "message").addListener({ error: error => errors.push(error) });
+    assert.deepEqual(errors, [failure]);
+    assert.equal(pusher.channel(channelName), undefined);
+
+    const retried = listen(source.select(channelName, "message"));
+    assert.equal(attempts, 2);
+    assert.deepEqual(pusher.sent, [
+        ["pusher:subscribe", { auth: "test", channel: channelName, channel_data: undefined }]
+    ]);
+    const channel = pusher.channel(channelName);
+    channel.handleEvent({ event: "pusher_internal:subscription_succeeded", data: {} });
+    assert.equal(channel.subscribed, true);
+    channel.emit("message", "received");
+    assert.deepEqual(retried.values, ["received"]);
+    retried.stop();
+});
+
 test("authorization failure removes only channels whose pending subscriptions are still cancelled", async () => {
     const authorizations = new Map();
     const pusher = new OfflinePusher("test", {

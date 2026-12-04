@@ -131,7 +131,14 @@ export class MainPusherSource implements PusherSource {
                     const listeners = events.get(eventName) ?? [];
                     events.set(eventName, [...listeners, listener]);
                 });
-                this.pusher.subscribe(channelName);
+                try {
+                    this.pusher.subscribe(channelName);
+                } catch (error) {
+                    // A synchronous authorization throw bypasses Pusher's pending-state reset.
+                    const channel = this.pusher.channel(channelName);
+                    if (channel) channel.subscriptionPending = false;
+                    listener.error(error);
+                }
             },
             stop: () =>
                 eventNames.forEach(eventName => this.removeReceiver(channelName, eventName, activeListener))
