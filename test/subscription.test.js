@@ -100,10 +100,11 @@ test("custom authorization ignores late results and clears timers after synchron
     t.mock.method(Pusher.prototype, "connect", () => {});
     const failure = new Error("Custom authorization failed");
     const customHandler = t.mock.fn(() => { throw failure; });
-    makePusherDriver("test-key", {
+    const source = makePusherDriver("test-key", {
         cluster: "test",
         channelAuthorization: {customHandler},
-    });
+    })(Stream.empty());
+    t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
     pusher.connection.state = "connected";
     pusher.connection.socket_id = "123.456";
