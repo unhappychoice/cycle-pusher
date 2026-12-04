@@ -59,24 +59,41 @@ test("independent presence selectors share one conversion per join and leave", (
     const alice = {id: "alice", info: "Alice"};
     const bob = {id: "bob", info: "Bob"};
     assert.deepEqual(second.values, [[alice]]);
-    assert.equal(channel.enumerations, 1);
+    assert.equal(channel.enumerations, 2);
 
     channel.emit("message");
-    assert.equal(channel.enumerations, 1);
+    assert.equal(channel.enumerations, 2);
     const added = observe(source.selectMemberAdded("presence-room"));
 
     roster.bob = "Bob";
     channel.emit(MEMBER_ADDED, bob);
-    assert.equal(channel.enumerations, 2);
+    assert.equal(channel.enumerations, 3);
     assert.deepEqual(first.values[1], [alice, bob]);
     assert.deepEqual(second.values[1], [alice, bob]);
     assert.deepEqual(added.values, [bob]);
 
     delete roster.alice;
     channel.emit(MEMBER_REMOVED);
-    assert.equal(channel.enumerations, 3);
+    assert.equal(channel.enumerations, 4);
     assert.deepEqual(first.values[2], [bob]);
     assert.deepEqual(second.values[2], [bob]);
+});
+
+test("a new presence selector reads the live roster while another selector is active", () => {
+    const roster = {alice: "Alice"};
+    const channel = presenceChannel(roster);
+    const source = sourceFor({"presence-room": channel});
+    const active = observe(source.selectMembers("presence-room"));
+    const pending$ = source.selectMembers("presence-room");
+
+    roster.bob = "Bob";
+    const alice = {id: "alice", info: "Alice"};
+    const bob = {id: "bob", info: "Bob"};
+    const fresh = observe(pending$);
+
+    assert.deepEqual(active.values, [[alice]]);
+    assert.deepEqual(fresh.values, [[alice, bob]]);
+    assert.equal(channel.enumerations, 2);
 });
 
 test("new presence selectors wait for resubscription when a shared roster is active", () => {
@@ -121,7 +138,7 @@ test("mutating a presence snapshot does not affect other selectors", () => {
     const snapshot = [{id: "alice", info: {name: "Alice"}}];
     assert.deepEqual(second.values, [snapshot, snapshot]);
     assert.deepEqual(observe(source.selectMembers("presence-room")).values, [snapshot]);
-    assert.equal(channel.enumerations, 2);
+    assert.equal(channel.enumerations, 4);
 });
 
 test("presence selectors forward shared roster conversion errors to all active subscribers", () => {

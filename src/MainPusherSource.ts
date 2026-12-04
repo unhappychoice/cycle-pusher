@@ -35,18 +35,13 @@ export class MainPusherSource implements PusherSource {
         let rosterListener: Listener<Member[]>;
         return Stream.createWithMemory<Member[]>({
             start: listener => {
-                let starting = true;
                 rosterListener = {
-                    next: members => {
-                        if (!starting || this.pusher.channel(channelName).subscribed) {
-                            listener.next(members.map(toMember));
-                        }
-                    },
+                    next: members => listener.next(members.map(toMember)),
                     error: error => listener.error(error),
                     complete: () => listener.complete()
                 };
                 members$.addListener(rosterListener);
-                starting = false;
+                this.emitInitialMembers(channelName, listener);
             },
             stop: () => members$.removeListener(rosterListener)
         });
@@ -78,13 +73,10 @@ export class MainPusherSource implements PusherSource {
             this.selectEvent(events, SUBSCRIPTION_SUCCEEDED),
             this.selectEvent(events, MEMBER_ADDED),
             this.selectEvent(events, MEMBER_REMOVED)
-        );
-        const members$ = Stream.merge(changes$, this.alreadySubscribed(channelName))
-            .map(() => toMembers((this.pusher.channel(channelName) as PresenceChannel).members))
-            .remember();
+        ).map(() => this.readMembers(channelName));
 
-        this.memberStreams.set(channelName, members$);
-        return members$;
+        this.memberStreams.set(channelName, changes$);
+        return changes$;
     }
 
     private requirePresenceChannel(channelName: string): void {
@@ -112,8 +104,20 @@ export class MainPusherSource implements PusherSource {
         });
     }
 
-    private alreadySubscribed(channelName: string): Stream<any> {
-        return Stream.of(null).filter(() => this.pusher.channel(channelName).subscribed);
+    private emitInitialMembers(channelName: string, listener: Listener<Member[]>): void {
+        let members: Member[];
+        try {
+            if (!this.pusher.channel(channelName).subscribed) return;
+            members = this.readMembers(channelName);
+        } catch (error) {
+            listener.error(error);
+            return;
+        }
+        listener.next(members);
+    }
+
+    private readMembers(channelName: string): Member[] {
+        return toMembers((this.pusher.channel(channelName) as PresenceChannel).members);
     }
 
     private bindChannel(channelName: string): ChannelListeners {
