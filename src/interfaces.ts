@@ -21,11 +21,13 @@ export interface PayloadOutput {
 
 export interface PayloadInput {
     channelName: string;
+    /** Outgoing event names must start with `client-`. */
     eventName: string;
     data: any;
 }
 
 export type SendFailure =
+    | {payload: Omit<PayloadInput, "eventName"> & {eventName?: unknown}; reason: "invalid-event-name"}
     | {payload: PayloadInput; reason: "channel-not-found" | "trigger-rejected"}
     | {payload: PayloadInput; reason: "trigger-error"; error: unknown};
 

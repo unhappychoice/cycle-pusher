@@ -4,6 +4,8 @@ import Stream from "xstream";
 import {PayloadInput, PusherSource, SendFailure} from "./interfaces";
 import {MainPusherSource} from "./MainPusherSource";
 
+declare const console: {error(message: string, error: unknown): void};
+
 export const makePusherDriver = (
     app_key: string,
     configuration: Options,
@@ -16,7 +18,7 @@ export const makePusherDriver = (
             next: payload => {
                 if (!payload) return;
                 const failure = sendPayload(socket, payload);
-                if (failure) onSendFailure?.(failure);
+                if (failure && onSendFailure) notifySendFailure(onSendFailure, failure);
             },
             error: () => {},
             complete: () => {}
@@ -25,14 +27,27 @@ export const makePusherDriver = (
     };
 };
 
+const notifySendFailure = (callback: (failure: SendFailure) => void, failure: SendFailure): void => {
+    try {
+        callback(failure);
+    } catch (error) {
+        console.error("Pusher onSendFailure callback threw", error);
+    }
+};
+
 const sendPayload = (socket: Pusher, payload: PayloadInput): SendFailure | undefined => {
+    const {eventName} = payload;
+    if (typeof eventName !== "string" || !eventName.startsWith("client-")) {
+        return {payload, reason: "invalid-event-name"};
+    }
+
     const channel = socket.channel(payload.channelName);
     if (typeof channel?.trigger !== "function") {
         return {payload, reason: "channel-not-found"};
     }
 
     try {
-        return channel.trigger(payload.eventName, payload.data) === false
+        return channel.trigger(eventName, payload.data) === false
             ? {payload, reason: "trigger-rejected"}
             : undefined;
     } catch (error) {
