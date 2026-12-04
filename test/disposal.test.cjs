@@ -38,6 +38,7 @@ class FakeChannel {
 }
 
 class FakePusher {
+    config = {};
     static instances = [];
     static isReady = true;
     connectionEvents = new EventEmitter();

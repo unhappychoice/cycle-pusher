@@ -122,6 +122,7 @@ test("the driver sends a scoped payload after nullish sink emissions", (t) => {
     const channels = new Map();
     t.mock.module("pusher-js", {
         defaultExport: class {
+            config = {};
             channels = {add(name) {
                 channels.set(name, channel);
                 return channel;
