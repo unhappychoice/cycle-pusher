@@ -4,7 +4,7 @@ const {setImmediate: nextTurn} = require("node:timers/promises");
 const Pusher = require("pusher-js");
 const {MainPusherSource} = require("../dist/MainPusherSource");
 
-test("a fresh selector retries failed authorization on the same connection", {timeout: 1000}, async (t) => {
+test("a selector started by a subscription error listener retries authorization", {timeout: 1000}, async (t) => {
     const channelName = "private-chat";
     const socketId = "123.456";
     const auth = "test-key:test-signature";
@@ -24,7 +24,11 @@ test("a fresh selector retries failed authorization on the same connection", {ti
     pusher.connection.socket_id = socketId;
     const sendEvent = t.mock.method(pusher, "send_event", () => true);
     const source = new MainPusherSource(pusher);
-    const onError = t.mock.fn();
+    const onMessage = t.mock.fn();
+    const onError = t.mock.fn(() => {
+        const messages = source.select(channelName, "message").subscribe({next: onMessage});
+        t.after(() => messages.unsubscribe());
+    });
     const errors = source.select(channelName, "pusher:subscription_error").subscribe({next: onError});
     t.after(() => errors.unsubscribe());
 
@@ -35,9 +39,6 @@ test("a fresh selector retries failed authorization on the same connection", {ti
     }]]);
     assert.equal(sendEvent.mock.callCount(), 0);
 
-    const onMessage = t.mock.fn();
-    const messages = source.select(channelName, "message").subscribe({next: onMessage});
-    t.after(() => messages.unsubscribe());
     await nextTurn();
 
     assert.deepEqual(authorize.mock.calls.map(call => call.arguments[0]), [

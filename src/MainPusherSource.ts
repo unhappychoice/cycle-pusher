@@ -1,6 +1,6 @@
 import Pusher, {PresenceChannel} from "pusher-js";
 import Stream, {Listener} from "xstream";
-import {Member, PayloadInput, PusherSource, SendFailure} from "./interfaces";
+import {Member, PayloadInput, PusherSource} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {
     isMemberEvent,
@@ -38,12 +38,6 @@ export class MainPusherSource implements PusherSource {
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
-        if (channelName in Object.prototype) {
-            throw new Error(
-                `Invalid channel name "${channelName}": it conflicts with an inherited property.`
-            );
-        }
-
         const events$ = this.selectEvents(channelName, [eventName]);
         return isMemberEvent(eventName) ? events$.map(toMember) : events$;
     }
@@ -95,25 +89,8 @@ export class MainPusherSource implements PusherSource {
         return isolatePusherSource(source, scope);
     }
 
-    public send(payload: PayloadInput): SendFailure | undefined {
-        const {eventName} = payload;
-        if (typeof eventName !== "string" || !eventName.startsWith("client-")) {
-            return {payload, reason: "invalid-event-name"};
-        }
-
-        const channel = this.pusher.channel(payload.channelName);
-        if (typeof channel?.trigger !== "function" || channel.subscriptionCancelled) {
-            return {payload, reason: "channel-not-found"};
-        }
-
-        this.channelState.outboundChannels.add(payload.channelName);
-        try {
-            return channel.trigger(eventName, payload.data) === false
-                ? {payload, reason: "trigger-rejected"}
-                : undefined;
-        } catch (error) {
-            return {payload, reason: "trigger-error", error};
-        }
+    public retainChannel(channelName: string): void {
+        this.channelState.outboundChannels.add(channelName);
     }
 
     private channelMembers(channelName: string): Stream<Member[]> {
@@ -153,8 +130,13 @@ export class MainPusherSource implements PusherSource {
                     return;
                 }
                 eventNames.forEach(eventName => {
-                    const listeners = events.get(eventName) ?? [];
-                    events.set(eventName, [...listeners, listener]);
+                    let listeners = events.get(eventName);
+                    if (!listeners) {
+                        listeners = {active: new Set()};
+                        events.set(eventName, listeners);
+                    }
+                    listeners.active.add(listener);
+                    listeners.snapshot = undefined;
                 });
                 if (subscribeOnStart) this.subscribe(channelName, listener);
             },
@@ -203,7 +185,9 @@ export class MainPusherSource implements PusherSource {
         const events: ChannelListeners = new Map();
         const callback = (eventName: string, data: any) => {
             const listeners = events.get(eventName);
-            if (listeners) listeners.forEach(listener => listener.next(data));
+            if (!listeners) return;
+            const snapshot = (listeners.snapshot ??= [...listeners.active]);
+            snapshot.forEach(listener => listener.next(data));
         };
         const receiver = {events, unbind: () => channel.unbind_global(callback)};
         channel.bind_global(callback);
@@ -217,9 +201,9 @@ export class MainPusherSource implements PusherSource {
         const listeners = receiver?.events.get(eventName);
         if (!receiver || !listeners) return;
 
-        const remaining = listeners.filter(active => active !== listener);
-        if (remaining.length === 0) receiver.events.delete(eventName);
-        else receiver.events.set(eventName, remaining);
+        listeners.active.delete(listener);
+        listeners.snapshot = undefined;
+        if (listeners.active.size === 0) receiver.events.delete(eventName);
         if (receiver.events.size > 0) return;
 
         receivers.delete(channelName);
@@ -274,4 +258,9 @@ interface ChannelReceivers {
     unbind: () => void;
 }
 
-type ChannelListeners = Map<string, readonly Listener<any>[]>;
+interface EventListeners {
+    active: Set<Listener<any>>;
+    snapshot?: readonly Listener<any>[];
+}
+
+type ChannelListeners = Map<string, EventListeners>;
