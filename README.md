@@ -226,7 +226,7 @@ npm ci
 npm start
 ```
 
-Open `http://localhost:4444` to view the example. To build the example bundle without starting
+Open `http://127.0.0.1:4444` to view the example. To build the example bundle without starting
 the development server, run `npm run build` from `example` after completing the installation steps.
 
 ### Tests
