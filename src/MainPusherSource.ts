@@ -12,6 +12,7 @@ import {
 } from "./members";
 
 declare function setTimeout(callback: () => void, delay: number): unknown;
+declare const console: {error(message: string, error: unknown): void};
 
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
 interface EventListeners {
@@ -66,14 +67,16 @@ export class MainPusherSource implements PusherSource {
         } else if (this.connectionUnavailable()) {
             this.report({payload, reason: "connection-unavailable", cause: this.pusher.connection.state});
         } else if (
+            this.pusher.connection.state === "connected" &&
             !channel.subscribed &&
             !channel.subscriptionPending &&
             this.failedSubscriptions.has(payload.channelName)
         ) {
             this.report({payload, reason: "subscription-error"});
         } else {
-            if (queued) queued.push(payload);
-            else this.pending.set(payload.channelName, [payload]);
+            const snapshot = {...payload};
+            if (queued) queued.push(snapshot);
+            else this.pending.set(payload.channelName, [snapshot]);
             this.drain(channel, payload.channelName);
         }
     }
@@ -135,10 +138,18 @@ export class MainPusherSource implements PusherSource {
 
         this.reportingSendError = true;
         try {
-            this.selectSendErrors(error.payload.channelName).shamefullySendNext(error);
+            this.emitSendError(error);
             this.reportSendFailure(error);
         } finally {
             this.reportingSendError = false;
+        }
+    }
+
+    private emitSendError(error: SendError): void {
+        try {
+            this.selectSendErrors(error.payload.channelName).shamefullySendNext(error);
+        } catch (cause) {
+            console.error("Pusher send error listener threw", cause);
         }
     }
 

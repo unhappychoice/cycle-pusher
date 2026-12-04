@@ -145,10 +145,12 @@ run(main, {
 
 Register the target private or presence channel with a selector such as `select` before
 sending a `client-*` event. The driver queues sends until Pusher confirms the channel
-subscription, even if the sink completes first.
+subscription, even if the sink completes first. The queue copies the channel name,
+event name, and data reference when the sink emits. Keep referenced data unchanged
+until the event is sent.
 
 Observe failures with `sources.pusher.selectSendErrors("private-channel1")`. The stream
-emits `SendError` values with the original `payload`, a `reason`, and a `cause` when
+emits `SendError` values with the outgoing `payload`, a `reason`, and a `cause` when
 available. Attach a listener before sending to observe every failure.
 
 | Reason | When it occurs |

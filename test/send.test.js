@@ -94,6 +94,34 @@ test("sends a completed one-shot sink after subscription succeeds", () => {
     assert.deepEqual(errors, []);
 });
 
+test("preserves queued payload fields when the input object is reused", () => {
+    const {sink, socket, channel, errors} = setup();
+    const input = {...payload};
+    sink.shamefullySendNext(input);
+    Object.assign(input, {channelName: "private-other", eventName: "invalid", data: {id: 2}});
+
+    socket.connect();
+    succeed(channel);
+    assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
+    assert.deepEqual(errors, []);
+});
+
+test("queues sends from the connecting state change after a subscription failure", () => {
+    const {sink, socket, channel, errors} = setup();
+    socket.connect();
+    channel.subscriptionPending = false;
+    channel.emit("pusher:subscription_error");
+    socket.connection.on("state_change", ({current}) => {
+        if (current === "connecting") sink.shamefullySendNext(payload);
+    });
+
+    socket.changeState("connecting");
+    socket.connect();
+    succeed(channel);
+    assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
+    assert.deepEqual(errors, []);
+});
+
 test("queues sends from state_change before connected starts subscriptions, including after reconnect", () => {
     const {sink, socket, channel, errors} = setup();
     socket.connection.on("state_change", ({current}) => {
@@ -150,6 +178,28 @@ test("reports each queued send on subscription error and clears the queue", () =
     assert.deepEqual(errors, [payload, second].map(payload => ({payload, reason: "subscription-error", cause})));
     succeed(channel);
     assert.deepEqual(channel.sent, []);
+});
+
+test("reports later queued failures when a send error listener throws", ({mock}) => {
+    const {sink, source, channel, errors} = setup();
+    const report = mock.method(console, "error", () => {});
+    const listenerError = new Error("listener failed");
+    const input = {...payload};
+    const second = {...payload, data: {id: 2}};
+    source.selectSendErrors(payload.channelName).addListener({
+        next: () => { throw listenerError; }
+    });
+    sink.shamefullySendNext(input);
+    sink.shamefullySendNext(second);
+    input.channelName = "private-other";
+
+    const cause = {status: 403};
+    channel.emit("pusher:subscription_error", cause);
+    assert.deepEqual(errors, [payload, second].map(payload => ({payload, reason: "subscription-error", cause})));
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher send error listener threw", listenerError],
+        ["Pusher send error listener threw", listenerError]
+    ]);
 });
 
 test("reports both a rejected queued trigger and a thrown immediate trigger", () => {
