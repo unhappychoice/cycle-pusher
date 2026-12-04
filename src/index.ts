@@ -1,2 +1,9 @@
 export {makePusherDriver} from "./driver";
-export {Member, PayloadInput, PayloadOutput, PusherSource, SendFailure} from "./interfaces";
+export {
+    EventWithMetadata,
+    Member,
+    PayloadInput,
+    PayloadOutput,
+    PusherSource,
+    SendFailure
+} from "./interfaces";
