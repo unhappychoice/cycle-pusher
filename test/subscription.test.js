@@ -95,6 +95,40 @@ function finishAuthorization(xhr, auth) {
     xhr.onreadystatechange();
 }
 
+test("custom authorization ignores late results and clears timers after synchronous errors", (t) => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const failure = new Error("Custom authorization failed");
+    const customHandler = t.mock.fn(() => { throw failure; });
+    makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler},
+    });
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+    const params = {channelName: "private-chat", socketId: pusher.connection.socket_id};
+    const callback = t.mock.fn();
+    const authorize = pusher.config.channelAuthorizer;
+
+    assert.throws(() => authorize(params, callback), error => error === failure);
+    t.mock.timers.tick(10_000);
+    assert.equal(callback.mock.callCount(), 0);
+
+    customHandler.mock.mockImplementation(() => {});
+    authorize(params, callback);
+    t.mock.timers.tick(10_000);
+    assert.equal(callback.mock.callCount(), 1);
+    const [error, data] = callback.mock.calls[0].arguments;
+    assert.equal(error.message, "Channel authorization timed out");
+    assert.equal(data, null);
+
+    const [receivedParams, complete] = customHandler.mock.calls[1].arguments;
+    assert.deepEqual(receivedParams, params);
+    complete(null, {auth: "test-key:late"});
+    assert.equal(callback.mock.callCount(), 1);
+});
+
 test("a fresh selector retries failed authorization on the same connection", {timeout: 1000}, async (t) => {
     const channelName = "private-chat";
     const socketId = "123.456";
