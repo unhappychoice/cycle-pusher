@@ -20,6 +20,7 @@ export class MainPusherSource implements PusherSource {
         outboundChannels: new Set(),
         cancelledChannels: new WeakMap()
     };
+    private channelResets$: Stream<void>;
     private disposed = false;
     private cleanupCancelledChannels = () => this.removeCancelledChannels();
 
@@ -29,6 +30,7 @@ export class MainPusherSource implements PusherSource {
     ) {
         pusher.connection.bind("connecting", this.cleanupCancelledChannels);
         pusher.connection.bind("disconnected", this.cleanupCancelledChannels);
+        this.channelResets$ = this.observeChannelResets();
     }
 
     public dispose(): void {
@@ -49,6 +51,7 @@ export class MainPusherSource implements PusherSource {
         const {connection} = this.pusher;
         connection.unbind("connecting", this.cleanupCancelledChannels);
         connection.unbind("disconnected", this.cleanupCancelledChannels);
+        this.channelResets$.shamefullySendComplete();
         this.unregisterClient();
         this.pusher.disconnect();
         listeners.forEach(listener => listener.complete());
@@ -146,6 +149,19 @@ export class MainPusherSource implements PusherSource {
         events.clear();
     }
 
+    private observeChannelResets(): Stream<void> {
+        const resetEvents = ["connecting", "disconnected"];
+        let reset: () => void;
+
+        return Stream.create<void>({
+            start: listener => {
+                reset = () => listener.next(undefined);
+                resetEvents.forEach(event => this.pusher.connection.bind(event, reset));
+            },
+            stop: () => resetEvents.forEach(event => this.pusher.connection.unbind(event, reset))
+        });
+    }
+
     private unregisterClient(): void {
         const remove = () => {
             const index = Pusher.instances.indexOf(this.pusher);
@@ -165,11 +181,19 @@ export class MainPusherSource implements PusherSource {
         const existing$ = memberStreams.get(channelName);
         if (existing$) return existing$;
 
-        const members$ = this.selectEvents(
+        const changes$ = this.selectEvents(
             channelName,
             [SUBSCRIPTION_SUCCEEDED, MEMBER_ADDED, MEMBER_REMOVED],
             false
-        ).map(() => this.readMembers(channelName));
+        )
+            .map(() => this.pusher.channel(channelName) as PresenceChannel)
+            .filter(channel => channel.subscribed)
+            .map(channel => toMembers(channel.members));
+
+        const members$ = Stream.merge(
+            this.channelResets$.map((): Member[] => []),
+            changes$
+        );
         memberStreams.set(channelName, members$);
         return members$;
     }

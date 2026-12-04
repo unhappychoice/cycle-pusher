@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const {EventEmitter} = require("node:events");
 const {test} = require("node:test");
 const {setTimeout: delay} = require("node:timers/promises");
 const Pusher = require("pusher-js");
@@ -36,7 +37,7 @@ function presenceChannel(roster, subscribed = true) {
 
 function sourceFor(channels) {
     return new MainPusherSource({
-        connection: {bind() {}},
+        connection: createConnection(),
         channels: {add: name => channels[name]},
         subscribe: name => channels[name],
         unsubscribe() {},
@@ -236,12 +237,17 @@ test("presence selectors receive snapshots and updates for their own channels", 
     assert.equal(lobby.enumerations, 1);
 });
 
-test("a presence selector reads the current roster after all listeners stop", async t => {
+test("a presence selector reads the current roster after all listeners stop", {timeout: 1000}, async t => {
     const roster = {alice: "Alice"};
     const channel = presenceChannel(roster);
     const source = sourceFor({"presence-room": channel});
     const selector = source.selectMembers("presence-room");
-    const unbind = t.mock.method(channel, "unbind_global");
+    const {promise: unbound, resolve} = Promise.withResolvers();
+    const unbindGlobal = channel.unbind_global;
+    const unbind = t.mock.method(channel, "unbind_global", listener => {
+        unbindGlobal(listener);
+        resolve();
+    });
     const first = observe(selector);
     const second = observe(source.selectMembers("presence-room"));
     first.unsubscribe();
@@ -249,10 +255,7 @@ test("a presence selector reads the current roster after all listeners stop", as
     assert.equal(unbind.mock.callCount(), 0);
 
     second.unsubscribe();
-    // xstream defers each layer's producer teardown to the next timer.
-    await delay(0);
-    await delay(0);
-    await delay(0);
+    await unbound;
     assert.equal(unbind.mock.callCount(), 1);
 
     delete roster.alice;
@@ -282,6 +285,57 @@ test("a presence selector replays its latest roster to a later listener", () => 
     assert.equal(channel.enumerations, 3);
 });
 
+["connecting", "disconnected"].forEach(state => {
+    test(`selectMembers invalidates the roster when Pusher emits ${state}`, () => {
+        const alice = {id: "alice", info: {name: "Alice"}};
+        const bob = {id: "bob", info: {name: "Bob"}};
+        const connection = createConnection();
+        let emit;
+        const channel = {
+            subscribed: true,
+            members: {members: {alice: alice.info}},
+            bind_global: listener => { emit = listener; },
+        };
+        const resetChannel = () => {
+            channel.subscribed = false;
+            channel.members.members = {};
+        };
+        connection.bind(state, resetChannel);
+        const source = new MainPusherSource({
+            connection,
+            channels: {add: () => channel},
+            allChannels: () => [channel],
+            subscribe: () => channel,
+            channel: () => channel,
+        });
+        const members$ = source.selectMembers("presence-room");
+        const independent = observe(source.selectMembers("presence-room"));
+        const first = [];
+        const second = [];
+
+        members$.addListener({next: roster => first.push(roster)});
+        assert.deepEqual(first, [[alice]]);
+
+        connection.emit(state);
+        assert.deepEqual(first, [[alice], []]);
+        assert.deepEqual(independent.values, [[alice], []]);
+        const waiting = observe(source.selectMembers("presence-room"));
+        emit(MEMBER_ADDED, bob);
+        assert.deepEqual(waiting.values, []);
+        assert.deepEqual(first, [[alice], []]);
+        members$.addListener({next: roster => second.push(roster)});
+        assert.deepEqual(second, [[]]);
+
+        channel.members.members = {bob: bob.info};
+        channel.subscribed = true;
+        emit("pusher:subscription_succeeded", channel.members);
+        assert.deepEqual(first, [[alice], [], [bob]]);
+        assert.deepEqual(second, [[], [bob]]);
+        assert.deepEqual(independent.values, [[alice], [], [bob]]);
+        assert.deepEqual(waiting.values, [[bob]]);
+    });
+});
+
 test("isolated selectMembers reads the roster from its scoped presence channel", (t) => {
     const alice = { id: "alice", info: { name: "Alice" } };
     const channelName = "presence-room1.members";
@@ -292,9 +346,9 @@ test("isolated selectMembers reads the roster from its scoped presence channel",
         unbind_global() {},
     };
     const source = new MainPusherSource({
-        connection: {bind() {}},
+        connection: createConnection(),
+        channels: { add: () => channel },
         unsubscribe() {},
-        channels: {add: () => channel},
         subscribe: name => {
             assert.equal(name, channelName);
             return channel;
@@ -351,6 +405,15 @@ test("isolated presence selectors receive join and leave events only from their 
     assert.deepEqual(joined, [alice]);
     assert.deepEqual(left, [alice]);
 });
+
+function createConnection() {
+    const events = new EventEmitter();
+    return {
+        bind: events.on.bind(events),
+        unbind: events.off.bind(events),
+        emit: events.emit.bind(events),
+    };
+}
 
 const room = "presence-room";
 

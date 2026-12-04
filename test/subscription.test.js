@@ -2,7 +2,133 @@ const assert = require("node:assert/strict");
 const {test} = require("node:test");
 const {setImmediate: nextTurn} = require("node:timers/promises");
 const Pusher = require("pusher-js");
+const Stream = require("xstream").default;
+const {makePusherDriver} = require("../dist");
 const {MainPusherSource} = require("../dist/MainPusherSource");
+
+test("a stalled AJAX authorization times out and can be retried on the same connection", (t) => {
+    const channel = "private-chat";
+    const socketId = "123.456";
+    const endpoint = "/test/channel-auth";
+    const requests = [];
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.Runtime, "createXHR", () => {
+        const xhr = {
+            open: t.mock.fn(),
+            setRequestHeader: t.mock.fn(),
+            send: t.mock.fn(),
+            abort: t.mock.fn(() => {
+                Object.assign(xhr, {readyState: 4, status: 0});
+                xhr.onreadystatechange();
+            }),
+        };
+        requests.push(xhr);
+        return xhr;
+    });
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {
+            endpoint,
+            transport: "ajax",
+            params: {static: "a b"},
+            paramsProvider: () => ({dynamic: "c&d"}),
+            headers: {"X-Static": "one"},
+            headersProvider: () => ({"X-Dynamic": "two"}),
+        },
+    })(Stream.empty());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = socketId;
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const errors = [];
+    const messages = [];
+    const errorSubscription = source.select(channel, "pusher:subscription_error")
+        .subscribe({next: error => errors.push(error)});
+    t.after(() => errorSubscription.unsubscribe());
+
+    assert.equal(requests.length, 1);
+    t.mock.timers.tick(9_999);
+    assert.deepEqual(errors, []);
+    assert.equal(requests[0].abort.mock.callCount(), 0);
+    t.mock.timers.tick(1);
+    assert.equal(requests[0].abort.mock.callCount(), 1);
+    assert.deepEqual(errors, [{type: "AuthError", error: "Channel authorization timed out"}]);
+
+    const messageSubscription = source.select(channel, "message")
+        .subscribe({next: message => messages.push(message)});
+    t.after(() => messageSubscription.unsubscribe());
+    assert.equal(requests.length, 2);
+    requests.forEach(xhr => {
+        assert.deepEqual(xhr.open.mock.calls[0].arguments, ["POST", endpoint, true]);
+        assert.deepEqual(xhr.send.mock.calls[0].arguments, [
+            `socket_id=${socketId}&channel_name=${channel}&static=a%20b&dynamic=c%26d`,
+        ]);
+        assert.deepEqual(xhr.setRequestHeader.mock.calls.map(call => call.arguments), [
+            ["Content-Type", "application/x-www-form-urlencoded"],
+            ["X-Static", "one"],
+            ["X-Dynamic", "two"],
+        ]);
+    });
+
+    finishAuthorization(requests[0], "test-key:expired");
+    assert.equal(sendEvent.mock.callCount(), 0);
+    assert.equal(pusher.channel(channel).subscriptionPending, true);
+    finishAuthorization(requests[1], "test-key:retry");
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth: "test-key:retry", channel, channel_data: undefined}],
+    ]);
+    pusher.connection.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    const data = {text: "hello"};
+    pusher.connection.emit("message", {channel, event: "message", data});
+    t.mock.timers.tick(10_000);
+    assert.equal(pusher.connection.state, "connected");
+    assert.equal(pusher.channel(channel).subscribed, true);
+    assert.deepEqual(messages, [data]);
+    assert.equal(errors.length, 1);
+    assert.equal(requests[0].abort.mock.callCount(), 1);
+    assert.equal(requests[1].abort.mock.callCount(), 0);
+});
+
+function finishAuthorization(xhr, auth) {
+    Object.assign(xhr, {readyState: 4, status: 200, responseText: JSON.stringify({auth})});
+    xhr.onreadystatechange();
+}
+
+test("custom authorization ignores late results and clears timers after synchronous errors", (t) => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const failure = new Error("Custom authorization failed");
+    const customHandler = t.mock.fn(() => { throw failure; });
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+    const params = {channelName: "private-chat", socketId: pusher.connection.socket_id};
+    const callback = t.mock.fn();
+    const authorize = pusher.config.channelAuthorizer;
+
+    assert.throws(() => authorize(params, callback), error => error === failure);
+    t.mock.timers.tick(10_000);
+    assert.equal(callback.mock.callCount(), 0);
+
+    customHandler.mock.mockImplementation(() => {});
+    authorize(params, callback);
+    t.mock.timers.tick(10_000);
+    assert.equal(callback.mock.callCount(), 1);
+    const [error, data] = callback.mock.calls[0].arguments;
+    assert.equal(error.message, "Channel authorization timed out");
+    assert.equal(data, null);
+
+    const [receivedParams, complete] = customHandler.mock.calls[1].arguments;
+    assert.deepEqual(receivedParams, params);
+    complete(null, {auth: "test-key:late"});
+    assert.equal(callback.mock.callCount(), 1);
+});
 
 test("a selector started by a subscription error listener retries authorization", {timeout: 1000}, async (t) => {
     const channelName = "private-chat";

@@ -24,7 +24,8 @@ This guide describes the source in this repository.
   has only been used to receive events.
 - **Presence rosters.** `selectMembers` reads the Pusher presence channel's roster
   if the channel is already subscribed and updates it on subscription success,
-  member joins, and member departures. Active roster selectors share one
+  member joins, and member departures. The roster clears when Pusher starts
+  reconnecting or disconnects. Active roster selectors share one
   conversion per update and each selector receives its own copy.
   [`src/members.ts`](../src/members.ts) defines those events and converts the roster
   to an array of `{id, info}` objects.

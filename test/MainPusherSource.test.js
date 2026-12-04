@@ -39,7 +39,7 @@ function makeSource() {
         return channel;
     };
     const source = new MainPusherSource({
-        connection: {bind() {}},
+        connection: {bind() {}, unbind() {}},
         channels: {add},
         subscribe: add,
         unsubscribe: name => channels.delete(name),
@@ -260,6 +260,7 @@ test("delivers presence events to roster and event selectors in listener order",
 
         const room = channels.get(name);
         const alice = { id: "alice", info: { name: "Alice" } };
+        room.subscribed = true;
         room.members.members.alice = alice.info;
         room.emit("pusher:member_added", alice);
 

@@ -17,6 +17,7 @@ test("receives matching events and sends only valid client events to the selecte
 
     t.mock.module("pusher-js", {
         defaultExport: class {
+            config = {};
             connection = {bind() {}};
             channels = {add: name => channels.get(name)};
 

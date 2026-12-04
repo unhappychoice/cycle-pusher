@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const {EventEmitter} = require("node:events");
 const {test} = require("node:test");
 const {setImmediate, setTimeout} = require("node:timers/promises");
 const {run} = require("@cycle/run");
@@ -37,9 +38,15 @@ class FakeChannel {
 }
 
 class FakePusher {
+    config = {};
     static instances = [];
     static isReady = true;
-    connection = {state: "connected", bind() {}, unbind() {}};
+    connectionEvents = new EventEmitter();
+    connection = {
+        state: "connected",
+        bind: this.connectionEvents.on.bind(this.connectionEvents),
+        unbind: this.connectionEvents.off.bind(this.connectionEvents),
+    };
     channelMap = new Map();
     channels = {add: name => this.addChannel(name)};
     disconnectCount = 0;
@@ -68,6 +75,7 @@ class FakePusher {
     disconnect() {
         this.disconnectCount++;
         this.connection.state = "disconnected";
+        this.connectionEvents.emit("disconnected");
     }
 }
 
@@ -162,6 +170,7 @@ test("disposal during dispatch completes every active selector and stops deliver
         complete: () => completed.push("second"),
     });
     source.selectMembers("presence-room").addListener({
+        next: value => received.push(value),
         complete: () => completed.push("members"),
     });
     source.selectMemberAdded("presence-room").addListener({
@@ -172,6 +181,7 @@ test("disposal during dispatch completes every active selector and stops deliver
 
     assert.deepEqual(received, []);
     assert.deepEqual(completed.sort(), ["first", "member added", "members", "second"]);
+    assert.deepEqual(socket.connectionEvents.eventNames(), []);
     assert.equal(socket.disconnectCount, 1);
     await Promise.resolve();
     assert.equal(FakePusher.instances.includes(socket), false);

@@ -23,7 +23,7 @@ function createPusher() {
         return channels.get(name);
     };
     return {
-        connection: { bind() {} },
+        connection: { bind() {}, unbind() {} },
         channels: { add },
         channel: name => channels.get(name),
         subscribe: add,
@@ -319,13 +319,19 @@ test("outbound use retains the channel after receive teardown", async () => {
     await flushStops();
 });
 
-test("outbound-only channels have no receive binding and presence listeners get the current snapshot", async () => {
+test("outbound-only channels have no receive binding and presence listeners get the current snapshot", {timeout: 1000}, async t => {
     const pusher = createPusher();
     const source = new MainPusherSource(pusher);
     const members$ = source.selectMembers("presence-room");
     assert.equal(pusher.channel("presence-room"), undefined);
 
     const channel = pusher.subscribe("presence-room");
+    const unbind = channel.unbind_global;
+    let stop;
+    t.mock.method(channel, "unbind_global", callback => {
+        unbind(callback);
+        stop.resolve();
+    });
     source.retainChannel("presence-room");
     assert.equal(channel.callbacks.size, 0);
     channel.subscribed = true;
@@ -341,17 +347,19 @@ test("outbound-only channels have no receive binding and presence listeners get 
     assert.deepEqual(members.values, [[alice], [alice, bob]]);
     assert.deepEqual(joined.values, [bob]);
 
+    stop = Promise.withResolvers();
     members.stop();
     joined.stop();
-    await flushStops();
+    await stop.promise;
     assert.equal(channel.callbacks.size, 0);
 
     delete channel.members.members.alice;
     const restarted = listen(members$);
     assert.deepEqual(restarted.values, [[bob]]);
     assert.equal(channel.callbacks.size, 1);
+    stop = Promise.withResolvers();
     restarted.stop();
-    await flushStops();
+    await stop.promise;
     assert.equal(channel.callbacks.size, 0);
 });
 
