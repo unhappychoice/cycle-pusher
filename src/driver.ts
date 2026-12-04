@@ -11,7 +11,7 @@ export const makePusherDriver = (
     onSendFailure?: (failure: SendFailure) => void
 ): Driver<Stream<PayloadInput>, PusherSource> => {
     const socket = new Pusher(app_key, configuration);
-    socket.config.channelAuthorizer = withChannelAuthorizationTimeout(socket);
+    socket.config.channelAuthorizer = withChannelAuthorizationTimeout(socket, configuration);
 
     return (payload$: Stream<PayloadInput>): PusherSource => {
         payload$.subscribe({

@@ -1,29 +1,89 @@
-import Pusher from "pusher-js";
+import Pusher, {Options} from "pusher-js";
 
 type ChannelAuthorizer = Pusher["config"]["channelAuthorizer"];
+type AjaxTransport = ReturnType<typeof Pusher.Runtime.getAuthorizers>["ajax"];
+type AjaxOptions = Parameters<AjaxTransport>[2];
+type AuthorizationRequest = {abort(): void};
+type AuthorizationCallback = Parameters<ChannelAuthorizer>[1];
+
 const AUTHORIZATION_TIMEOUT_MS = 10_000;
 
-export const withChannelAuthorizationTimeout = (socket: Pusher): ChannelAuthorizer => {
+export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options): ChannelAuthorizer => {
     const {channelAuthorizer} = socket.config;
+    const ajaxOptions = getAjaxOptions(options);
     return (params, callback) => {
         let settled = false;
-        const finish: typeof callback = (error, data) => {
+        let request: AuthorizationRequest | undefined;
+        const finish = (
+            error: Parameters<AuthorizationCallback>[0],
+            data: Parameters<AuthorizationCallback>[1],
+            expired = false
+        ) => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
-            const {state, socket_id} = socket.connection;
-            if (state === "connected" && socket_id === params.socketId) callback(error, data);
+            try {
+                if (expired) request?.abort();
+            } finally {
+                const {state, socket_id} = socket.connection;
+                if (state === "connected" && socket_id === params.socketId) callback(error, data);
+            }
         };
         const timer = setTimeout(
-            () => finish(new Error("Channel authorization timed out"), null),
+            () => finish(new Error("Channel authorization timed out"), null, true),
             AUTHORIZATION_TIMEOUT_MS
         );
+        const onResult: AuthorizationCallback = (error, data) => finish(error, data);
         try {
-            channelAuthorizer(params, finish);
+            if (ajaxOptions) {
+                request = authorizeAjax(ajaxOptions, params, onResult);
+            } else {
+                channelAuthorizer(params, onResult);
+            }
         } catch (error) {
             settled = true;
             clearTimeout(timer);
             throw error;
         }
     };
+};
+
+const getAjaxOptions = (options: Options): AjaxOptions | undefined => {
+    if ("channelAuthorization" in options) {
+        const auth = options.channelAuthorization;
+        if (auth && "customHandler" in auth && auth.customHandler != null) return;
+        const configured = {endpoint: "/pusher/auth", transport: "ajax" as const, ...auth};
+        return configured.transport === "ajax" ? configured : undefined;
+    }
+
+    if ("authorizer" in options || (options.authTransport && options.authTransport !== "ajax")) return;
+    const {params, headers} = options.auth ?? {};
+    return {endpoint: options.authEndpoint || "/pusher/auth", transport: "ajax", params, headers};
+};
+
+const authorizeAjax = (
+    options: AjaxOptions,
+    params: Parameters<ChannelAuthorizer>[0],
+    callback: Parameters<ChannelAuthorizer>[1]
+): AuthorizationRequest | undefined => {
+    const query = [
+        ["socket_id", params.socketId],
+        ["channel_name", params.channelName],
+        ...paramEntries(options.params),
+        ...paramEntries(options.paramsProvider?.())
+    ]
+        .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
+        .join("&");
+    const runtime = Pusher.Runtime;
+    // Pusher 8's AJAX transport returns the XHR even though the shared transport type returns void.
+    const ajax = runtime.getAuthorizers().ajax as (
+        ...args: Parameters<AjaxTransport>
+    ) => AuthorizationRequest | undefined;
+    return ajax(runtime, query, options, "channel-authorization" as Parameters<AjaxTransport>[3], callback);
+};
+
+const paramEntries = (params?: Record<string, string>): [string, string][] => {
+    const entries: [string, string][] = [];
+    for (const key in params) entries.push([key, params[key]]);
+    return entries;
 };

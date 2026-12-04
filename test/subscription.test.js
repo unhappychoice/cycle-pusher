@@ -13,14 +13,29 @@ test("a stalled AJAX authorization times out and can be retried on the same conn
     const requests = [];
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.Runtime, "createXHR", () => {
-        const xhr = {open: t.mock.fn(), setRequestHeader() {}, send: t.mock.fn()};
+        const xhr = {
+            open: t.mock.fn(),
+            setRequestHeader: t.mock.fn(),
+            send: t.mock.fn(),
+            abort: t.mock.fn(() => {
+                Object.assign(xhr, {readyState: 4, status: 0});
+                xhr.onreadystatechange();
+            }),
+        };
         requests.push(xhr);
         return xhr;
     });
     t.mock.method(Pusher.prototype, "connect", () => {});
     const source = makePusherDriver("test-key", {
         cluster: "test",
-        channelAuthorization: {endpoint, transport: "ajax"},
+        channelAuthorization: {
+            endpoint,
+            transport: "ajax",
+            params: {static: "a b"},
+            paramsProvider: () => ({dynamic: "c&d"}),
+            headers: {"X-Static": "one"},
+            headersProvider: () => ({"X-Dynamic": "two"}),
+        },
     })(Stream.empty());
     const pusher = Pusher.instances.at(-1);
     pusher.connection.state = "connected";
@@ -35,7 +50,9 @@ test("a stalled AJAX authorization times out and can be retried on the same conn
     assert.equal(requests.length, 1);
     t.mock.timers.tick(9_999);
     assert.deepEqual(errors, []);
+    assert.equal(requests[0].abort.mock.callCount(), 0);
     t.mock.timers.tick(1);
+    assert.equal(requests[0].abort.mock.callCount(), 1);
     assert.deepEqual(errors, [{type: "AuthError", error: "Channel authorization timed out"}]);
 
     const messageSubscription = source.select(channel, "message")
@@ -44,7 +61,14 @@ test("a stalled AJAX authorization times out and can be retried on the same conn
     assert.equal(requests.length, 2);
     requests.forEach(xhr => {
         assert.deepEqual(xhr.open.mock.calls[0].arguments, ["POST", endpoint, true]);
-        assert.deepEqual(xhr.send.mock.calls[0].arguments, [`socket_id=${socketId}&channel_name=${channel}`]);
+        assert.deepEqual(xhr.send.mock.calls[0].arguments, [
+            `socket_id=${socketId}&channel_name=${channel}&static=a%20b&dynamic=c%26d`,
+        ]);
+        assert.deepEqual(xhr.setRequestHeader.mock.calls.map(call => call.arguments), [
+            ["Content-Type", "application/x-www-form-urlencoded"],
+            ["X-Static", "one"],
+            ["X-Dynamic", "two"],
+        ]);
     });
 
     finishAuthorization(requests[0], "test-key:expired");
@@ -62,6 +86,8 @@ test("a stalled AJAX authorization times out and can be retried on the same conn
     assert.equal(pusher.channel(channel).subscribed, true);
     assert.deepEqual(messages, [data]);
     assert.equal(errors.length, 1);
+    assert.equal(requests[0].abort.mock.callCount(), 1);
+    assert.equal(requests[1].abort.mock.callCount(), 0);
 });
 
 function finishAuthorization(xhr, auth) {
