@@ -11,7 +11,18 @@ const Stream = require('xstream').default;
 test('sends from a subscribed client and displays the event in another client', async () => {
     const clients = [];
     class FakePusher {
-        connection = {state: "connecting", bind() {}};
+        static instances = [];
+        static isReady = true;
+        connection = {state: 'connecting', bind() {}, unbind() {}};
+
+        constructor() {
+            FakePusher.instances.push(this);
+        }
+
+        disconnect() {
+            this.subscription.subscribed = false;
+            this.connection.state = 'disconnected';
+        }
         channels = {add: channelName => this.addChannel(channelName)};
 
         subscribe(channelName) {
@@ -25,6 +36,9 @@ test('sends from a subscribed client and displays the event in another client', 
             if (this.subscription) return this.subscription;
             this.subscription = {
                 bind_global: listener => { this.receive = listener; },
+                unbind_global: listener => {
+                    if (this.receive === listener) this.receive = undefined;
+                },
                 trigger: (eventName, data) => {
                     assert.ok(this.subscription.subscribed);
                     assert.equal(eventName, 'client-event1');
@@ -106,4 +120,11 @@ test('sends from a subscribed client and displays the event in another client', 
         sender.dispose();
         receiver.dispose();
     }
+
+    await Promise.resolve();
+    assert.deepEqual(FakePusher.instances, []);
+    clients.forEach(client => {
+        assert.equal(client.connection.state, 'disconnected');
+        assert.equal(client.receive, undefined);
+    });
 });

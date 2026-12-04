@@ -143,12 +143,13 @@ test("the driver sends a scoped payload after nullish sink emissions", (t) => {
 
     const {makePusherDriver} = require("../dist");
     const driver = makePusherDriver("test-key", {cluster: "test"});
-    const source = driver(Stream.empty());
+    const sink = Stream.create();
+    const source = driver(sink);
     source.select("private-room1.messages", "client-new");
 
     const data = {text: "hello"};
-    const sink = Stream.of(null, undefined, {channelName: "private-messages", eventName: "client-new", data});
-    driver(source.isolateSink(sink, "room1"));
+    const payload$ = Stream.of(null, undefined, {channelName: "private-messages", eventName: "client-new", data});
+    source.isolateSink(payload$, "room1").addListener({next: payload => sink.shamefullySendNext(payload)});
 
     assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [["client-new", data]]);
 });

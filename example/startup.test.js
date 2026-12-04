@@ -5,6 +5,7 @@ const {join} = require('node:path');
 const {test} = require('node:test');
 const {runInNewContext} = require('node:vm');
 const {transformSync} = require('esbuild');
+const {default: Stream} = require('xstream');
 
 const requireFromDriver = createRequire(require.resolve('cycle-pusher'));
 const Pusher = requireFromDriver('pusher-js');
@@ -17,7 +18,12 @@ test('the example enters Pusher connection setup with its app key and cluster', 
   const {code} = transformSync(source, {loader: 'ts', format: 'cjs'});
   const modules = {
     '@cycle/dom': {makeDOMDriver: () => {}},
-    '@cycle/run': {run: () => {}},
+    '@cycle/run': {
+      run: (_main, drivers) => {
+        const source = drivers.pusher(Stream.never());
+        t.after(() => source.dispose());
+      },
+    },
   };
 
   runInNewContext(code, {require: (name) => modules[name] ?? require(name)});

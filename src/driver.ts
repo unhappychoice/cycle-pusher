@@ -11,26 +11,28 @@ export const makePusherDriver = (
     configuration: Options,
     onSendFailure?: (failure: SendFailure) => void
 ): Driver<Stream<PayloadInput>, PusherSource> => {
-    const socket = new Pusher(app_key, configuration);
     const reportSendFailure = onSendFailure
         ? (failure: SendFailure) => notifySendFailure(onSendFailure, failure)
         : undefined;
 
     return (payload$: Stream<PayloadInput>): PusherSource => {
+        const socket = new Pusher(app_key, configuration);
         const source = new MainPusherSource(socket, reportSendFailure);
-        payload$.subscribe({
-            next: payload => {
-                if (!payload) return;
-                const {eventName} = payload;
-                if (typeof eventName !== "string" || !eventName.startsWith("client-")) {
-                    reportSendFailure?.({payload, reason: "invalid-event-name"});
-                    return;
-                }
-                source.send(payload);
-            },
-            error: () => {},
-            complete: () => {}
-        });
+        source.attachSink(
+            payload$.subscribe({
+                next: payload => {
+                    if (!payload) return;
+                    const {eventName} = payload;
+                    if (typeof eventName !== "string" || !eventName.startsWith("client-")) {
+                        reportSendFailure?.({payload, reason: "invalid-event-name"});
+                        return;
+                    }
+                    source.send(payload);
+                },
+                error: () => {},
+                complete: () => {}
+            })
+        );
         return source;
     };
 };
