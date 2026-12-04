@@ -10,7 +10,6 @@ import {
     toMember,
     toMembers
 } from "./members";
-import {sendWhenSubscribed, trigger, waitsForSubscription} from "./outbound";
 
 const channelStateByConnection = new WeakMap<Pusher, ChannelState>();
 
@@ -30,7 +29,6 @@ export class MainPusherSource implements PusherSource {
             receivers: new Map(),
             memberStreams: new Map(),
             outboundChannels: new Set(),
-            selectedChannels: new Set(),
             cancelledChannels: new WeakSet()
         };
         channelStateByConnection.set(pusher, this.channelState);
@@ -46,7 +44,6 @@ export class MainPusherSource implements PusherSource {
             );
         }
 
-        this.channelState.selectedChannels.add(channelName);
         const events$ = this.selectEvents(channelName, [eventName]);
         return isMemberEvent(eventName) ? events$.map(toMember) : events$;
     }
@@ -54,7 +51,6 @@ export class MainPusherSource implements PusherSource {
     public selectMembers(channelName: string): Stream<Member[]> {
         this.requirePresenceChannel(channelName);
 
-        this.channelState.selectedChannels.add(channelName);
         const members$ = this.channelMembers(channelName);
         let rosterListener: Listener<Member[]>;
         return Stream.createWithMemory<Member[]>({
@@ -72,6 +68,7 @@ export class MainPusherSource implements PusherSource {
                     complete: () => listener.complete()
                 };
                 members$.addListener(rosterListener);
+                if (emitted) return;
                 if (this.subscribe(channelName, listener) && !emitted) {
                     this.emitInitialMembers(channelName, listener);
                 }
@@ -98,33 +95,22 @@ export class MainPusherSource implements PusherSource {
         return isolatePusherSource(source, scope);
     }
 
-    public send(payload: PayloadInput, report?: (failure: SendFailure) => void): SendFailure | undefined {
-        const {channelName, eventName} = payload;
+    public send(payload: PayloadInput): SendFailure | undefined {
+        const {eventName} = payload;
         if (typeof eventName !== "string" || !eventName.startsWith("client-")) {
             return {payload, reason: "invalid-event-name"};
         }
 
-        const wait = waitsForSubscription(payload);
-        const selected = this.channelState.selectedChannels.has(channelName);
-        try {
-            let channel = this.pusher.channel(channelName);
-            if ((!channel || channel.subscriptionCancelled) && selected) {
-                // Install send callbacks before authorization can complete synchronously.
-                channel = wait
-                    ? this.pusher.channels.add(channelName, this.pusher)
-                    : this.pusher.subscribe(channelName);
-            }
-            if (
-                typeof channel?.trigger !== "function" ||
-                (channel.subscriptionCancelled && !(wait && selected))
-            ) {
-                return {payload, reason: "channel-not-found"};
-            }
+        const channel = this.pusher.channel(payload.channelName);
+        if (typeof channel?.trigger !== "function" || channel.subscriptionCancelled) {
+            return {payload, reason: "channel-not-found"};
+        }
 
-            this.channelState.outboundChannels.add(channelName);
-            return wait
-                ? sendWhenSubscribed(this.pusher, channel, payload, report)
-                : trigger(channel, payload);
+        this.channelState.outboundChannels.add(payload.channelName);
+        try {
+            return channel.trigger(eventName, payload.data) === false
+                ? {payload, reason: "trigger-rejected"}
+                : undefined;
         } catch (error) {
             return {payload, reason: "trigger-error", error};
         }
@@ -159,7 +145,13 @@ export class MainPusherSource implements PusherSource {
         return Stream.create({
             start: listener => {
                 activeListener = listener;
-                const events = this.bindChannel(channelName).events;
+                let events: ChannelListeners;
+                try {
+                    events = this.bindChannel(channelName).events;
+                } catch (error) {
+                    listener.error(error);
+                    return;
+                }
                 eventNames.forEach(eventName => {
                     const listeners = events.get(eventName) ?? [];
                     events.set(eventName, [...listeners, listener]);
@@ -206,6 +198,7 @@ export class MainPusherSource implements PusherSource {
         if (existing) return existing;
 
         const channel = this.pusher.channels.add(channelName, this.pusher);
+        if (channel.subscriptionCancelled) channel.reinstateSubscription();
 
         const events: ChannelListeners = new Map();
         const callback = (eventName: string, data: any) => {
@@ -213,8 +206,8 @@ export class MainPusherSource implements PusherSource {
             if (listeners) listeners.forEach(listener => listener.next(data));
         };
         const receiver = {events, unbind: () => channel.unbind_global(callback)};
-        receivers.set(channelName, receiver);
         channel.bind_global(callback);
+        receivers.set(channelName, receiver);
         return receiver;
     }
 
@@ -256,8 +249,13 @@ export class MainPusherSource implements PusherSource {
 
     private removeCancelledChannels(): void {
         // Pusher resets pending subscriptions before these connection callbacks run.
+        const {cancelledChannels, receivers} = this.channelState;
         this.pusher.allChannels().forEach(channel => {
-            if (this.channelState.cancelledChannels.has(channel) && channel.subscriptionCancelled) {
+            if (
+                cancelledChannels.has(channel) &&
+                channel.subscriptionCancelled &&
+                !receivers.has(channel.name)
+            ) {
                 this.pusher.unsubscribe(channel.name);
             }
         });
@@ -268,7 +266,6 @@ interface ChannelState {
     receivers: Map<string, ChannelReceivers>;
     memberStreams: Map<string, Stream<Member[]>>;
     outboundChannels: Set<string>;
-    selectedChannels: Set<string>;
     cancelledChannels: WeakSet<ReturnType<Pusher["channel"]>>;
 }
 

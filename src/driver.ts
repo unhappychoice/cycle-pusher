@@ -16,7 +16,7 @@ export const makePusherDriver = (
         payload$.subscribe({
             next: payload => {
                 if (!payload) return;
-                const failure = source.send(payload, onSendFailure);
+                const failure = source.send(payload);
                 if (failure) onSendFailure?.(failure);
             },
             error: () => {},
