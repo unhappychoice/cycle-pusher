@@ -7,11 +7,12 @@ This guide describes the source in this repository.
 ## Follow an event through the driver
 
 - **Outgoing events.** [`src/driver.ts`](../src/driver.ts) creates the Pusher client
-  from the app key and options, then forwards sink payloads to `MainPusherSource`.
-  The source queues payloads for registered channels until their subscriptions
-  succeed, then passes `eventName` and `data` to the channel's `trigger` method.
-  `selectSendErrors` exposes send failures by channel. The optional
-  `onSendFailure` callback receives missing-channel and trigger failures.
+  from the app key and options, validates that outgoing event names start with
+  `client-`, and forwards valid payloads to `MainPusherSource`. The source queues
+  payloads for registered channels until their subscriptions succeed, then passes
+  `eventName` and `data` to the channel's `trigger` method. `selectSendErrors` exposes
+  send failures by channel. The optional `onSendFailure` callback receives invalid
+  event name, missing-channel, and trigger failures.
 - **Incoming events.** The driver returns a
   [`MainPusherSource`](../src/MainPusherSource.ts) backed by the same client.
   Each selector requests a Pusher subscription, so a new selector can retry

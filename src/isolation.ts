@@ -10,11 +10,11 @@ export const isolatePusherSource = (source: PusherSource, scope: string): Pusher
 
 class ScopedPusherSource implements PusherSource {
     private source: PusherSource;
-    private scope: string;
+    private scoped: (channelName: string) => string;
 
     constructor(source: PusherSource, scope: string) {
         this.source = source;
-        this.scope = scope;
+        this.scoped = scopeChannelName(scope);
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
@@ -43,9 +43,5 @@ class ScopedPusherSource implements PusherSource {
 
     public isolateSource(source: PusherSource, scope: string): PusherSource {
         return isolatePusherSource(source, scope);
-    }
-
-    private scoped(channelName: string): string {
-        return scopeChannelName(this.scope)(channelName);
     }
 }

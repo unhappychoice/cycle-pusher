@@ -15,7 +15,13 @@ export const makePusherDriver = (
         const source = new MainPusherSource(socket, onSendFailure);
         payload$.subscribe({
             next: payload => {
-                if (payload) source.send(payload);
+                if (!payload) return;
+                const {eventName} = payload;
+                if (typeof eventName !== "string" || !eventName.startsWith("client-")) {
+                    onSendFailure?.({payload, reason: "invalid-event-name"});
+                    return;
+                }
+                source.send(payload);
             },
             error: () => {},
             complete: () => {}
