@@ -6,10 +6,8 @@ const {MainPusherSource} = require("../dist/MainPusherSource");
 const setup = () => {
     const subscriptions = [];
     const source = new MainPusherSource({
-        subscribe(channelName) {
-            subscriptions.push(channelName);
-            return {bind_global() {}};
-        }
+        channels: {add: () => ({bind_global() {}})},
+        subscribe: channelName => subscriptions.push(channelName)
     });
     return {source, subscriptions};
 };
@@ -57,8 +55,11 @@ const typeChange = /Isolation scope .* changes the channel type/;
 });
 
 test("isolation scopes selected channels and outgoing payloads", (t) => {
-    const subscribe = t.mock.fn(() => ({bind_global() {}}));
-    const source = new MainPusherSource({subscribe});
+    const subscribe = t.mock.fn();
+    const source = new MainPusherSource({
+        channels: {add: () => ({bind_global() {}})},
+        subscribe
+    });
     const isolated = source.isolateSource(source, "room1");
 
     isolated.select("messages", "new");
@@ -82,9 +83,9 @@ const dottedScopeError = /Pusher isolation scopes must not contain dots/;
 test("source isolation rejects a literal dotted scope and preserves nested channel names", () => {
     const subscriptions = [];
     const source = new MainPusherSource({
+        channels: {add: () => ({bind_global() {}})},
         subscribe(channelName) {
             subscriptions.push(channelName);
-            return {bind_global() {}};
         }
     });
 
@@ -122,10 +123,13 @@ test("the driver sends a scoped payload after nullish sink emissions", (t) => {
     t.mock.module("pusher-js", {
         defaultExport: class {
             config = {};
-
-            subscribe(name) {
+            channels = {add(name) {
                 channels.set(name, channel);
                 return channel;
+            }};
+
+            subscribe(name) {
+                return channels.get(name);
             }
 
             channel(name) {
