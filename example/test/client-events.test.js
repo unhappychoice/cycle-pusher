@@ -1,0 +1,113 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const {setImmediate: flushStreams} = require('node:timers/promises');
+const {runInNewContext} = require('node:vm');
+const {buildSync} = require('esbuild');
+global.window = {};
+const DOM = require('@cycle/dom');
+delete global.window;
+const Stream = require('xstream').default;
+
+test('sends from a subscribed client and displays the event in another client', async () => {
+    const clients = [];
+    class FakePusher {
+        connection = {bind() {}};
+        channels = {add: channelName => this.addChannel(channelName)};
+
+        addChannel(channelName) {
+            assert.equal(channelName, 'private-channel1');
+            if (this.subscription) return this.subscription;
+            this.subscription = {
+                bind_global: listener => { this.receive = listener; },
+                unbind_global: () => { this.receive = undefined; },
+                trigger: (eventName, data) => {
+                    assert.ok(this.subscribed);
+                    assert.equal(eventName, 'client-event1');
+                    clients.filter(client => client !== this && client.subscribed)
+                        .forEach(client => client.receive(eventName, data));
+                }
+            };
+            clients.push(this);
+            return this.subscription;
+        }
+
+        subscribe(channelName) {
+            return this.addChannel(channelName);
+        }
+
+        unsubscribe() {
+            this.subscription = undefined;
+            this.subscribed = false;
+        }
+
+        channel() {
+            return this.subscription;
+        }
+
+        confirmSubscription() {
+            this.subscribed = true;
+            this.receive('pusher:subscription_succeeded', {});
+        }
+    }
+
+    const [{text: bundle}] = buildSync({
+        entryPoints: ['src/index.ts'],
+        bundle: true,
+        write: false,
+        platform: 'node',
+        external: ['@cycle/dom', '@cycle/run', 'pusher-js', 'xstream']
+    }).outputFiles;
+
+    const startClient = () => {
+        const clicks = Stream.create();
+        let view;
+        let dispose;
+        runInNewContext(bundle, {
+            require(name) {
+                if (name === 'pusher-js') return FakePusher;
+                if (name === '@cycle/run') {
+                    return {run: (main, drivers) => { dispose = require(name).run(main, drivers); }};
+                }
+                if (name === '@cycle/dom') {
+                    return {...DOM, makeDOMDriver: () => vdom$ => {
+                        vdom$.addListener({next: node => { view = node; }});
+                        return {select: () => ({events: () => clicks})};
+                    }};
+                }
+                return require(name);
+            }
+        });
+        return {
+            click: () => clicks.shamefullySendNext({}),
+            disabled: () => view.children[0].data.props.disabled,
+            message: () => view.children[1].text,
+            dispose
+        };
+    };
+
+    const receiver = startClient();
+    const sender = startClient();
+    try {
+        const waiting = 'Waiting for a message from another client';
+        clients[0].confirmSubscription();
+        await flushStreams();
+        assert.equal(sender.disabled(), true);
+        sender.click();
+        await flushStreams();
+        assert.equal(receiver.message(), waiting);
+
+        clients[1].confirmSubscription();
+        await flushStreams();
+        assert.equal(sender.disabled(), false);
+        assert.equal(receiver.disabled(), false);
+        assert.equal(receiver.message(), waiting);
+
+        sender.click();
+        await flushStreams();
+        assert.equal(receiver.message(), '{"key":"value"}');
+        assert.equal(sender.message(), waiting);
+    } finally {
+        sender.dispose();
+        receiver.dispose();
+    }
+});

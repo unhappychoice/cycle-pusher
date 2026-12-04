@@ -359,3 +359,38 @@ test("outbound-only channels have no receive binding and presence listeners get 
     await flushStops();
     assert.equal(channel.callbacks.size, 0);
 });
+
+test("an authorization error listener can start a fresh subscription and send after it succeeds", t => {
+    const connect = t.mock.method(Pusher.prototype, "connect", () => {});
+    const authorize = t.mock.fn();
+    const outgoing$ = Stream.create();
+    const onSendFailure = t.mock.fn();
+    const source = makePusherDriver("test", {
+        cluster: "mt1",
+        channelAuthorization: {customHandler: authorize}
+    }, onSendFailure)(outgoing$);
+    const pusher = connect.mock.calls[0].this;
+    pusher.connection.state = "connected";
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const channelName = "private-room";
+    const payload = {channelName, eventName: "client-message", data: "retried"};
+    const errors = source.select(channelName, "pusher:subscription_error").subscribe({
+        next: () => {
+            const retry = source.select(channelName, "pusher:subscription_succeeded").take(1)
+                .subscribe({next: () => outgoing$.shamefullySendNext(payload)});
+            t.after(() => retry.unsubscribe());
+        }
+    });
+    t.after(() => errors.unsubscribe());
+
+    authorize.mock.calls[0].arguments[1](new Error("First authorization failed"), null);
+    assert.equal(authorize.mock.callCount(), 2);
+    authorize.mock.calls[1].arguments[1](null, {auth: "test"});
+    pusher.channel(channelName).handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth: "test", channel: channelName, channel_data: undefined}],
+        [payload.eventName, payload.data, channelName]
+    ]);
+    assert.equal(onSendFailure.mock.callCount(), 0);
+});

@@ -1,6 +1,6 @@
-import Pusher, {PresenceChannel} from "pusher-js";
+import Pusher, {Channel, PresenceChannel} from "pusher-js";
 import Stream, {Listener} from "xstream";
-import {Member, PayloadInput, PusherSource} from "./interfaces";
+import {EventWithMetadata, Member, PayloadInput, PusherSource} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {
     isMemberEvent,
@@ -29,7 +29,7 @@ export class MainPusherSource implements PusherSource {
             receivers: new Map(),
             memberStreams: new Map(),
             outboundChannels: new Set(),
-            cancelledChannels: new WeakSet()
+            cancelledChannels: new WeakMap()
         };
         channelStateByConnection.set(pusher, this.channelState);
         const cleanup = () => this.removeCancelledChannels();
@@ -38,14 +38,29 @@ export class MainPusherSource implements PusherSource {
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
-        if (channelName in Object.prototype) {
-            throw new Error(
-                `Invalid channel name "${channelName}": it conflicts with an inherited property.`
-            );
-        }
-
+        this.requireChannelName(channelName);
         const events$ = this.selectEvents(channelName, [eventName]);
         return isMemberEvent(eventName) ? events$.map(toMember) : events$;
+    }
+
+    public selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata> {
+        this.requireChannelName(channelName);
+        if (channelName.startsWith("private-encrypted-")) {
+            // Pusher's event-specific callbacks omit falsy decrypted data.
+            return this.selectEvents(channelName, [eventName]).map(data => ({data, metadata: {}}));
+        }
+
+        return this.listenToChannel(channelName, (receiver, listener) => {
+            const {channel, metadataEvents} = receiver;
+            return this.addListener(metadataEvents, eventName, listener, emit => {
+                const callback = (data: any, metadata?: EventWithMetadata["metadata"]) => {
+                    const userId = metadata?.user_id;
+                    emit({data, metadata: userId === undefined ? {} : {user_id: userId}});
+                };
+                channel.bind(eventName, callback);
+                return () => channel.unbind(eventName, callback);
+            });
+        });
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
@@ -113,6 +128,14 @@ export class MainPusherSource implements PusherSource {
         return members$;
     }
 
+    private requireChannelName(channelName: string): void {
+        if (channelName in Object.prototype) {
+            throw new Error(
+                `Invalid channel name "${channelName}": it conflicts with an inherited property.`
+            );
+        }
+    }
+
     private requirePresenceChannel(channelName: string): void {
         if (!channelName.startsWith("presence-")) {
             throw new Error(`Cannot select members of "${channelName}". A presence channel is required.`);
@@ -124,31 +147,80 @@ export class MainPusherSource implements PusherSource {
         eventNames: readonly string[],
         subscribeOnStart = true
     ): Stream<any> {
-        let activeListener: Listener<any>;
+        return this.listenToChannel(
+            channelName,
+            (receiver, listener) => {
+                this.bindGlobal(receiver);
+                const remove = eventNames.map(eventName =>
+                    this.addListener(receiver.events, eventName, listener)
+                );
+                return () => {
+                    remove.forEach(detach => detach());
+                    if (receiver.events.size === 0) {
+                        receiver.unbindGlobal?.();
+                        receiver.unbindGlobal = undefined;
+                    }
+                };
+            },
+            subscribeOnStart
+        );
+    }
+
+    private listenToChannel<T>(
+        channelName: string,
+        attach: (receiver: ChannelReceivers, listener: Listener<T>) => () => void,
+        subscribeOnStart = true
+    ): Stream<T> {
+        let detach: (() => void) | undefined;
         return Stream.create({
             start: listener => {
-                activeListener = listener;
-                let events: ChannelListeners;
+                let receiver: ChannelReceivers;
                 try {
-                    events = this.bindChannel(channelName).events;
+                    receiver = this.getReceiver(channelName);
                 } catch (error) {
                     listener.error(error);
                     return;
                 }
-                eventNames.forEach(eventName => {
-                    let listeners = events.get(eventName);
-                    if (!listeners) {
-                        listeners = {active: new Set()};
-                        events.set(eventName, listeners);
-                    }
-                    listeners.active.add(listener);
-                    listeners.snapshot = undefined;
-                });
+                detach = attach(receiver, listener);
                 if (subscribeOnStart) this.subscribe(channelName, listener);
             },
-            stop: () =>
-                eventNames.forEach(eventName => this.removeReceiver(channelName, eventName, activeListener))
+            stop: () => {
+                detach?.();
+                detach = undefined;
+                this.releaseChannel(channelName);
+            }
         });
+    }
+
+    private addListener<T>(
+        events: ChannelListeners<T>,
+        eventName: string,
+        listener: Listener<T>,
+        bind?: (emit: (data: T) => void) => () => void
+    ): () => void {
+        let listeners = events.get(eventName);
+        if (!listeners) {
+            const entry: EventListeners<T> = {active: new Set()};
+            entry.unbind = bind?.(data => this.dispatch(entry, data));
+            events.set(eventName, entry);
+            listeners = entry;
+        }
+
+        const entry = listeners;
+        entry.active.add(listener);
+        entry.snapshot = undefined;
+        return () => {
+            entry.active.delete(listener);
+            entry.snapshot = undefined;
+            if (entry.active.size > 0) return;
+            events.delete(eventName);
+            entry.unbind?.();
+        };
+    }
+
+    private dispatch<T>(listeners: EventListeners<T>, data: T): void {
+        const snapshot = (listeners.snapshot ??= [...listeners.active]);
+        snapshot.forEach(listener => listener.next(data));
     }
 
     private subscribe(channelName: string, listener: Listener<any>): boolean {
@@ -180,61 +252,63 @@ export class MainPusherSource implements PusherSource {
         return toMembers((this.pusher.channel(channelName) as PresenceChannel).members);
     }
 
-    private bindChannel(channelName: string): ChannelReceivers {
-        const {receivers} = this.channelState;
+    private getReceiver(channelName: string): ChannelReceivers {
+        const {receivers, cancelledChannels} = this.channelState;
         const existing = receivers.get(channelName);
         if (existing) return existing;
 
         const channel = this.pusher.channels.add(channelName, this.pusher);
-        if (channel.subscriptionCancelled) channel.reinstateSubscription();
-
-        const events: ChannelListeners = new Map();
-        const callback = (eventName: string, data: any) => {
-            const listeners = events.get(eventName);
-            if (!listeners) return;
-            const snapshot = (listeners.snapshot ??= [...listeners.active]);
-            snapshot.forEach(listener => listener.next(data));
-        };
-        const receiver = {events, unbind: () => channel.unbind_global(callback)};
-        channel.bind_global(callback);
+        if (channel.subscriptionCancelled) {
+            channel.reinstateSubscription();
+            cancelledChannels.get(channel)?.();
+        }
+        const receiver = {channel, events: new Map(), metadataEvents: new Map()};
         receivers.set(channelName, receiver);
         return receiver;
     }
 
-    private removeReceiver(channelName: string, eventName: string, listener: Listener<any>): void {
+    private bindGlobal(receiver: ChannelReceivers): void {
+        if (receiver.unbindGlobal) return;
+        const {channel, events} = receiver;
+        const callback = (eventName: string, data: any) => {
+            const listeners = events.get(eventName);
+            if (listeners) this.dispatch(listeners, data);
+        };
+        channel.bind_global(callback);
+        receiver.unbindGlobal = () => channel.unbind_global(callback);
+    }
+
+    private releaseChannel(channelName: string): void {
         const {receivers, outboundChannels} = this.channelState;
         const receiver = receivers.get(channelName);
-        const listeners = receiver?.events.get(eventName);
-        if (!receiver || !listeners) return;
-
-        listeners.active.delete(listener);
-        listeners.snapshot = undefined;
-        if (listeners.active.size === 0) receiver.events.delete(eventName);
-        if (receiver.events.size > 0) return;
+        if (!receiver || receiver.events.size || receiver.metadataEvents.size) return;
 
         receivers.delete(channelName);
-        receiver.unbind();
         if (outboundChannels.has(channelName)) return;
 
-        const channel = this.pusher.channel(channelName);
-        if (channel?.subscriptionPending) this.watchCancelledChannel(channel);
+        const {channel} = receiver;
+        if (channel.subscriptionPending) this.watchCancelledChannel(channel);
         this.pusher.unsubscribe(channelName);
     }
 
-    private watchCancelledChannel(channel: ReturnType<Pusher["channel"]>): void {
+    private watchCancelledChannel(channel: Channel): void {
         const {cancelledChannels} = this.channelState;
         if (cancelledChannels.has(channel)) return;
 
         const event = "pusher:subscription_error";
         const cleanup = () => {
-            channel.unbind(event, cleanup);
+            channel.unbind(event, onError);
             cancelledChannels.delete(channel);
+        };
+        const onError = () => {
+            if (cancelledChannels.get(channel) !== cleanup) return;
+            cleanup();
             if (channel.subscriptionCancelled && this.pusher.channel(channel.name) === channel) {
                 this.pusher.unsubscribe(channel.name);
             }
         };
-        cancelledChannels.add(channel);
-        channel.bind(event, cleanup);
+        cancelledChannels.set(channel, cleanup);
+        channel.bind(event, onError);
     }
 
     private removeCancelledChannels(): void {
@@ -246,6 +320,7 @@ export class MainPusherSource implements PusherSource {
                 channel.subscriptionCancelled &&
                 !receivers.has(channel.name)
             ) {
+                cancelledChannels.get(channel)?.();
                 this.pusher.unsubscribe(channel.name);
             }
         });
@@ -256,17 +331,20 @@ interface ChannelState {
     receivers: Map<string, ChannelReceivers>;
     memberStreams: Map<string, Stream<Member[]>>;
     outboundChannels: Set<string>;
-    cancelledChannels: WeakSet<ReturnType<Pusher["channel"]>>;
+    cancelledChannels: WeakMap<Channel, () => void>;
 }
 
 interface ChannelReceivers {
+    channel: Channel;
     events: ChannelListeners;
-    unbind: () => void;
+    metadataEvents: ChannelListeners<EventWithMetadata>;
+    unbindGlobal?: () => void;
 }
 
-interface EventListeners {
-    active: Set<Listener<any>>;
-    snapshot?: readonly Listener<any>[];
+interface EventListeners<T> {
+    active: Set<Listener<T>>;
+    snapshot?: readonly Listener<T>[];
+    unbind?: () => void;
 }
 
-type ChannelListeners = Map<string, EventListeners>;
+type ChannelListeners<T = any> = Map<string, EventListeners<T>>;
