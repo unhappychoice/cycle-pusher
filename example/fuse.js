@@ -11,7 +11,7 @@ const startDevServer = async () => {
   const {port} = await ctx.serve({
     servedir: '.',
     host,
-    port: 4444,
+    port: Number(process.argv[2] ?? 4444),
     fallback: 'index.html',
   });
 
