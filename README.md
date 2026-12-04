@@ -16,16 +16,16 @@ Install the published npm package and its peer dependencies in your Cycle.js pro
 npm install cycle-pusher@2.0.9 @cycle/run@3 xstream@11
 ```
 
-The published `2.0.9` package requires `@cycle/run` 3.x. In this version,
-`select("channel1", "event1")` can also emit payloads from `event2` on `channel1`.
-See [Usage with npm 2.0.9](#usage-with-npm-209) for configuration.
-Event-name filtering, presence selectors, and channel namespace isolation require
-[building the current source](#build-from-source), which targets `@cycle/run` 5.x.
+The published `2.0.9` package requires `@cycle/run` 3.x and uses `pusher-js` 4.x.
+Follow [Usage with npm 2.0.9](#usage-with-npm-209) to configure the client-event
+example for that release. Event-name filtering, presence selectors, and channel
+namespace isolation require [building the current source](#build-from-source),
+which targets `@cycle/run` 5.x.
 
 ### Types
 
-The type reference below describes the current source. The three presence selectors
-and their `Member` type are available in the source build only.
+The type reference below describes the current source. The presence selectors, metadata selector, and their result types are available in
+the source build only.
 
 ```typescript
 import type {Driver} from "@cycle/run";
@@ -40,11 +40,17 @@ export declare const makePusherDriver: (
 
 export interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
+    selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
     isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
     isolateSource(source: PusherSource, scope: string): PusherSource;
+}
+
+export interface EventWithMetadata {
+    data: any;
+    metadata: {user_id?: string};
 }
 
 export interface Member {
@@ -73,61 +79,85 @@ export type SendFailure =
 
 ### Usage
 
+1. Enable **Client Events** in your Pusher Channels app settings. Client events use the
+   `client-` prefix and are delivered to other subscribers on the channel.
+   [Pusher client event requirements](https://pusher.com/docs/channels/using_channels/events/#triggering-client-events)
+2. Provide a server-side authorization endpoint. The examples POST `socket_id` and
+   `channel_name` to `/pusher/auth`. Authenticate the requester, check their access to
+   `private-channel1`, and return the signed authorization JSON using the Pusher server
+   SDK and your app secret. Keep the secret on the server. Set the endpoint to your
+   authorization server's URL and configure CORS there if it runs on a different origin.
+   [Pusher channel authorization](https://pusher.com/docs/channels/server_api/authorizing-users/)
+3. Set the app key and cluster for the same Pusher Channels app in both clients.
+
 #### Usage with npm 2.0.9
 
-In npm `2.0.9`, the example's `select("channel1", "event1")` can also emit
-`event2` payloads from `channel1`. If you need the selector to emit only
-payloads for the requested event name, [build the current source](#build-from-source).
+In npm `2.0.9`, `select("private-channel1", "client-event1")` can also emit
+payloads for other events on `private-channel1`. If you need the selector to emit
+only payloads for the requested event name, [build the current source](#build-from-source).
 
-Use the [source build example](#usage-with-the-source-build) with your Pusher
-app key and cluster. Replace its `config` declaration with the following
-configuration. The published package's `Config` type uses `encrypted` to
-enable TLS.
+Use the [source build example](#usage-with-the-source-build) with the published
+package installed and replace its `config` declaration with the following.
+The published package's `Config` type uses `encrypted` to enable TLS and
+`authEndpoint` for channel authorization over AJAX.
 
 ```typescript
 const config = {
     cluster: "YOUR_APP_CLUSTER",
-    encrypted: true
+    encrypted: true,
+    authEndpoint: "/pusher/auth"
 };
 ```
 
 #### Usage with the source build
 
-The following example uses the [current source build](#build-from-source) and
-its `forceTLS` option.
+[Build and install the current source into your Cycle.js project](#build-from-source).
+You can also [run the bundled example](#run-the-bundled-example) with the same
+Pusher app and authorization endpoint.
 
-Replace `YOUR_APP_KEY` and `YOUR_APP_CLUSTER` with the key and cluster for the same Pusher Channels app. Set those values in `example/src/index.ts` to run the bundled example.
+Add `<button id="send" disabled>Send message</button>` to the page and run this code.
 
 ```typescript
 import {run} from "@cycle/run";
 import {makePusherDriver, type PusherSource} from "cycle-pusher";
-import Stream from "xstream";
+import fromEvent from "xstream/extra/fromEvent";
+
+const channelName = "private-channel1";
+const eventName = "client-event1";
+const sendButton = document.querySelector<HTMLButtonElement>("#send")!;
 
 function main(sources: {pusher: PusherSource}) {
-    const content$ = sources.pusher.select("channel1", "event1"); // Receive messages
+    sources.pusher.select(channelName, eventName)
+        .addListener({next: data => console.log("Received", data)});
 
-    const payload$ = Stream.of({ // Send messages
-        channelName: "channel1",
-        eventName: "client-event1",
-        data: { "key": "value" }
-    });
+    const payload$ = sources.pusher.select(channelName, "pusher:subscription_succeeded")
+        .take(1)
+        .map(() => {
+            sendButton.disabled = false;
+            return fromEvent(sendButton, "click");
+        })
+        .flatten()
+        .mapTo({channelName, eventName, data: {key: "value"}});
 
-    return {
-        pusher: payload$
-    };
+    return {pusher: payload$};
 }
 
 const app_key = "YOUR_APP_KEY";
 const config = {
     cluster: "YOUR_APP_CLUSTER",
-    forceTLS: true
+    forceTLS: true,
+    channelAuthorization: {endpoint: "/pusher/auth", transport: "ajax"} as const
 };
 
 run(main, {
     pusher: makePusherDriver(app_key, config)
 });
-
 ```
+
+Open the page in two tabs with access to the channel. Wait for **Send message**
+to become enabled in both tabs, then click it in one tab.
+The other tab displays `{"key":"value"}` in the bundled example, or logs the payload
+to the console with the snippet above. The sending connection does not receive its own event.
 
 ### Send failures
 
@@ -178,6 +208,21 @@ function main(sources) {
 ```
 
 Subscribing to a presence channel requires an authorization endpoint (see `channelAuthorization` in the pusher options).
+
+### Sender IDs on presence client events
+
+Use `selectWithMetadata` in the source build to receive the payload and Pusher's
+[sender ID from channel authorization](https://pusher.com/docs/channels/using_channels/events/#user_id-in-client-events).
+
+```typescript
+const typing$ = sources.pusher.selectWithMetadata("presence-room", "client-typing");
+const senderIds$ = typing$.map(({metadata}) => metadata.user_id);
+```
+
+Each event emits `{data, metadata}`. The metadata contains only the optional
+`user_id`, which matches the sender's `id` in `selectMembers`. Events without a
+sender ID emit an empty metadata object. The selector uses the same channel
+scoping rules as `select`.
 
 ### Encrypted channels
 
@@ -254,13 +299,15 @@ replacing `/path/to/cycle-pusher` with the path to the built checkout.
 
 ### Run the bundled example
 
-To send a test event and see it in the browser, follow the
-[getting-started guide](./docs/getting-started.md).
+The [getting-started guide](./docs/getting-started.md) walks through sending and
+receiving a client event in the [bundled example](./example). The example links
+to the local `cycle-pusher` package. Follow the Pusher setup in [Usage](#usage) and
+update the app key, cluster, and authorization endpoint in `example/src/index.ts`.
 See [FAQ and troubleshooting](./docs/troubleshooting.md) for help with channel
 subscriptions and presence rosters.
 
-The [example](./example) links to the local `cycle-pusher` package. After
-[building the library](#build-from-source), run these commands from the repository root:
+After [building the library](#build-from-source), run these commands from the
+repository root:
 
 ```sh
 cd example

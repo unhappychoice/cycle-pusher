@@ -19,13 +19,14 @@ test('delivers a synchronous channel authorization failure exactly once', (t) =>
     const firstFailures = [];
     const secondFailures = [];
     const messages = [];
+    const metadataFailures = [];
     const failure = attempt => ({ type: 'AuthError', error: `Authorization denied on attempt ${attempt}` });
 
     const firstFailure$ = source.select('private-room', 'pusher:subscription_error');
     const secondFailure$ = source.select('private-room', 'pusher:subscription_error');
-    source.select('private-room', 'message')
-        .addListener({ next: (payload) => messages.push(payload) });
-    assert.deepEqual(messages, []);
+    source.selectWithMetadata('private-room', 'pusher:subscription_error')
+        .addListener({ next: (payload) => metadataFailures.push(payload) });
+    assert.deepEqual(metadataFailures, []);
 
     secondFailure$.addListener({ next: (payload) => secondFailures.push(payload) });
     assert.deepEqual(secondFailures, [failure(1)]);
@@ -34,7 +35,9 @@ test('delivers a synchronous channel authorization failure exactly once', (t) =>
     assert.deepEqual(firstFailures, []);
     assert.equal(authorize.mock.callCount(), 3);
 
-    source.select('private-room', 'message');
+    source.select('private-room', 'message')
+        .addListener({ next: (payload) => messages.push(payload) });
+    assert.deepEqual(metadataFailures, [{ data: failure(4), metadata: {} }]);
     assert.deepEqual(firstFailures, [failure(4)]);
     assert.deepEqual(secondFailures, [failure(1), failure(4)]);
     assert.deepEqual(messages, []);
