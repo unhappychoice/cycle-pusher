@@ -53,6 +53,17 @@ test("subscribes and delivers events using the final scoped channel name", () =>
     assert.deepEqual(messages.values, ["received"]);
 });
 
+test("ignores other events on the same channel with a single selector", () => {
+    const {source, channels} = makeSource();
+    const messages = observe(source.select("channel1", "event1"));
+    const channel = channels.get("channel1");
+
+    channel.emit("event2", {message: "unrelated"});
+    channel.emit("event1", {message: "received"});
+
+    assert.deepEqual(messages.values, [{message: "received"}]);
+});
+
 test("dispatches only to matching selectors without evaluating filters", t => {
     const {source, channels} = makeSource();
     const filter = Stream.prototype.filter;

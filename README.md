@@ -16,10 +16,11 @@ Install the published npm package and its peer dependencies in your Cycle.js pro
 npm install cycle-pusher@2.0.9 @cycle/run@3 xstream@11
 ```
 
-The published `2.0.9` package requires `@cycle/run` 3.x. To send and receive
-events, follow [Usage with npm 2.0.9](#usage-with-npm-209). Presence selectors and channel
-namespace isolation require [building the current source](#build-from-source),
-which targets `@cycle/run` 5.x.
+The published `2.0.9` package requires `@cycle/run` 3.x. In this version,
+`select("channel1", "event1")` can also emit payloads from `event2` on `channel1`.
+See [Usage with npm 2.0.9](#usage-with-npm-209) for configuration.
+Event-name filtering, presence selectors, and channel namespace isolation require
+[building the current source](#build-from-source), which targets `@cycle/run` 5.x.
 
 ### Types
 
@@ -71,6 +72,10 @@ export type SendFailure =
 ### Usage
 
 #### Usage with npm 2.0.9
+
+In npm `2.0.9`, the example's `select("channel1", "event1")` can also emit
+`event2` payloads from `channel1`. If you need the selector to emit only
+payloads for the requested event name, [build the current source](#build-from-source).
 
 Use the [source build example](#usage-with-the-source-build) with your Pusher
 app key and cluster. Replace its `config` declaration with the following
