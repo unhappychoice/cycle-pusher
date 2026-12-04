@@ -1,8 +1,17 @@
 const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
+const {readFileSync} = require('node:fs');
 const {networkInterfaces} = require('node:os');
+const {join} = require('node:path');
 const {createInterface} = require('node:readline');
 const {test} = require('node:test');
+
+test('documents the default example server URL in the README', () => {
+  const readme = readFileSync(join(__dirname, '../README.md'), 'utf8');
+  assert.ok(
+    readme.includes('Open `http://127.0.0.1:4444` to view the example.')
+  );
+});
 
 test(
   'serves the example and bundle only on IPv4 loopback',
