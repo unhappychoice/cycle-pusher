@@ -2,13 +2,20 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const {MainPusherSource} = require('../dist/MainPusherSource');
 
-for (const channelName of ['public-room', 'private-room']) {
-  test(`selectMembers rejects ${channelName} before accessing Pusher`, (t) => {
+for (const [selector, channelName] of [
+  ['selectMembers', 'public-room'],
+  ['selectMembers', 'private-room'],
+  ['selectMemberAdded', 'public-room'],
+  ['selectMemberAdded', 'private-room'],
+  ['selectMemberRemoved', 'public-room'],
+  ['selectMemberRemoved', 'private-room'],
+]) {
+  test(`${selector} rejects ${channelName} before accessing Pusher`, (t) => {
     const pusher = {subscribe: t.mock.fn(), channel: t.mock.fn()};
     const source = new MainPusherSource(pusher);
 
     assert.throws(
-      () => source.selectMembers(channelName),
+      () => source[selector](channelName),
       {message: `Cannot select members of "${channelName}". A presence channel is required.`},
     );
     assert.equal(pusher.subscribe.mock.callCount(), 0);
