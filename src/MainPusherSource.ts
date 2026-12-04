@@ -2,7 +2,14 @@ import Pusher, {PresenceChannel} from "pusher-js";
 import Stream, {Listener} from "xstream";
 import {Member, PayloadInput, PusherSource} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
-import {MEMBER_ADDED, MEMBER_REMOVED, SUBSCRIPTION_SUCCEEDED, toMembers} from "./members";
+import {
+    isMemberEvent,
+    MEMBER_ADDED,
+    MEMBER_REMOVED,
+    SUBSCRIPTION_SUCCEEDED,
+    toMember,
+    toMembers
+} from "./members";
 
 type ChannelListeners = Map<string, readonly Listener<any>[]>;
 
@@ -15,7 +22,8 @@ export class MainPusherSource implements PusherSource {
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
-        return this.selectEvent(this.bindChannel(channelName), eventName);
+        const events$ = this.selectEvent(this.bindChannel(channelName), eventName);
+        return isMemberEvent(eventName) ? events$.map(toMember) : events$;
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
