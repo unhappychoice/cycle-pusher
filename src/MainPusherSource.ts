@@ -11,6 +11,7 @@ import {
     toMembers
 } from "./members";
 
+const SUBSCRIPTION_ERROR = "pusher:subscription_error";
 const channelStateByConnection = new WeakMap<Pusher, ChannelState>();
 
 export class MainPusherSource implements PusherSource {
@@ -150,26 +151,21 @@ export class MainPusherSource implements PusherSource {
         return this.listenToChannel(
             channelName,
             (receiver, listener) => {
-                this.bindGlobal(receiver);
                 const remove = eventNames.map(eventName =>
                     this.addListener(receiver.events, eventName, listener)
                 );
-                return () => {
-                    remove.forEach(detach => detach());
-                    if (receiver.events.size === 0) {
-                        receiver.unbindGlobal?.();
-                        receiver.unbindGlobal = undefined;
-                    }
-                };
+                return () => remove.forEach(detach => detach());
             },
-            subscribeOnStart
+            subscribeOnStart,
+            eventNames.indexOf(SUBSCRIPTION_ERROR) !== -1
         );
     }
 
     private listenToChannel<T>(
         channelName: string,
         attach: (receiver: ChannelReceivers, listener: Listener<T>) => () => void,
-        subscribeOnStart = true
+        subscribeOnStart = true,
+        replaySubscriptionError = false
     ): Stream<T> {
         let detach: (() => void) | undefined;
         return Stream.create({
@@ -181,8 +177,16 @@ export class MainPusherSource implements PusherSource {
                     listener.error(error);
                     return;
                 }
+                this.bindGlobal(receiver);
                 detach = attach(receiver, listener);
-                if (subscribeOnStart) this.subscribe(channelName, listener);
+                if (replaySubscriptionError && receiver.pendingError) {
+                    // Deliver the buffered result once before allowing another attempt.
+                    const {data} = receiver.pendingError;
+                    receiver.pendingError = undefined;
+                    listener.next(data);
+                } else if (subscribeOnStart) {
+                    this.subscribe(channelName, listener);
+                }
             },
             stop: () => {
                 detach?.();
@@ -224,6 +228,9 @@ export class MainPusherSource implements PusherSource {
     }
 
     private subscribe(channelName: string, listener: Listener<any>): boolean {
+        const receiver = this.channelState.receivers.get(channelName)!;
+        const alreadySubscribing = receiver.subscribing;
+        receiver.subscribing = true;
         try {
             this.pusher.subscribe(channelName);
             return true;
@@ -233,6 +240,8 @@ export class MainPusherSource implements PusherSource {
             if (channel) channel.subscriptionPending = false;
             listener.error(error);
             return false;
+        } finally {
+            receiver.subscribing = alreadySubscribing;
         }
     }
 
@@ -272,6 +281,13 @@ export class MainPusherSource implements PusherSource {
         const {channel, events} = receiver;
         const callback = (eventName: string, data: any) => {
             const listeners = events.get(eventName);
+            if (eventName === SUBSCRIPTION_ERROR && !listeners && receiver.subscribing) {
+                receiver.pendingError ??= {data};
+                return;
+            }
+            if (eventName === SUBSCRIPTION_ERROR || eventName === SUBSCRIPTION_SUCCEEDED) {
+                receiver.pendingError = undefined;
+            }
             if (listeners) this.dispatch(listeners, data);
         };
         channel.bind_global(callback);
@@ -283,6 +299,7 @@ export class MainPusherSource implements PusherSource {
         const receiver = receivers.get(channelName);
         if (!receiver || receiver.events.size || receiver.metadataEvents.size) return;
 
+        receiver.unbindGlobal?.();
         receivers.delete(channelName);
         if (outboundChannels.has(channelName)) return;
 
@@ -295,7 +312,7 @@ export class MainPusherSource implements PusherSource {
         const {cancelledChannels} = this.channelState;
         if (cancelledChannels.has(channel)) return;
 
-        const event = "pusher:subscription_error";
+        const event = SUBSCRIPTION_ERROR;
         const cleanup = () => {
             channel.unbind(event, onError);
             cancelledChannels.delete(channel);
@@ -339,6 +356,8 @@ interface ChannelReceivers {
     events: ChannelListeners;
     metadataEvents: ChannelListeners<EventWithMetadata>;
     unbindGlobal?: () => void;
+    subscribing?: boolean;
+    pendingError?: {data: any};
 }
 
 interface EventListeners<T> {

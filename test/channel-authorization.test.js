@@ -1,0 +1,46 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const Pusher = require('pusher-js');
+const { MainPusherSource } = require('../dist/MainPusherSource');
+
+test('delivers a synchronous channel authorization failure exactly once', (t) => {
+    t.mock.method(Pusher.prototype, 'connect', () => {});
+    const authorize = t.mock.fn((_params, callback) => {
+        const attempt = authorize.mock.callCount() + 1;
+        callback(new Error(`Authorization denied on attempt ${attempt}`), null);
+    });
+    const pusher = new Pusher('test-app-key', {
+        cluster: 'eu',
+        channelAuthorization: { customHandler: authorize },
+    });
+    pusher.connection.state = 'connected';
+    pusher.connection.socket_id = '1.2';
+    const source = new MainPusherSource(pusher);
+    const firstFailures = [];
+    const secondFailures = [];
+    const messages = [];
+    const metadataFailures = [];
+    const failure = attempt => ({ type: 'AuthError', error: `Authorization denied on attempt ${attempt}` });
+
+    const firstFailure$ = source.select('private-room', 'pusher:subscription_error');
+    const secondFailure$ = source.select('private-room', 'pusher:subscription_error');
+    source.selectWithMetadata('private-room', 'pusher:subscription_error')
+        .addListener({ next: (payload) => metadataFailures.push(payload) });
+    assert.deepEqual(metadataFailures, [{ data: failure(1), metadata: {} }]);
+
+    secondFailure$.addListener({ next: (payload) => secondFailures.push(payload) });
+    assert.deepEqual(secondFailures, [failure(1)]);
+
+    firstFailure$.addListener({ next: (payload) => firstFailures.push(payload) });
+    assert.deepEqual(firstFailures, [failure(2)]);
+    assert.deepEqual(secondFailures, [failure(1), failure(2)]);
+    assert.equal(authorize.mock.callCount(), 2);
+
+    source.select('private-room', 'message')
+        .addListener({ next: (payload) => messages.push(payload) });
+    assert.deepEqual(metadataFailures, [1, 2, 3].map(attempt => ({ data: failure(attempt), metadata: {} })));
+    assert.deepEqual(firstFailures, [failure(2), failure(3)]);
+    assert.deepEqual(secondFailures, [failure(1), failure(2), failure(3)]);
+    assert.deepEqual(messages, []);
+    assert.equal(authorize.mock.callCount(), 3);
+});

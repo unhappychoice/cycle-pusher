@@ -16,21 +16,20 @@ test("receives matching events and sends only valid client events to the selecte
     }]));
 
     t.mock.module("pusher-js", {
-        exports: {
-            default: class {
-                connection = {bind() {}};
-                channels = {add: name => channels.get(name)};
+        defaultExport: class {
+            connection = {bind() {}};
+            channels = {add: name => channels.get(name)};
 
-                subscribe(name) {
-                    return channels.get(name);
-                }
-
-                channel(name) {
-                    return channels.get(name);
-                }
-
-                unsubscribe() {}
+            subscribe(name) {
+                return channels.get(name);
             }
+
+            channel(name) {
+                assert.equal(name, "private-chat");
+                return channels.get(name);
+            }
+
+            unsubscribe() {}
         }
     });
     const {makePusherDriver} = require("../dist");

@@ -50,6 +50,24 @@ function observe(stream) {
     return {values, unsubscribe: () => subscription.unsubscribe()};
 }
 
+test("a successful presence subscription clears a buffered authorization failure", (t) => {
+    const channelName = "presence-room";
+    const errorEvent = "pusher:subscription_error";
+    const channel = presenceChannel({alice: "Alice"}, false);
+    const source = sourceFor({[channelName]: channel});
+    const subscribe = t.mock.method(source.pusher, "subscribe", () => {
+        channel.emit(errorEvent, {type: "AuthError", error: "Authorization denied"});
+    });
+    const roster = observe(source.selectMembers(channelName));
+    assert.deepEqual(roster.values, []);
+
+    subscribe.mock.restore();
+    channel.subscribed = true;
+    channel.emit(SUBSCRIPTION_SUCCEEDED);
+    assert.deepEqual(roster.values, [[{id: "alice", info: "Alice"}]]);
+    assert.deepEqual(observe(source.select(channelName, errorEvent)).values, []);
+});
+
 test("independent presence selectors share one conversion per join and leave", (t) => {
     const roster = {alice: "Alice"};
     const channel = presenceChannel(roster, false);

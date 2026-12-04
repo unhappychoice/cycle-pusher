@@ -27,12 +27,13 @@ test('sends from a subscribed client and displays the event in another client', 
                         .forEach(client => client.receive(eventName, data));
                 }
             };
-            clients.push(this);
             return this.subscription;
         }
 
         subscribe(channelName) {
-            return this.addChannel(channelName);
+            const channel = this.channels.add(channelName);
+            if (!clients.includes(this)) clients.push(this);
+            return channel;
         }
 
         unsubscribe() {
