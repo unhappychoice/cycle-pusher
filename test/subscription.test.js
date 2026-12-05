@@ -95,6 +95,55 @@ function finishAuthorization(xhr, auth) {
     xhr.onreadystatechange();
 }
 
+test("automatic subscriptions continue after an authorizer throws and allow a retry", (t) => {
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const socketId = "123.456";
+    const first = "private-first";
+    const second = "private-second";
+    const auth = "test-key:test-signature";
+    const customHandler = t.mock.fn(({channelName}, callback) => {
+        if (channelName === first && customHandler.mock.callCount() === 0) {
+            throw new Error("Custom authorization failed");
+        }
+        callback(null, {auth});
+    });
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const errors = [];
+    source.select(first, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+    source.select(second, "message").addListener({next: assert.fail});
+    assert.equal(customHandler.mock.callCount(), 0);
+
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = socketId;
+    pusher.connection.emit("connected");
+
+    assert.deepEqual(errors, [{type: "AuthError", error: "Custom authorization failed"}]);
+    assert.equal(pusher.channel(first).subscriptionPending, false);
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth, channel: second, channel_data: undefined}],
+    ]);
+    pusher.connection.emit("message", {channel: second, event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.equal(pusher.channel(second).subscribed, true);
+
+    source.select(first, "message").addListener({next: assert.fail});
+    assert.deepEqual(customHandler.mock.calls.map(call => call.arguments[0]), [
+        {channelName: first, socketId},
+        {channelName: second, socketId},
+        {channelName: first, socketId},
+    ]);
+    assert.deepEqual(sendEvent.mock.calls[1].arguments, [
+        "pusher:subscribe", {auth, channel: first, channel_data: undefined},
+    ]);
+    pusher.connection.emit("message", {channel: first, event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.equal(pusher.channel(first).subscribed, true);
+});
+
 test("custom authorization ignores late results and clears timers after synchronous errors", (t) => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
@@ -112,22 +161,39 @@ test("custom authorization ignores late results and clears timers after synchron
     const callback = t.mock.fn();
     const authorize = pusher.config.channelAuthorizer;
 
-    assert.throws(() => authorize(params, callback), error => error === failure);
+    authorize(params, callback);
+    assert.deepEqual(callback.mock.calls.map(call => call.arguments), [[failure, null]]);
     t.mock.timers.tick(10_000);
-    assert.equal(callback.mock.callCount(), 0);
+    assert.equal(callback.mock.callCount(), 1);
 
     customHandler.mock.mockImplementation(() => {});
     authorize(params, callback);
     t.mock.timers.tick(10_000);
-    assert.equal(callback.mock.callCount(), 1);
-    const [error, data] = callback.mock.calls[0].arguments;
+    assert.equal(callback.mock.callCount(), 2);
+    const [error, data] = callback.mock.calls[1].arguments;
     assert.equal(error.message, "Channel authorization timed out");
     assert.equal(data, null);
 
     const [receivedParams, complete] = customHandler.mock.calls[1].arguments;
     assert.deepEqual(receivedParams, params);
     complete(null, {auth: "test-key:late"});
-    assert.equal(callback.mock.callCount(), 1);
+    assert.equal(callback.mock.callCount(), 2);
+});
+
+test("custom authorization preserves exceptions from the result callback", (t) => {
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: (_, callback) => callback(null, {auth: "test-key:signature"})},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const socketId = "123.456";
+    Object.assign(pusher.connection, {state: "connected", socket_id: socketId});
+    const failure = new Error("Result callback failed");
+    assert.throws(() => pusher.config.channelAuthorizer({channelName: "private-chat", socketId}, () => {
+        throw failure;
+    }), error => error === failure);
 });
 
 test("a selector started by a subscription error listener retries authorization", {timeout: 1000}, async (t) => {
