@@ -122,22 +122,78 @@ test("custom authorization ignores late results and clears timers after synchron
     const callback = t.mock.fn();
     const authorize = pusher.config.channelAuthorizer;
 
-    assert.throws(() => authorize(params, callback), error => error === failure);
+    authorize(params, callback);
+    assert.deepEqual(callback.mock.calls.map(call => call.arguments), [[failure, null]]);
     t.mock.timers.tick(10_000);
-    assert.equal(callback.mock.callCount(), 0);
+    assert.equal(callback.mock.callCount(), 1);
 
     customHandler.mock.mockImplementation(() => {});
     authorize(params, callback);
     t.mock.timers.tick(10_000);
-    assert.equal(callback.mock.callCount(), 1);
-    const [error, data] = callback.mock.calls[0].arguments;
+    assert.equal(callback.mock.callCount(), 2);
+    const [error, data] = callback.mock.calls[1].arguments;
     assert.equal(error.message, "Channel authorization timed out");
     assert.equal(data, null);
 
     const [receivedParams, complete] = customHandler.mock.calls[1].arguments;
     assert.deepEqual(receivedParams, params);
     complete(null, {auth: "test-key:late"});
-    assert.equal(callback.mock.callCount(), 1);
+    assert.equal(callback.mock.callCount(), 2);
+
+    customHandler.mock.mockImplementation(() => { throw null; });
+    authorize(params, callback);
+    const [nonError] = callback.mock.calls[2].arguments;
+    assert.equal(nonError.message, "Channel authorization failed");
+    assert.equal(nonError.cause, null);
+
+    customHandler.mock.mockImplementation((_, complete) => complete(null, {auth: "test"}));
+    assert.throws(() => authorize(params, () => { throw failure; }), error => error === failure);
+});
+
+test("a synchronous authorization throw during connection fails queued sends before a retry", (t) => {
+    const channelName = "private-chat";
+    const failure = new Error("Custom authorization failed");
+    const auth = "test-key:retry";
+    const customHandler = t.mock.fn(() => { throw failure; });
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const sink = Stream.create();
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler},
+    })(sink);
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const subscriptionErrors = [];
+    const sendErrors = [];
+    source.select(channelName, "pusher:subscription_error")
+        .addListener({next: error => subscriptionErrors.push(error)});
+    source.selectSendErrors(channelName).addListener({next: error => sendErrors.push(error)});
+    const queued = {channelName, eventName: "client-message", data: "queued"};
+    sink.shamefullySendNext(queued);
+    assert.equal(customHandler.mock.callCount(), 0);
+    assert.deepEqual(sendErrors, []);
+
+    pusher.connection.socket_id = "123.456";
+    pusher.connection.state = "connected";
+    pusher.connection.emit("connected");
+    const cause = {type: "AuthError", error: failure.message};
+    assert.deepEqual(subscriptionErrors, [cause]);
+    assert.deepEqual(sendErrors, [{payload: queued, reason: "subscription-error", cause}]);
+    assert.equal(pusher.channel(channelName).subscriptionPending, false);
+
+    customHandler.mock.mockImplementation((_, complete) => complete(null, {auth}));
+    source.select(channelName, "message").addListener({next: assert.fail});
+    const retry = {...queued, data: "retry"};
+    sink.shamefullySendNext(retry);
+    pusher.connection.emit("message", {
+        channel: channelName, event: "pusher_internal:subscription_succeeded", data: {},
+    });
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth, channel: channelName, channel_data: undefined}],
+        ["client-message", retry.data, channelName],
+    ]);
+    assert.equal(sendErrors.length, 1);
 });
 
 test("a selector started by a subscription error listener retries authorization", {timeout: 1000}, async (t) => {

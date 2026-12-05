@@ -197,7 +197,7 @@ Failed sends are removed from the queue. Sends added while the queue is draining
 including synchronous retries from an error listener, are processed in a later
 batch after the earlier sends. An accepted trigger indicates local transport
 acceptance. The driver has no delivery acknowledgement from the server.
-Failures that occur during an error notification are reported on a later turn,
+Send errors listed in the table that occur during a send-error notification are reported on a later turn,
 including when a synchronous retry fails before reaching Pusher's trigger.
 
 ### Send failures
