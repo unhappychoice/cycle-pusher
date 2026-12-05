@@ -24,13 +24,14 @@ which targets `@cycle/run` 5.x.
 
 ### Types
 
-The type reference below describes the current source. The presence selectors, metadata selector, and their result types are available in
+The type reference below describes the current source. The connection state stream,
+presence selectors, metadata selector, and their associated types are available in
 the source build only.
 
 ```typescript
 import type {Driver} from "@cycle/run";
 import type {Options} from "pusher-js";
-import type Stream from "xstream";
+import type {default as Stream, MemoryStream} from "xstream";
 
 export declare const makePusherDriver: (
     app_key: string,
@@ -39,6 +40,7 @@ export declare const makePusherDriver: (
 ) => Driver<Stream<PayloadInput>, PusherSource>;
 
 export interface PusherSource {
+    connectionState(): MemoryStream<ConnectionState>;
     select(channelName: string, eventName: string): Stream<any>;
     selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
     selectMembers(channelName: string): Stream<Member[]>;
@@ -47,6 +49,9 @@ export interface PusherSource {
     isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
     isolateSource(source: PusherSource, scope: string): PusherSource;
 }
+
+export type ConnectionState =
+    "initialized" | "connecting" | "connected" | "unavailable" | "failed" | "disconnected";
 
 export interface EventWithMetadata {
     data: any;
@@ -158,6 +163,18 @@ Open the page in two tabs with access to the channel. Wait for **Send message**
 to become enabled in both tabs, then click it in one tab.
 The other tab displays `{"key":"value"}` in the bundled example, or logs the payload
 to the console with the snippet above. The sending connection does not receive its own event.
+
+### Connection state
+
+`sources.pusher.connectionState()` emits the current
+[Pusher connection state](https://pusher.com/docs/channels/using_channels/connection/#connection-states)
+as soon as you subscribe, then emits the current state on each transition.
+Listeners, including those in isolated components, share the same stream and receive the latest state on subscription.
+Pusher uses `connecting` for connection attempts, including reconnection attempts.
+The stream completes when Cycle.js disposes the driver.
+
+Individual channel subscriptions can still be pending when the client reaches `connected`.
+Listen for `pusher:subscription_succeeded` on a channel to observe when its subscription is ready.
 
 ### Send failures
 

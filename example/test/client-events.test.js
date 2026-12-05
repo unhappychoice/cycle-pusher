@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const {EventEmitter} = require('node:events');
 const {setImmediate: flushStreams} = require('node:timers/promises');
 const {runInNewContext} = require('node:vm');
 const {buildSync} = require('esbuild');
@@ -14,15 +15,26 @@ test('sends from a subscribed client and displays the event in another client', 
         config = {};
         static instances = [];
         static isReady = true;
-        connection = {state: 'connected', bind() {}, unbind() {}};
+        connectionEvents = new EventEmitter();
+        connection = {
+            state: 'connecting',
+            bind: this.connectionEvents.on.bind(this.connectionEvents),
+            unbind: this.connectionEvents.off.bind(this.connectionEvents)
+        };
 
         constructor() {
             FakePusher.instances.push(this);
         }
 
+        connect() {
+            this.connection.state = 'connected';
+            this.connectionEvents.emit('state_change', {current: this.connection.state});
+        }
+
         disconnect() {
             this.subscribed = false;
             this.connection.state = 'disconnected';
+            this.connectionEvents.emit('state_change', {current: this.connection.state});
         }
         channels = {add: channelName => this.addChannel(channelName)};
 
@@ -95,6 +107,7 @@ test('sends from a subscribed client and displays the event in another client', 
             click: () => clicks.shamefullySendNext({}),
             disabled: () => view.children[0].data.props.disabled,
             message: () => view.children[1].text,
+            status: () => view.children[2].text,
             dispose
         };
     };
@@ -103,6 +116,11 @@ test('sends from a subscribed client and displays the event in another client', 
     const sender = startClient();
     try {
         const waiting = 'Waiting for a message from another client';
+        await flushStreams();
+        assert.equal(sender.status(), 'Connection: connecting');
+        clients[1].connect();
+        await flushStreams();
+        assert.equal(sender.status(), 'Connection: connected');
         clients[0].confirmSubscription();
         await flushStreams();
         assert.equal(sender.disabled(), true);
@@ -130,5 +148,6 @@ test('sends from a subscribed client and displays the event in another client', 
     clients.forEach(client => {
         assert.equal(client.connection.state, 'disconnected');
         assert.equal(client.receive, undefined);
+        assert.deepEqual(client.connectionEvents.eventNames(), []);
     });
 });
