@@ -5,5 +5,6 @@ export {
     PayloadInput,
     PayloadOutput,
     PusherSource,
+    SendError,
     SendFailure
 } from "./interfaces";

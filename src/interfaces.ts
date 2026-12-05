@@ -3,6 +3,7 @@ import Stream from "xstream";
 export interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
     selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
+    selectSendErrors(channelName: string): Stream<SendError>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
@@ -36,4 +37,15 @@ export type SendFailure =
 export interface Member {
     id: string;
     info: any;
+}
+
+export interface SendError {
+    payload: PayloadInput;
+    reason:
+        | "channel-not-registered"
+        | "connection-unavailable"
+        | "subscription-error"
+        | "trigger-rejected"
+        | "trigger-error";
+    cause?: unknown;
 }

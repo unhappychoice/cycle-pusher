@@ -24,8 +24,9 @@ which targets `@cycle/run` 5.x.
 
 ### Types
 
-The type reference below describes the current source. The presence selectors, metadata selector, and their result types are available in
-the source build only.
+The type reference below describes the current source. The presence and metadata
+selectors, `selectSendErrors`, `onSendFailure`, and their associated types are available
+in the source build only.
 
 ```typescript
 import type {Driver} from "@cycle/run";
@@ -41,6 +42,7 @@ export declare const makePusherDriver: (
 export interface PusherSource {
     select(channelName: string, eventName: string): Stream<any>;
     selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
+    selectSendErrors(channelName: string): Stream<SendError>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
@@ -56,6 +58,17 @@ export interface EventWithMetadata {
 export interface Member {
     id: string;
     info: any;
+}
+
+export interface SendError {
+    payload: PayloadInput;
+    reason:
+        | "channel-not-registered"
+        | "connection-unavailable"
+        | "subscription-error"
+        | "trigger-rejected"
+        | "trigger-error";
+    cause?: unknown;
 }
 
 export interface PayloadOutput {
@@ -159,14 +172,44 @@ to become enabled in both tabs, then click it in one tab.
 The other tab displays `{"key":"value"}` in the bundled example, or logs the payload
 to the console with the snippet above. The sending connection does not receive its own event.
 
+### Client events
+
+Start listening to the target private or presence channel with a selector such as
+`select` before sending a `client-*` event. The driver queues sends until Pusher confirms the channel
+subscription, even if the sink completes first. The queue copies the channel name,
+event name, and data reference when the sink emits. Keep referenced data unchanged
+until the event is sent.
+
+Observe failures with `sources.pusher.selectSendErrors("private-channel1")`. The stream
+emits `SendError` values with the outgoing `payload`, a `reason`, and a `cause` when
+available. Attach a listener before sending to observe the failures listed below.
+Invalid event names are reported through the optional `onSendFailure` callback.
+
+| Reason | When it occurs |
+| --- | --- |
+| `channel-not-registered` | The target channel has not been registered. |
+| `subscription-error` | The channel subscription failed. Each queued send for that channel emits a failure. |
+| `connection-unavailable` | Pusher entered or is in the `unavailable`, `failed`, or `disconnected` state. Each queued send emits a failure. |
+| `trigger-rejected` | Pusher returned `false` when the driver attempted the send. |
+| `trigger-error` | Pusher threw while attempting the send. |
+
+Failed sends are removed from the queue. Sends added while the queue is draining,
+including synchronous retries from an error listener, are processed in a later
+batch after the earlier sends. An accepted trigger indicates local transport
+acceptance. The driver has no delivery acknowledgement from the server.
+Send errors listed in the table that occur during a send-error notification are reported on a later turn,
+including when a synchronous retry fails before reaching Pusher's trigger.
+
 ### Send failures
 
 The `onSendFailure` callback and `SendFailure` type are available when you
 [build the current source](#build-from-source). The published npm package `2.0.9`
 accepts two arguments in `makePusherDriver`.
 
-Pass an optional callback to `makePusherDriver` to receive a `SendFailure` for each failed
-send. Each failure contains the outgoing `payload` and a `reason`.
+Pass an optional callback to `makePusherDriver` to receive a `SendFailure` for an
+invalid event name, a missing channel, or a failed trigger, including triggers
+attempted after subscription succeeds. Use `selectSendErrors` for subscription and
+connection failures. Each failure contains the outgoing `payload` and a `reason`.
 
 ```typescript
 const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {

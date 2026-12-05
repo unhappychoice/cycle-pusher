@@ -41,9 +41,13 @@ export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options
                 channelAuthorizer(params, onResult);
             }
         } catch (error) {
-            settled = true;
-            clearTimeout(timer);
-            throw error;
+            if (settled) throw error;
+            finish(
+                error instanceof Error
+                    ? error
+                    : Object.assign(new Error("Channel authorization failed"), {cause: error}),
+                null
+            );
         }
     };
 };

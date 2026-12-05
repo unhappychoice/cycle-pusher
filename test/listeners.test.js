@@ -15,6 +15,8 @@ function createPusher() {
                 callbacks,
                 subscribed: true,
                 members: { members: { alice: { name: "Alice" } } },
+                bind() {},
+                unbind() {},
                 bind_global: callback => callbacks.add(callback),
                 unbind_global: callback => callbacks.delete(callback),
                 emit: (event, data) => callbacks.forEach(callback => callback(event, data))
@@ -77,6 +79,7 @@ test("driver invocations keep receive bindings and outbound retention independen
     assert.deepEqual(first.values, []);
     assert.deepEqual(second.values, ["only the second client"]);
 
+    secondPusher.connection.state = "connected";
     secondChannel.subscribed = true;
     const trigger = t.mock.method(secondChannel, "trigger", () => {});
     outgoing$.shamefullySendNext({
@@ -88,6 +91,29 @@ test("driver invocations keep receive bindings and outbound retention independen
     assert.equal(firstPusher.channel("private-room"), undefined);
     assert.equal(secondPusher.channel("private-room"), secondChannel);
     assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [["client-message", "hello"]]);
+});
+
+test("a queued send survives receive teardown and drains on subscription success", async t => {
+    const connect = t.mock.method(Pusher.prototype, "connect", () => {});
+    const sink = Stream.create();
+    const source = makePusherDriver("test", {cluster: "mt1"})(sink);
+    t.after(() => source.dispose());
+    const pusher = connect.mock.calls[0].this;
+    const channelName = "private-room";
+    const receiver = listen(source.select(channelName, "message"));
+    const channel = pusher.channel(channelName);
+    const trigger = t.mock.method(channel, "trigger", () => true);
+
+    sink.shamefullySendNext({channelName, eventName: "client-message", data: "queued"});
+    receiver.stop();
+    await flushStops();
+    assert.equal(pusher.channel(channelName), channel);
+    assert.equal(channel.global_callbacks.length, 0);
+    assert.equal(trigger.mock.callCount(), 0);
+
+    pusher.connection.state = "connected";
+    channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [["client-message", "queued"]]);
 });
 
 test("selectors bind lazily, share a callback and resume after the last listener leaves", async () => {

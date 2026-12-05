@@ -138,11 +138,11 @@ test("sink isolation rejects a literal dotted scope before consuming the stream"
 
 test("the driver sends a scoped payload after nullish sink emissions", (t) => {
     const trigger = t.mock.fn();
-    const channel = {subscribed: true, bind_global() {}, unbind_global() {}, trigger};
+    const channel = {subscribed: true, bind_global() {}, unbind_global() {}, bind() {}, trigger};
     t.mock.module("pusher-js", {
         defaultExport: class {
             config = {};
-            connection = {bind() {}};
+            connection = {state: "connected", bind() {}};
             channelMap = new Map();
 
             channels = {

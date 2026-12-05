@@ -76,6 +76,7 @@ test('encrypted isolation authorizes the scoped channel and rejects client event
     socketId,
     channelName,
   });
+  socket.connection.state = 'connected';
   channel.handleEvent({event: 'pusher_internal:subscription_succeeded'});
   assert.equal(channel.subscribed, true);
 

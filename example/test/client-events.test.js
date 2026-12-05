@@ -14,14 +14,14 @@ test('sends from a subscribed client and displays the event in another client', 
         config = {};
         static instances = [];
         static isReady = true;
-        connection = {state: 'connected', bind() {}, unbind() {}};
+        connection = {state: 'connecting', bind() {}, unbind() {}};
 
         constructor() {
             FakePusher.instances.push(this);
         }
 
         disconnect() {
-            this.subscribed = false;
+            this.subscription.subscribed = false;
             this.connection.state = 'disconnected';
         }
         channels = {add: channelName => this.addChannel(channelName)};
@@ -41,9 +41,9 @@ test('sends from a subscribed client and displays the event in another client', 
                     if (this.receive === listener) this.receive = undefined;
                 },
                 trigger: (eventName, data) => {
-                    assert.ok(this.subscribed);
+                    assert.ok(this.subscription.subscribed);
                     assert.equal(eventName, 'client-event1');
-                    clients.filter(client => client !== this && client.subscribed)
+                    clients.filter(client => client !== this && client.subscription.subscribed)
                         .forEach(client => client.receive(eventName, data));
                 }
             };
@@ -59,7 +59,8 @@ test('sends from a subscribed client and displays the event in another client', 
         }
 
         confirmSubscription() {
-            this.subscribed = true;
+            this.connection.state = "connected";
+            this.subscription.subscribed = true;
             this.receive('pusher:subscription_succeeded', {});
         }
     }

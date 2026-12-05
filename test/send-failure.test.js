@@ -97,6 +97,61 @@ function setupDriver(mock, options) {
     const sink = Stream.create();
     const source = makePusherDriver("test", {cluster: "mt1"}, onSendFailure)(sink);
     source.select(valid.channelName, valid.eventName).addListener({});
-    Pusher.instances.at(-1).channel(valid.channelName).subscribed = true;
-    return {failures, sent, sink, source};
+    const socket = Pusher.instances.at(-1);
+    socket.connection.state = "connected";
+    socket.channel(valid.channelName).subscribed = true;
+    return {failures, sent, sink, source, channel: socket.channel(valid.channelName)};
 }
+
+test("reports a queued trigger failure through the callback and source", ({mock}) => {
+    const {failures, sent, sink, source, channel} = setupDriver(mock);
+    const rejected = {...valid, eventName: "client-reject"};
+    const errors = [];
+    source.selectSendErrors(valid.channelName).addListener({next: error => errors.push(error)});
+    channel.subscribed = false;
+    channel.subscriptionPending = true;
+
+    sink.shamefullySendNext(rejected);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(failures, []);
+    assert.deepEqual(errors, []);
+
+    channel.subscribed = true;
+    channel.subscriptionPending = false;
+    channel.emit("pusher:subscription_succeeded");
+    const failure = {payload: rejected, reason: "trigger-rejected"};
+    assert.deepEqual(failures, [failure]);
+    assert.deepEqual(errors, [failure]);
+    assert.deepEqual(sent, [[rejected.eventName, rejected.data, rejected.channelName]]);
+});
+
+test("continues draining queued sends after the failure callback throws", ({mock}) => {
+    const error = new Error("reporting failed");
+    const onSendFailure = mock.fn(() => {
+        throw error;
+    });
+    const report = mock.method(console, "error", () => {});
+    const {sent, sink, channel} = setupDriver(mock, {onSendFailure});
+    const rejected = {...valid, eventName: "client-reject"};
+    channel.subscribed = false;
+    channel.subscriptionPending = true;
+
+    sink.shamefullySendNext(rejected);
+    sink.shamefullySendNext(valid);
+    assert.deepEqual(sent, []);
+
+    channel.subscribed = true;
+    channel.subscriptionPending = false;
+    channel.emit("pusher:subscription_succeeded");
+
+    assert.deepEqual(onSendFailure.mock.calls.map(call => call.arguments), [
+        [{payload: rejected, reason: "trigger-rejected"}]
+    ]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher onSendFailure callback threw", error]
+    ]);
+    assert.deepEqual(sent, [
+        [rejected.eventName, rejected.data, rejected.channelName],
+        [valid.eventName, valid.data, valid.channelName]
+    ]);
+});

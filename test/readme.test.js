@@ -36,6 +36,7 @@ test("README declarations and usage match the built package", () => {
             type Member = Assert<Matches<Published.Member, Documented.Member>>;
             type Input = Assert<Matches<Published.PayloadInput, Documented.PayloadInput>>;
             type Output = Assert<Matches<Published.PayloadOutput, Documented.PayloadOutput>>;
+            type Error = Assert<Matches<Published.SendError, Documented.SendError>>;
             type Failure = Assert<Matches<Published.SendFailure, Documented.SendFailure>>;
         `);
         writeFileSync(join(directory, "tsconfig.json"), JSON.stringify({
