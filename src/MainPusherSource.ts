@@ -26,7 +26,7 @@ export class MainPusherSource implements PusherSource {
 
     constructor(
         private pusher: Pusher,
-        private unsubscribeSink?: () => void
+        private disposeDriver?: () => void
     ) {
         pusher.connection.bind("connecting", this.cleanupCancelledChannels);
         pusher.connection.bind("disconnected", this.cleanupCancelledChannels);
@@ -36,7 +36,7 @@ export class MainPusherSource implements PusherSource {
     public dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
-        this.unsubscribeSink?.();
+        this.disposeDriver?.();
         const {receivers, memberStreams, outboundChannels, cancelledChannels} = this.channelState;
         const listeners = new Set<Listener<any>>();
         receivers.forEach(receiver => {

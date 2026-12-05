@@ -8,43 +8,68 @@ type AuthorizationCallback = Parameters<ChannelAuthorizer>[1];
 
 const AUTHORIZATION_TIMEOUT_MS = 10_000;
 
-export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options): ChannelAuthorizer => {
+export const installChannelAuthorization = (socket: Pusher, options: Options): (() => void) => {
     const {channelAuthorizer} = socket.config;
     const ajaxOptions = getAjaxOptions(options);
-    return (params, callback) => {
-        let settled = false;
+    const pending = new Set<() => void>();
+    const reset = () => [...pending].forEach(cancel => cancel());
+    const {connection} = socket;
+    connection.bind("connecting", reset);
+    connection.bind("disconnected", reset);
+
+    socket.config.channelAuthorizer = (params, callback) => {
+        const transport = connection.connection;
+        let abortRequested = false;
         let request: AuthorizationRequest | undefined;
-        const finish = (
-            error: Parameters<AuthorizationCallback>[0],
-            data: Parameters<AuthorizationCallback>[1],
-            expired = false
-        ) => {
-            if (settled) return;
-            settled = true;
+        const settle = () => {
+            if (!pending.delete(cancel)) return false;
             clearTimeout(timer);
-            try {
-                if (expired) request?.abort();
-            } finally {
-                const {state, socket_id} = socket.connection;
-                if (state === "connected" && socket_id === params.socketId) callback(error, data);
+            transport?.unbind("closed", cancel);
+            return true;
+        };
+        const abort = () => {
+            abortRequested = true;
+            request?.abort();
+        };
+        const cancel = () => {
+            if (settle()) abort();
+        };
+        const deliver: AuthorizationCallback = (error, data) => {
+            if (connection.state === "connected" && connection.socket_id === params.socketId) {
+                callback(error, data);
             }
         };
-        const timer = setTimeout(
-            () => finish(new Error("Channel authorization timed out"), null, true),
-            AUTHORIZATION_TIMEOUT_MS
-        );
-        const onResult: AuthorizationCallback = (error, data) => finish(error, data);
+        const timer = setTimeout(() => {
+            if (!settle()) return;
+            try {
+                abort();
+            } finally {
+                deliver(new Error("Channel authorization timed out"), null);
+            }
+        }, AUTHORIZATION_TIMEOUT_MS);
+
+        pending.add(cancel);
+        transport?.bind("closed", cancel);
+        const onResult: AuthorizationCallback = (error, data) => {
+            if (settle()) deliver(error, data);
+        };
         try {
             if (ajaxOptions) {
                 request = authorizeAjax(ajaxOptions, params, onResult);
+                if (abortRequested) request?.abort();
             } else {
                 channelAuthorizer(params, onResult);
             }
         } catch (error) {
-            settled = true;
-            clearTimeout(timer);
+            settle();
             throw error;
         }
+    };
+
+    return () => {
+        connection.unbind("connecting", reset);
+        connection.unbind("disconnected", reset);
+        reset();
     };
 };
 
