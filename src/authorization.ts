@@ -35,14 +35,12 @@ export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options
         );
         const onResult: AuthorizationCallback = (error, data) => {
             if (settled) return;
-            const channelData = data?.channel_data;
-            if (
-                !error &&
-                params.channelName.startsWith("presence-") &&
-                channelData != null &&
-                !isValidPresenceChannelData(channelData)
-            ) {
-                return finish(new Error("Invalid presence authorization channel_data"), null);
+            if (!error && params.channelName.startsWith("presence-")) {
+                if (data == null) return finish(new Error("Invalid presence authorization response"), null);
+                const {channel_data} = data;
+                if (channel_data != null && !isValidPresenceChannelData(channel_data)) {
+                    return finish(new Error("Invalid presence authorization channel_data"), null);
+                }
             }
             finish(error, data);
         };

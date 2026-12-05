@@ -71,10 +71,10 @@ test("a stalled AJAX authorization times out and can be retried on the same conn
         ]);
     });
 
-    finishAuthorization(requests[0], "test-key:expired");
+    finishAuthorization(requests[0], {auth: "test-key:expired"});
     assert.equal(sendEvent.mock.callCount(), 0);
     assert.equal(pusher.channel(channel).subscriptionPending, true);
-    finishAuthorization(requests[1], "test-key:retry");
+    finishAuthorization(requests[1], {auth: "test-key:retry"});
     assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
         ["pusher:subscribe", {auth: "test-key:retry", channel, channel_data: undefined}],
     ]);
@@ -90,7 +90,16 @@ test("a stalled AJAX authorization times out and can be retried on the same conn
     assert.equal(requests[1].abort.mock.callCount(), 0);
 });
 
-test("malformed presence authorization emits one error and allows a retry on the same socket", async (t) => {
+[
+    ["malformed channel_data", {auth: "test-key:test-signature", channel_data: "{"}, "Invalid presence authorization channel_data"],
+    ["a null response", null, "Invalid presence authorization response"],
+].forEach(([scenario, response, message]) => {
+    test(`presence authorization with ${scenario} emits one error and allows a retry on the same socket`, t =>
+        assertPresenceAuthorizationRetry(t, response, message)
+    );
+});
+
+async function assertPresenceAuthorizationRetry(t, response, message) {
     const channel = "presence-room";
     const socketId = "123.456";
     const auth = "test-key:test-signature";
@@ -110,9 +119,9 @@ test("malformed presence authorization emits one error and allows a retry on the
     const errors = [];
     source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
 
-    finishAuthorization(requests[0], auth, "{");
+    finishAuthorization(requests[0], response);
     await nextTurn();
-    const expectedErrors = [{type: "AuthError", error: "Invalid presence authorization channel_data"}];
+    const expectedErrors = [{type: "AuthError", error: message}];
     assert.deepEqual(errors, expectedErrors);
     assert.equal(pusher.channel(channel).subscriptionPending, false);
     assert.equal(sendEvent.mock.callCount(), 0);
@@ -121,7 +130,7 @@ test("malformed presence authorization emits one error and allows a retry on the
     source.selectMembers(channel).addListener({next: members => rosters.push(members)});
     assert.equal(requests.length, 2);
     const channel_data = JSON.stringify({user_id: "alice"});
-    finishAuthorization(requests[1], auth, channel_data);
+    finishAuthorization(requests[1], {auth, channel_data});
     assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
         ["pusher:subscribe", {auth, channel, channel_data}],
     ]);
@@ -133,10 +142,10 @@ test("malformed presence authorization emits one error and allows a retry on the
     assert.deepEqual(rosters, [[{id: "alice", info: {name: "Alice"}}]]);
     assert.deepEqual(errors, expectedErrors);
     assert.equal(pusher.connection.socket_id, socketId);
-});
+}
 
-function finishAuthorization(xhr, auth, channel_data) {
-    Object.assign(xhr, {readyState: 4, status: 200, responseText: JSON.stringify({auth, channel_data})});
+function finishAuthorization(xhr, response) {
+    Object.assign(xhr, {readyState: 4, status: 200, responseText: JSON.stringify(response)});
     xhr.onreadystatechange();
 }
 
