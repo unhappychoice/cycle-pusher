@@ -95,6 +95,34 @@ test("isolation scopes selected channels and outgoing payloads", (t) => {
 });
 
 const dottedScopeError = /Pusher isolation scopes must not contain dots/;
+const dottedChannelError = /Pusher isolation base channel names must not contain dots/;
+
+test("isolated selectors reject dotted base names before subscribing", () => {
+    const {source, subscriptions} = setup();
+    const team = source.isolateSource(source, "team");
+    const chat = team.isolateSource(team, "chat");
+
+    assert.throws(() => team.select("private-chat.messages", "new"), dottedChannelError);
+    assert.throws(() => team.selectWithMetadata("private-chat.messages", "new"), dottedChannelError);
+    assert.throws(() => team.selectMembers("presence-chat.members"), dottedChannelError);
+    assert.throws(() => team.selectMemberAdded("presence-chat.members"), dottedChannelError);
+    assert.throws(() => team.selectMemberRemoved("presence-chat.members"), dottedChannelError);
+    assert.throws(() => chat.select("private-encrypted-chat.messages", "new"), dottedChannelError);
+    assert.deepEqual(subscriptions, []);
+
+    chat.select("private-messages", "new").addListener({});
+    assert.deepEqual(subscriptions, ["private-team.chat.messages"]);
+});
+
+test("isolated sinks reject dotted base names before forwarding a payload", async () => {
+    const {source} = setup();
+    const payload = {channelName: "private-chat.messages", eventName: "client-new", data: {}};
+    const sink = source.isolateSink(Stream.of(payload), "team");
+
+    await assert.rejects(new Promise((resolve, reject) => {
+        sink.subscribe({next: resolve, error: reject, complete: resolve});
+    }), dottedChannelError);
+});
 
 test("source isolation rejects a literal dotted scope and preserves nested channel names", () => {
     const subscriptions = new Set();
