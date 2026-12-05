@@ -5,40 +5,44 @@ const {MainPusherSource} = require("../dist/MainPusherSource");
 
 function makeSource() {
     const channels = new Map();
+    const add = name => {
+        const existing = channels.get(name);
+        if (existing) return existing;
+        const callbacks = new Map();
+        let globalCallback;
+        const channel = {
+            callbacks,
+            subscribed: false,
+            members: { members: {} },
+            bind_global(callback) {
+                assert.equal(globalCallback, undefined);
+                globalCallback = callback;
+            },
+            unbind_global(callback) {
+                assert.equal(globalCallback, callback);
+                globalCallback = undefined;
+            },
+            bind(eventName, callback) {
+                assert.equal(callbacks.has(eventName), false);
+                callbacks.set(eventName, callback);
+            },
+            unbind(eventName, callback) {
+                assert.strictEqual(callbacks.get(eventName), callback);
+                callbacks.delete(eventName);
+            },
+            emit(eventName, data, metadata) {
+                globalCallback?.(eventName, data);
+                callbacks.get(eventName)?.(data, metadata);
+            }
+        };
+        channels.set(name, channel);
+        return channel;
+    };
     const source = new MainPusherSource({
-        connection: { bind() {}, unbind() {} },
-        channels: {add(name) {
-            const existing = channels.get(name);
-            if (existing) return existing;
-            const callbacks = new Map();
-            let globalCallback;
-            const channel = {
-                callbacks,
-                subscribed: false,
-                members: { members: {} },
-                bind_global(callback) {
-                    assert.equal(globalCallback, undefined);
-                    globalCallback = callback;
-                },
-                bind(eventName, callback) {
-                    assert.equal(callbacks.has(eventName), false);
-                    callbacks.set(eventName, callback);
-                },
-                unbind(eventName, callback) {
-                    assert.strictEqual(callbacks.get(eventName), callback);
-                    callbacks.delete(eventName);
-                },
-                emit(eventName, data, metadata) {
-                    globalCallback?.(eventName, data);
-                    callbacks.get(eventName)?.(data, metadata);
-                }
-            };
-            channels.set(name, channel);
-            return channel;
-        }},
-        subscribe(name) {
-            return this.channels.add(name);
-        },
+        connection: {bind() {}, unbind() {}},
+        channels: {add},
+        subscribe: add,
+        unsubscribe: name => channels.delete(name),
         channel: name => channels.get(name)
     });
     return { source, channels };
@@ -51,14 +55,16 @@ function observe(stream) {
 }
 
 test("rejects inherited property names before subscribing", t => {
+    const add = t.mock.fn();
     const subscribe = t.mock.fn();
-    const source = new MainPusherSource({subscribe});
+    const source = new MainPusherSource({connection: {bind() {}}, channels: {add}, subscribe});
 
     ["constructor", "__proto__", "toString"].forEach(name => {
         assert.throws(() => source.select(name, "message"), {
             message: `Invalid channel name "${name}": it conflicts with an inherited property.`
         });
     });
+    assert.equal(add.mock.callCount(), 0);
     assert.equal(subscribe.mock.callCount(), 0);
 });
 
@@ -118,7 +124,7 @@ test("starts and stops matching selectors with one registry operation each and n
     const count = 1000;
     const selectors = Array.from({length: count}, () => source.select("room", "update"));
     const first = observe(selectors[0]);
-    const {events} = source.subscriptions.get("room");
+    const events = source.channelState.receivers.get("room").events;
     const registry = events.get("update");
     const add = t.mock.method(registry.active, "add");
     const remove = t.mock.method(registry.active, "delete");
@@ -143,7 +149,7 @@ test("reuses dispatch snapshots until selector membership changes", () => {
     const {source, channels} = makeSource();
     observe(source.select("room", "message"));
     const room = channels.get("room");
-    const registry = source.subscriptions.get("room").events.get("message");
+    const registry = source.channelState.receivers.get("room").events.get("message");
 
     room.emit("message", 0);
     const snapshot = registry.snapshot;
@@ -194,9 +200,12 @@ test("restarts a selector after its last listener unsubscribes", async () => {
     const {source, channels} = makeSource();
     const messages = source.select("room", "message");
     const first = observe(messages);
+    const firstChannel = channels.get("room");
     first.subscription.unsubscribe();
     await new Promise(resolve => setTimeout(resolve, 0));
-    channels.get("room").emit("message", "missed");
+    assert.equal(channels.has("room"), false);
+    firstChannel.emit("message", "missed");
+    assert.deepEqual(first.values, []);
 
     const second = observe(messages);
     channels.get("room").emit("message", "received");
@@ -263,9 +272,11 @@ test("delivers presence events to roster and event selectors in listener order",
 test("observes membership changes triggered during the initial roster notification", () => {
     const {source, channels} = makeSource();
     const members$ = source.selectMembers("presence-room");
+    const bootstrap = observe(source.select("presence-room", "bootstrap"));
     const room = channels.get("presence-room");
     const alice = { id: "alice", info: { name: "Alice" } };
     room.subscribed = true;
+    bootstrap.subscription.unsubscribe();
     const rosters = [];
 
     members$.addListener({
@@ -282,7 +293,8 @@ test("observes membership changes triggered during the initial roster notificati
     assert.deepEqual(observe(members$).values, [[alice]]);
 });
 
-test("exposes sender IDs from scoped presence events alongside payload-only selectors", () => {
+test("exposes sender IDs from scoped presence events alongside payload-only selectors", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
     const {source, channels} = makeSource();
     const scoped = source.isolateSource(source, "room1");
     const events = observe(scoped.selectWithMetadata("presence-chat", "client-typing"));
@@ -300,6 +312,17 @@ test("exposes sender IDs from scoped presence events alongside payload-only sele
         {data: false, metadata: {}}
     ]);
     assert.deepEqual(payloads.values, [data, false]);
+
+    payloads.subscription.unsubscribe();
+    t.mock.timers.runAll();
+    assert.strictEqual(channels.get("presence-room1.chat"), channel);
+    channel.emit("client-typing", true, {user_id: "bob"});
+    assert.deepEqual(events.values.at(-1), {data: true, metadata: {user_id: "bob"}});
+    assert.deepEqual(payloads.values, [data, false]);
+
+    events.subscription.unsubscribe();
+    t.mock.timers.runAll();
+    assert.equal(channels.has("presence-room1.chat"), false);
 });
 
 test("shares the metadata binding until the last listener leaves and rebinds on restart", t => {
@@ -307,10 +330,10 @@ test("shares the metadata binding until the last listener leaves and rebinds on 
     const {source, channels} = makeSource();
     const first$ = source.selectWithMetadata("public-room", "update");
     const second$ = source.selectWithMetadata("public-room", "update");
-    const channel = channels.get("public-room");
-    assert.equal(channel.callbacks.size, 0);
+    assert.equal(channels.has("public-room"), false);
 
     const first = observe(first$);
+    const channel = channels.get("public-room");
     const callback = channel.callbacks.get("update");
     const second = observe(second$);
     const another = observe(second$);
@@ -325,8 +348,9 @@ test("shares the metadata binding until the last listener leaves and rebinds on 
     t.mock.timers.runAll();
     assert.equal(channel.callbacks.size, 0);
 
+    assert.equal(channels.has("public-room"), false);
     const restarted = observe(first$);
-    channel.emit("update", "restarted");
+    channels.get("public-room").emit("update", "restarted");
     assert.deepEqual(first.values, [{data: "first", metadata: {}}]);
     assert.deepEqual(second.values, first.values);
     assert.deepEqual(another.values, [...first.values, {data: "second", metadata: {}}]);

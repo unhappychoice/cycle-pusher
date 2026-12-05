@@ -62,6 +62,10 @@ test('sends from a subscribed client and displays the event in another client', 
             return this.subscription;
         }
 
+        allChannels() {
+            return this.subscription ? [this.subscription] : [];
+        }
+
         channel() {
             return this.subscription;
         }

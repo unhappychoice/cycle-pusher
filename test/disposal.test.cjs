@@ -64,6 +64,10 @@ class FakePusher {
         return this.channel(name);
     }
 
+    allChannels() {
+        return [...this.channelMap.values()];
+    }
+
     channel(name) {
         return this.channelMap.get(name);
     }
