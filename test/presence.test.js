@@ -69,7 +69,7 @@ test("a successful presence subscription clears a buffered authorization failure
     assert.deepEqual(observe(source.select(channelName, errorEvent)).values, []);
 });
 
-test("independent presence selectors share one conversion per join and leave", (t) => {
+test("independent presence selectors share one roster enumeration per join and leave", (t) => {
     const roster = {alice: "Alice"};
     const channel = presenceChannel(roster, false);
     const source = sourceFor({"presence-room": channel});
@@ -107,6 +107,27 @@ test("independent presence selectors share one conversion per join and leave", (
     assert.equal(channel.enumerations, 4);
     assert.deepEqual(first.values[2], [bob]);
     assert.deepEqual(second.values[2], [bob]);
+});
+
+test("a join deep-copies each roster property once for one presence selector", t => {
+    const roster = {alice: {profile: {nickname: "Alice"}}};
+    const channel = presenceChannel(roster);
+    const source = sourceFor({"presence-room": channel});
+    const observed = observe(source.selectMembers("presence-room"));
+
+    roster.bob = {profile: {nickname: "Bob"}};
+    const defineProperty = t.mock.method(Object, "defineProperty");
+    channel.emit(MEMBER_ADDED);
+    const copiedProperties = defineProperty.mock.calls
+        .map(({arguments: [, key]}) => key)
+        .filter(key => key === "profile" || key === "nickname");
+    defineProperty.mock.restore();
+
+    assert.deepEqual(copiedProperties, ["nickname", "profile", "nickname", "profile"]);
+    assert.deepEqual(observed.values[1], [
+        {id: "alice", info: roster.alice},
+        {id: "bob", info: roster.bob}
+    ]);
 });
 
 test("a new presence selector reads the live roster while another selector is active", () => {
@@ -167,23 +188,46 @@ test("new presence selectors wait for resubscription when a shared roster is act
 });
 
 test("mutating a presence snapshot does not affect other selectors", () => {
-    const channel = presenceChannel({alice: {name: "Alice"}});
+    const roster = {alice: {profile: {name: "Alice"}}};
+    const channel = presenceChannel(roster);
     const source = sourceFor({"presence-room": channel});
     const first$ = source.selectMembers("presence-room");
     const second$ = source.selectMembers("presence-room");
 
     first$.subscribe({next: members => {
         members[0].id = "changed";
-        members[0].info.name = "Changed";
+        members[0].info.profile.name = "Changed";
         members.pop();
     }});
     const second = observe(second$);
 
     channel.emit(MEMBER_ADDED);
-    const snapshot = [{id: "alice", info: {name: "Alice"}}];
+    const snapshot = [{id: "alice", info: {profile: {name: "Alice"}}}];
     assert.deepEqual(second.values, [snapshot, snapshot]);
+    assert.deepEqual(roster.alice, snapshot[0].info);
     assert.deepEqual(observe(source.selectMembers("presence-room")).values, [snapshot]);
     assert.equal(channel.enumerations, 4);
+});
+
+test("presence selectors forward errors while copying nested member info", () => {
+    const failure = new Error("Member info unavailable");
+    const roster = {alice: {profile: {}}};
+    const channel = presenceChannel(roster);
+    const source = sourceFor({"presence-room": channel});
+    const errors = [[], []];
+
+    errors.forEach(received => source.selectMembers("presence-room").addListener({
+        error: error => received.push(error)
+    }));
+    Object.defineProperty(roster.alice.profile, "name", {
+        enumerable: true,
+        get() {
+            throw failure;
+        }
+    });
+
+    channel.emit(MEMBER_ADDED);
+    assert.deepEqual(errors, [[failure], [failure]]);
 });
 
 test("presence selectors forward shared roster conversion errors to all active subscribers", () => {

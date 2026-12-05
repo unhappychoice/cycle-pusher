@@ -7,8 +7,8 @@ import {
     MEMBER_ADDED,
     MEMBER_REMOVED,
     SUBSCRIPTION_SUCCEEDED,
-    toMember,
-    toMembers
+    readMemberEntries,
+    toMember
 } from "./members";
 
 const SUBSCRIPTION_ERROR = "pusher:subscription_error";
@@ -98,7 +98,7 @@ export class MainPusherSource implements PusherSource {
                 const rosterListener: Listener<Member[]> = {
                     next: members => {
                         emitted = true;
-                        listener.next(members.map(toMember));
+                        this.emitMemberSnapshot(members, listener);
                     },
                     error: error => {
                         emitted = true;
@@ -195,7 +195,7 @@ export class MainPusherSource implements PusherSource {
         )
             .map(() => this.pusher.channel(channelName) as PresenceChannel)
             .filter(channel => channel.subscribed)
-            .map(channel => toMembers(channel.members));
+            .map(channel => readMemberEntries(channel.members));
 
         const roster = {
             stream: Stream.merge(
@@ -331,16 +331,23 @@ export class MainPusherSource implements PusherSource {
         let members: Member[];
         try {
             if (!this.pusher.channel(channelName)?.subscribed) return;
-            members = this.readMembers(channelName);
+            members = readMemberEntries((this.pusher.channel(channelName) as PresenceChannel).members);
         } catch (error) {
             listener.error(error);
             return;
         }
-        listener.next(members);
+        this.emitMemberSnapshot(members, listener);
     }
 
-    private readMembers(channelName: string): Member[] {
-        return toMembers((this.pusher.channel(channelName) as PresenceChannel).members);
+    private emitMemberSnapshot(members: Member[], listener: Listener<Member[]>): void {
+        let snapshot: Member[];
+        try {
+            snapshot = members.map(toMember);
+        } catch (error) {
+            listener.error(error);
+            return;
+        }
+        listener.next(snapshot);
     }
 
     private getReceiver(channelName: string): ChannelReceivers {
