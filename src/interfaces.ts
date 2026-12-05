@@ -6,6 +6,7 @@ export interface PusherSource {
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
+    releaseOutboundChannel(channelName: string): void;
     isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
     isolateSource(source: PusherSource, scope: string): PusherSource;
 }

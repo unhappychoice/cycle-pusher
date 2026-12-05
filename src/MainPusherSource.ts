@@ -147,6 +147,12 @@ export class MainPusherSource implements PusherSource {
         this.channelState.outboundChannels.add(channelName);
     }
 
+    public releaseOutboundChannel(channelName: string): void {
+        if (this.channelState.outboundChannels.delete(channelName)) {
+            this.unsubscribeIfUnused(channelName);
+        }
+    }
+
     private collectListeners<T>(events: ChannelListeners<T>, listeners: Set<Listener<any>>): void {
         events.forEach(group => {
             group.active.forEach(listener => listeners.add(listener));
@@ -271,7 +277,7 @@ export class MainPusherSource implements PusherSource {
             stop: () => {
                 detach?.();
                 detach = undefined;
-                this.releaseChannel(channelName);
+                this.releaseReceiveChannel(channelName);
             }
         });
     }
@@ -376,17 +382,22 @@ export class MainPusherSource implements PusherSource {
         receiver.unbindGlobal = () => channel.unbind_global(callback);
     }
 
-    private releaseChannel(channelName: string): void {
-        const {receivers, outboundChannels} = this.channelState;
+    private releaseReceiveChannel(channelName: string): void {
+        const {receivers} = this.channelState;
         const receiver = receivers.get(channelName);
         if (!receiver || receiver.events.size || receiver.metadataEvents.size) return;
 
         receiver.unbindGlobal?.();
         receivers.delete(channelName);
-        if (outboundChannels.has(channelName)) return;
+        this.unsubscribeIfUnused(channelName, receiver.channel);
+    }
 
-        const {channel} = receiver;
-        if (channel.subscriptionPending) this.watchCancelledChannel(channel);
+    private unsubscribeIfUnused(channelName: string, receiverChannel?: Channel): void {
+        const {receivers, outboundChannels} = this.channelState;
+        if (receivers.has(channelName) || outboundChannels.has(channelName)) return;
+
+        const channel = receiverChannel ?? this.pusher.channel(channelName);
+        if (channel?.subscriptionPending) this.watchCancelledChannel(channel);
         this.pusher.unsubscribe(channelName);
     }
 
