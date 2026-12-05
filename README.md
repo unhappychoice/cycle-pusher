@@ -44,6 +44,7 @@ export interface PusherSource {
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
+    releaseOutboundChannel(channelName: string): void;
     isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
     isolateSource(source: PusherSource, scope: string): PusherSource;
 }
@@ -185,6 +186,16 @@ const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
 The driver continues processing later payloads after a failed send, including when the callback is omitted.
 If `onSendFailure` throws synchronously, the driver reports the thrown value via `console.error`
 and continues processing later payloads.
+
+### Release outbound channels
+
+In the source build, sending on a registered channel keeps its subscription
+available after the last receive selector stops. Call
+`sources.pusher.releaseOutboundChannel(channelName)` when leaving a room.
+The channel unsubscribes once the last receive listener stops and outbound
+retention has been released. Active selectors continue receiving events, and
+a later send on a still-registered channel renews outbound retention.
+On an isolated source, pass the same local channel name you use with `select`.
 
 ### Presence channels
 
