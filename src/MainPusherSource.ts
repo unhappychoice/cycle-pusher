@@ -77,7 +77,10 @@ export class MainPusherSource implements PusherSource {
             return this.addListener(metadataEvents, eventName, listener, emit => {
                 const callback = (data: any, metadata?: EventWithMetadata["metadata"]) => {
                     const userId = metadata?.user_id;
-                    emit({data, metadata: userId === undefined ? {} : {user_id: userId}});
+                    emit({
+                        data: isMemberEvent(eventName) ? toMember(data) : data,
+                        metadata: userId === undefined ? {} : {user_id: userId}
+                    });
                 };
                 channel.bind(eventName, callback);
                 return () => channel.unbind(eventName, callback);
