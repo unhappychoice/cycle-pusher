@@ -17,7 +17,6 @@
     "noUnusedParameters": true,
     "outDir": "dist",
     "rootDir": "src",
-    "skipDefaultLibCheck": true,
     "skipLibCheck": true,
     "sourceMap": true,
     "stripInternal": true,
