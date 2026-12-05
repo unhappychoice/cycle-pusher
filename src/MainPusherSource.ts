@@ -89,13 +89,13 @@ export class MainPusherSource implements PusherSource {
         this.requirePresenceChannel(channelName);
 
         if (this.disposed) return Stream.empty();
-        const members$ = this.channelMembers(channelName);
-        let rosterListener: Listener<Member[]> | undefined;
+        let detach: (() => void) | undefined;
         return Stream.createWithMemory<Member[]>({
             start: listener => {
                 if (this.disposed) return listener.complete();
+                const roster = this.channelMembers(channelName);
                 let emitted = false;
-                rosterListener = {
+                const rosterListener: Listener<Member[]> = {
                     next: members => {
                         emitted = true;
                         listener.next(members.map(toMember));
@@ -106,14 +106,21 @@ export class MainPusherSource implements PusherSource {
                     },
                     complete: () => listener.complete()
                 };
-                members$.addListener(rosterListener);
+                roster.listeners++;
+                detach = () => {
+                    if (--roster.listeners === 0) this.channelState.memberStreams.delete(channelName);
+                    roster.stream.removeListener(rosterListener);
+                };
+                roster.stream.addListener(rosterListener);
                 if (emitted || this.disposed) return;
                 if (this.subscribe(channelName, listener) && !emitted) {
                     this.emitInitialMembers(channelName, listener);
                 }
             },
             stop: () => {
-                if (rosterListener) members$.removeListener(rosterListener);
+                const remove = detach;
+                detach = undefined;
+                remove?.();
             }
         });
     }
@@ -176,10 +183,10 @@ export class MainPusherSource implements PusherSource {
         });
     }
 
-    private channelMembers(channelName: string): Stream<Member[]> {
+    private channelMembers(channelName: string): MemberStream {
         const {memberStreams} = this.channelState;
-        const existing$ = memberStreams.get(channelName);
-        if (existing$) return existing$;
+        const existing = memberStreams.get(channelName);
+        if (existing) return existing;
 
         const changes$ = this.selectEvents(
             channelName,
@@ -190,12 +197,15 @@ export class MainPusherSource implements PusherSource {
             .filter(channel => channel.subscribed)
             .map(channel => toMembers(channel.members));
 
-        const members$ = Stream.merge(
-            this.channelResets$.map((): Member[] => []),
-            changes$
-        );
-        memberStreams.set(channelName, members$);
-        return members$;
+        const roster = {
+            stream: Stream.merge(
+                this.channelResets$.map((): Member[] => []),
+                changes$
+            ),
+            listeners: 0
+        };
+        memberStreams.set(channelName, roster);
+        return roster;
     }
 
     private requireChannelName(channelName: string): void {
@@ -418,9 +428,14 @@ export class MainPusherSource implements PusherSource {
 
 interface ChannelState {
     receivers: Map<string, ChannelReceivers>;
-    memberStreams: Map<string, Stream<Member[]>>;
+    memberStreams: Map<string, MemberStream>;
     outboundChannels: Set<string>;
     cancelledChannels: WeakMap<Channel, () => void>;
+}
+
+interface MemberStream {
+    stream: Stream<Member[]>;
+    listeners: number;
 }
 
 interface ChannelReceivers {
