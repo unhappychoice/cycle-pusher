@@ -1,5 +1,5 @@
-const {EventEmitter} = require("node:events");
 const assert = require("node:assert/strict");
+const {EventEmitter} = require("node:events");
 const {test} = require("node:test");
 const {setImmediate, setTimeout} = require("node:timers/promises");
 const {run} = require("@cycle/run");
@@ -39,16 +39,20 @@ class FakeChannel {
 }
 
 class FakePusher {
+    config = {};
     static instances = [];
     static isReady = true;
-    connection = Object.assign(new EventEmitter(), {state: "connected"});
+    connectionEvents = new EventEmitter();
+    connection = {
+        state: "connected",
+        bind: this.connectionEvents.on.bind(this.connectionEvents),
+        unbind: this.connectionEvents.off.bind(this.connectionEvents),
+    };
     channelMap = new Map();
     channels = {add: name => this.addChannel(name)};
     disconnectCount = 0;
 
     constructor() {
-        this.connection.bind = this.connection.on.bind(this.connection);
-        this.connection.unbind = this.connection.off.bind(this.connection);
         FakePusher.instances.push(this);
     }
 
@@ -63,6 +67,10 @@ class FakePusher {
         return this.channel(name);
     }
 
+    allChannels() {
+        return [...this.channelMap.values()];
+    }
+
     channel(name) {
         return this.channelMap.get(name);
     }
@@ -70,6 +78,7 @@ class FakePusher {
     disconnect() {
         this.disconnectCount++;
         this.connection.state = "disconnected";
+        this.connectionEvents.emit("disconnected");
     }
 }
 
@@ -164,6 +173,7 @@ test("disposal during dispatch completes every active selector and stops deliver
         complete: () => completed.push("second"),
     });
     source.selectMembers("presence-room").addListener({
+        next: value => received.push(value),
         complete: () => completed.push("members"),
     });
     source.selectMemberAdded("presence-room").addListener({
@@ -174,6 +184,7 @@ test("disposal during dispatch completes every active selector and stops deliver
 
     assert.deepEqual(received, []);
     assert.deepEqual(completed.sort(), ["first", "member added", "members", "second"]);
+    assert.deepEqual(socket.connectionEvents.eventNames(), []);
     assert.equal(socket.disconnectCount, 1);
     await Promise.resolve();
     assert.equal(FakePusher.instances.includes(socket), false);
@@ -222,7 +233,7 @@ test("disposal drops queued sends and completes send error selectors", () => {
     const sink = Stream.create();
     const source = makePusherDriver("test-key", {cluster: "test"})(sink);
     const socket = FakePusher.instances.at(-1);
-    source.select("room", "message");
+    source.select("room", "message").addListener({});
     const room = socket.channel("room");
     room.subscribed = false;
     const errors = source.selectSendErrors("room");
@@ -240,8 +251,8 @@ test("disposal drops queued sends and completes send error selectors", () => {
 
     room.subscribed = true;
     room.emit("pusher:subscription_succeeded");
-    socket.connection.emit("disconnected");
+    socket.connectionEvents.emit("disconnected");
     assert.deepEqual(room.triggered, []);
     assert.deepEqual(completed, ["active", "restarted", "late"]);
-    assert.deepEqual(socket.connection.eventNames(), []);
+    assert.deepEqual(socket.connectionEvents.eventNames(), []);
 });

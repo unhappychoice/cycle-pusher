@@ -9,26 +9,27 @@ test("receives matching events and sends only valid client events to the selecte
     const channels = new Map(["private-chat", "private-other"].map(name => [name, {
         subscribed: false,
         bind_global: listener => receive.set(name, listener),
+        unbind_global: () => {},
+        bind() {},
         trigger
     }]));
 
     const lookupChannel = t.mock.fn(name => {
-        assert.equal(name, "private-chat");
         return channels.get(name);
     });
 
     t.mock.module("pusher-js", {
-        exports: {
-            default: class {
-                connection = connection;
-                channels = {add: name => channels.get(name)};
+        defaultExport: class {
+            config = {};
+            connection = connection;
+            channels = {add: name => channels.get(name)};
 
-                subscribe(name) {
-                    return channels.get(name);
-                }
-
-                channel = lookupChannel;
+            subscribe(name) {
+                return channels.get(name);
             }
+
+            channel = lookupChannel;
+            unsubscribe() {}
         }
     });
     const {makePusherDriver} = require("../dist");

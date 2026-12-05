@@ -6,9 +6,11 @@ const {MainPusherSource} = require("../dist/MainPusherSource");
 const setup = () => {
     const subscriptions = [];
     const source = new MainPusherSource({
-        connection: {state: "connecting", bind() {}},
-        channels: {add: () => ({bind_global() {}})},
-        subscribe: channelName => subscriptions.push(channelName)
+        connection: {bind() {}},
+        subscribe(channelName) {
+            subscriptions.push(channelName);
+        },
+        channels: {add: () => ({bind_global() {}})}
     });
     return {source, subscriptions};
 };
@@ -43,7 +45,9 @@ const typeChange = /Isolation scope .* changes the channel type/;
 ].forEach(([scope, channelName, scopedName]) => {
     test(`maps ${channelName} to ${scopedName} on both paths`, async () => {
         const {source, subscriptions} = setup();
-        source.isolateSource(source, scope).select(channelName, "new");
+        const stream = source.isolateSource(source, scope).select(channelName, "new");
+        assert.deepEqual(subscriptions, []);
+        stream.addListener({});
         assert.deepEqual(subscriptions, [scopedName]);
 
         const payload = {channelName, eventName: "new", data: {text: "hello"}};
@@ -56,16 +60,26 @@ const typeChange = /Isolation scope .* changes the channel type/;
 });
 
 test("isolation scopes selected channels and outgoing payloads", (t) => {
-    const subscribe = t.mock.fn();
+    const channel = {bind_global() {}, unbind_global() {}};
+    const subscribe = t.mock.fn(() => channel);
     const source = new MainPusherSource({
         connection: {bind() {}},
-        channels: {add: () => ({bind_global() {}})},
-        subscribe
+        subscribe,
+        channels: {add: () => channel},
+        channel: () => channel,
+        unsubscribe() {}
     });
     const isolated = source.isolateSource(source, "room1");
 
-    isolated.select("messages", "new");
-    isolated.select("presence-members", "pusher:member_added");
+    const messages$ = isolated.select("messages", "new");
+    const members$ = isolated.select("presence-members", "pusher:member_added");
+    assert.equal(subscribe.mock.callCount(), 0);
+    const messages = messages$.subscribe({next() {}});
+    const members = members$.subscribe({next() {}});
+    t.after(() => {
+        messages.unsubscribe();
+        members.unsubscribe();
+    });
     assert.deepEqual(subscribe.mock.calls.map(call => call.arguments), [
         ["room1.messages"],
         ["presence-room1.members"]
@@ -83,29 +97,32 @@ test("isolation scopes selected channels and outgoing payloads", (t) => {
 const dottedScopeError = /Pusher isolation scopes must not contain dots/;
 
 test("source isolation rejects a literal dotted scope and preserves nested channel names", () => {
-    const subscriptions = [];
+    const subscriptions = new Set();
     const source = new MainPusherSource({
-        connection: {state: "connecting", bind() {}},
+        connection: {bind() {}},
         channels: {add: () => ({bind_global() {}})},
-        subscribe(channelName) {
-            subscriptions.push(channelName);
-        }
+        channel: () => undefined,
+        subscribe: channelName => subscriptions.add(channelName)
     });
 
     assert.throws(() => source.isolateSource(source, "team.chat"), dottedScopeError);
-    assert.deepEqual(subscriptions, []);
+    assert.equal(subscriptions.size, 0);
 
     const team = source.isolateSource(source, "team");
     const chat = team.isolateSource(team, "chat");
-    team.select("messages", "new");
-    chat.select("messages", "new");
-    chat.selectMembers("presence-members");
+    const streams = [
+        team.select("messages", "new"),
+        chat.select("messages", "new"),
+        chat.selectMembers("presence-members")
+    ];
+    assert.equal(subscriptions.size, 0);
+    streams.forEach(stream => stream.addListener({}));
 
-    assert.deepEqual(subscriptions, ["team.messages", "team.chat.messages", "presence-team.chat.members"]);
+    assert.deepEqual([...subscriptions], ["team.messages", "team.chat.messages", "presence-team.chat.members"]);
 });
 
 test("sink isolation rejects a literal dotted scope before consuming the stream", () => {
-    const source = new MainPusherSource({connection: {state: "connecting", bind() {}}});
+    const source = new MainPusherSource({connection: {bind() {}}});
     const payload = {channelName: "private-messages", eventName: "client-new", data: {id: 1}};
     const sink = Stream.of(payload);
 
@@ -121,35 +138,42 @@ test("sink isolation rejects a literal dotted scope before consuming the stream"
 
 test("the driver sends a scoped payload after nullish sink emissions", (t) => {
     const trigger = t.mock.fn();
-    const channel = {subscribed: true, bind_global() {}, trigger};
-    const channels = new Map();
+    const channel = {subscribed: true, bind_global() {}, unbind_global() {}, bind() {}, trigger};
     t.mock.module("pusher-js", {
-        exports: {
-            default: class {
-                connection = {state: "connected", bind() {}};
-                channels = {add: name => { channels.set(name, channel); return channel; }};
+        defaultExport: class {
+            config = {};
+            connection = {state: "connected", bind() {}};
+            channelMap = new Map();
 
-                subscribe(name) {
-                    channels.set(name, channel);
+            channels = {
+                add: name => {
+                    this.channelMap.set(name, channel);
                     return channel;
                 }
+            };
 
-                channel(name) {
-                    return channels.get(name);
-                }
+            subscribe(name) {
+                return this.channels.add(name);
+            }
+
+            channel(name) {
+                return this.channelMap.get(name);
             }
         }
     });
 
     const {makePusherDriver} = require("../dist");
     const driver = makePusherDriver("test-key", {cluster: "test"});
-    const sink = Stream.create();
-    const source = driver(sink);
-    source.select("private-room1.messages", "client-new");
+    const outgoing$ = Stream.create();
+    const source = driver(outgoing$);
+    const receive = source.select("private-room1.messages", "client-new").subscribe({});
+    t.after(() => receive.unsubscribe());
 
     const data = {text: "hello"};
-    const payload$ = Stream.of(null, undefined, {channelName: "private-messages", eventName: "client-new", data});
-    source.isolateSink(payload$, "room1").addListener({next: payload => sink.shamefullySendNext(payload)});
+    const sink = Stream.of(null, undefined, {channelName: "private-messages", eventName: "client-new", data});
+    source.isolateSink(sink, "room1").addListener({
+        next: payload => outgoing$.shamefullySendNext(payload)
+    });
 
     assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [["client-new", data]]);
 });

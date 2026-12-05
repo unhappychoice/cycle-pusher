@@ -31,21 +31,22 @@ test('delivers a synchronous channel authorization failure exactly once', (t) =>
     const secondFailure$ = source.select('private-room', 'pusher:subscription_error');
     source.selectWithMetadata('private-room', 'pusher:subscription_error')
         .addListener({ next: (payload) => metadataFailures.push(payload) });
-    assert.deepEqual(metadataFailures, []);
+    assert.deepEqual(metadataFailures, [{ data: failure(1), metadata: {} }]);
 
     secondFailure$.addListener({ next: (payload) => secondFailures.push(payload) });
     assert.deepEqual(secondFailures, [failure(1)]);
     assert.deepEqual(sendErrors, [{ payload, reason: 'subscription-error', cause: failure(1) }]);
 
     firstFailure$.addListener({ next: (payload) => firstFailures.push(payload) });
-    assert.deepEqual(firstFailures, []);
-    assert.equal(authorize.mock.callCount(), 3);
+    assert.deepEqual(firstFailures, [failure(2)]);
+    assert.deepEqual(secondFailures, [failure(1), failure(2)]);
+    assert.equal(authorize.mock.callCount(), 2);
 
     source.select('private-room', 'message')
         .addListener({ next: (payload) => messages.push(payload) });
-    assert.deepEqual(metadataFailures, [{ data: failure(4), metadata: {} }]);
-    assert.deepEqual(firstFailures, [failure(4)]);
-    assert.deepEqual(secondFailures, [failure(1), failure(4)]);
+    assert.deepEqual(metadataFailures, [1, 2, 3].map(attempt => ({ data: failure(attempt), metadata: {} })));
+    assert.deepEqual(firstFailures, [failure(2), failure(3)]);
+    assert.deepEqual(secondFailures, [failure(1), failure(2), failure(3)]);
     assert.deepEqual(messages, []);
-    assert.equal(authorize.mock.callCount(), 4);
+    assert.equal(authorize.mock.callCount(), 3);
 });

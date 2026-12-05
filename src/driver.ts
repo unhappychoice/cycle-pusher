@@ -4,7 +4,7 @@ import Stream from "xstream";
 import {PayloadInput, PusherSource, SendFailure} from "./interfaces";
 import {MainPusherSource} from "./MainPusherSource";
 
-declare const console: {error(message: string, error: unknown): void};
+import {withChannelAuthorizationTimeout} from "./authorization";
 
 export const makePusherDriver = (
     app_key: string,
@@ -17,6 +17,7 @@ export const makePusherDriver = (
 
     return (payload$: Stream<PayloadInput>): PusherSource => {
         const socket = new Pusher(app_key, configuration);
+        socket.config.channelAuthorizer = withChannelAuthorizationTimeout(socket, configuration);
         const source = new MainPusherSource(socket, reportSendFailure);
         source.attachSink(
             payload$.subscribe({

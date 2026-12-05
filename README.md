@@ -174,15 +174,16 @@ to the console with the snippet above. The sending connection does not receive i
 
 ### Client events
 
-Register the target private or presence channel with a selector such as `select` before
-sending a `client-*` event. The driver queues sends until Pusher confirms the channel
+Start listening to the target private or presence channel with a selector such as
+`select` before sending a `client-*` event. The driver queues sends until Pusher confirms the channel
 subscription, even if the sink completes first. The queue copies the channel name,
 event name, and data reference when the sink emits. Keep referenced data unchanged
 until the event is sent.
 
 Observe failures with `sources.pusher.selectSendErrors("private-channel1")`. The stream
 emits `SendError` values with the outgoing `payload`, a `reason`, and a `cause` when
-available. Attach a listener before sending to observe every failure.
+available. Attach a listener before sending to observe the failures listed below.
+Invalid event names are reported through the optional `onSendFailure` callback.
 
 | Reason | When it occurs |
 | --- | --- |
@@ -207,8 +208,8 @@ accepts two arguments in `makePusherDriver`.
 
 Pass an optional callback to `makePusherDriver` to receive a `SendFailure` for an
 invalid event name, a missing channel, or a failed trigger, including triggers
-attempted after subscription succeeds. Use `selectSendErrors` for subscription and connection failures. Each failure
-contains the outgoing `payload` and a `reason`.
+attempted after subscription succeeds. Use `selectSendErrors` for subscription and
+connection failures. Each failure contains the outgoing `payload` and a `reason`.
 
 ```typescript
 const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
@@ -220,7 +221,7 @@ const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
   with `client-` (for example, `client-message` is valid). The driver drops the payload
   before looking up the channel and reports the failure synchronously.
 - `channel-not-found` means no channel was registered for the outgoing channel name.
-  The driver drops the payload. Use a receive selector to register the channel before sending.
+  The driver drops the payload. Start listening to a receive selector to register the channel before sending.
 - `trigger-rejected` means Pusher returned `false` from `trigger`.
 - `trigger-error` means Pusher threw from `trigger`. The failure also contains the thrown value as `error`.
 
@@ -236,6 +237,9 @@ npm `2.0.9`. [Build the current source](#build-from-source) to use these selecto
 `selectMembers`, `selectMemberAdded` and `selectMemberRemoved` observe the members of a
 [presence channel](https://pusher.com/docs/channels/using_channels/presence-channels/).
 
+`selectMembers` emits an empty array when Pusher resets its channels and publishes the
+synchronized roster once the channel resubscribes.
+
 ```typescript
 function main(sources) {
     // Current members; emits on subscription and whenever a member joins or leaves
@@ -250,6 +254,10 @@ function main(sources) {
 ```
 
 Subscribing to a presence channel requires an authorization endpoint (see `channelAuthorization` in the pusher options).
+
+In the source build, private and presence channel authorization times out after
+10 seconds and emits `pusher:subscription_error`. The built-in AJAX authorizer
+aborts the expired request. A fresh selector can retry on the same connection.
 
 ### Sender IDs on presence client events
 

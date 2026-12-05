@@ -11,6 +11,7 @@ const Stream = require('xstream').default;
 test('sends from a subscribed client and displays the event in another client', async () => {
     const clients = [];
     class FakePusher {
+        config = {};
         static instances = [];
         static isReady = true;
         connection = {state: 'connecting', bind() {}, unbind() {}};
@@ -47,6 +48,10 @@ test('sends from a subscribed client and displays the event in another client', 
                 }
             };
             return this.subscription;
+        }
+
+        allChannels() {
+            return this.subscription ? [this.subscription] : [];
         }
 
         channel() {

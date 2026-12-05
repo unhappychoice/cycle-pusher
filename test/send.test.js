@@ -7,6 +7,8 @@ const pusherModule = require.resolve("pusher-js");
 require("pusher-js");
 
 class FakePusher {
+    config = {};
+
     constructor() {
         this.channels = new Map();
         this.channels.add = name => this.addChannel(name);
@@ -23,6 +25,10 @@ class FakePusher {
             this.channels.forEach(channel => { channel.subscriptionPending = true; });
         });
         FakePusher.instance = this;
+    }
+
+    allChannels() {
+        return [...this.channels.values()];
     }
 
     channel(name) {
@@ -42,6 +48,7 @@ class FakePusher {
             subscriptionPending: false,
             sent: [],
             bind_global(callback) { this.emit = callback; },
+            bind() {},
             trigger(event, data) { this.sent.push([event, data]); return true; }
         };
         this.channels.set(name, channel);
@@ -71,7 +78,7 @@ function setup() {
     const sink = Stream.create();
     const source = makePusherDriver("key", {})(sink);
     const socket = FakePusher.instance;
-    source.select(payload.channelName, "message");
+    source.select(payload.channelName, "message").addListener({});
     const errors = [];
     source.selectSendErrors(payload.channelName).addListener({next: error => errors.push(error)});
     return {sink, source, socket, channel: socket.channel(payload.channelName), errors};
@@ -106,7 +113,7 @@ test("drains sends for a channel registered only through the metadata selector",
     const sink = Stream.create();
     const source = makePusherDriver("key", {})(sink);
     const socket = FakePusher.instance;
-    source.selectWithMetadata(payload.channelName, "message");
+    source.selectWithMetadata(payload.channelName, "message").addListener({});
     const channel = socket.channel(payload.channelName);
 
     sink.shamefullySendNext(payload);
@@ -362,7 +369,7 @@ test("scopes failure selection to the isolated channel", () => {
     const sink = Stream.create();
     const source = makePusherDriver("key", {})(sink);
     const isolated = source.isolateSource(source, "component");
-    isolated.select("private-room", "message");
+    isolated.select("private-room", "message").addListener({});
     const errors = [];
     isolated.selectSendErrors("private-room").addListener({next: error => errors.push(error)});
     source.isolateSink(Stream.of(payload), "component").addListener({
@@ -389,7 +396,7 @@ test("reports a send after a subscription failed synchronously", () => {
         channel.emit?.("pusher:subscription_error");
         return channel;
     };
-    source.select(payload.channelName, "message");
+    source.select(payload.channelName, "message").addListener({});
     const errors = [];
     source.selectSendErrors(payload.channelName).addListener({next: error => errors.push(error)});
     sink.shamefullySendNext(payload);

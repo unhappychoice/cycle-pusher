@@ -66,9 +66,14 @@ test('encrypted isolation authorizes the scoped channel and rejects client event
   const socket = connect.mock.calls[0].this;
   const channelName = 'private-encrypted-room1.messages';
   const channel = socket.channel(channelName);
-  channel.authorize('1.2', (error) => assert.ifError(error));
+  const socketId = '1.2';
+  socket.connection.state = 'connected';
+  socket.connection.socket_id = socketId;
+  const onAuthorized = t.mock.fn((error) => assert.ifError(error));
+  channel.authorize(socketId, onAuthorized);
+  assert.equal(onAuthorized.mock.callCount(), 1);
   assert.deepEqual(authorize.mock.calls[0].arguments[0], {
-    socketId: '1.2',
+    socketId,
     channelName,
   });
   socket.connection.state = 'connected';
