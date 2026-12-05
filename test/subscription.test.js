@@ -90,8 +90,53 @@ test("a stalled AJAX authorization times out and can be retried on the same conn
     assert.equal(requests[1].abort.mock.callCount(), 0);
 });
 
-function finishAuthorization(xhr, auth) {
-    Object.assign(xhr, {readyState: 4, status: 200, responseText: JSON.stringify({auth})});
+test("malformed presence authorization emits one error and allows a retry on the same socket", async (t) => {
+    const channel = "presence-room";
+    const socketId = "123.456";
+    const auth = "test-key:test-signature";
+    const requests = [];
+    t.mock.method(Pusher.Runtime, "createXHR", () => {
+        const xhr = {open() {}, setRequestHeader() {}, send() {}};
+        requests.push(xhr);
+        return xhr;
+    });
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = socketId;
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const errors = [];
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+
+    finishAuthorization(requests[0], auth, "{");
+    await nextTurn();
+    const expectedErrors = [{type: "AuthError", error: "Invalid presence authorization channel_data"}];
+    assert.deepEqual(errors, expectedErrors);
+    assert.equal(pusher.channel(channel).subscriptionPending, false);
+    assert.equal(sendEvent.mock.callCount(), 0);
+
+    const rosters = [];
+    source.selectMembers(channel).addListener({next: members => rosters.push(members)});
+    assert.equal(requests.length, 2);
+    const channel_data = JSON.stringify({user_id: "alice"});
+    finishAuthorization(requests[1], auth, channel_data);
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth, channel, channel_data}],
+    ]);
+    pusher.connection.emit("message", {
+        channel,
+        event: "pusher_internal:subscription_succeeded",
+        data: {presence: {hash: {alice: {name: "Alice"}}, count: 1}},
+    });
+    assert.deepEqual(rosters, [[{id: "alice", info: {name: "Alice"}}]]);
+    assert.deepEqual(errors, expectedErrors);
+    assert.equal(pusher.connection.socket_id, socketId);
+});
+
+function finishAuthorization(xhr, auth, channel_data) {
+    Object.assign(xhr, {readyState: 4, status: 200, responseText: JSON.stringify({auth, channel_data})});
     xhr.onreadystatechange();
 }
 

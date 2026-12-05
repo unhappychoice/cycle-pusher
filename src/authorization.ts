@@ -33,7 +33,19 @@ export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options
             () => finish(new Error("Channel authorization timed out"), null, true),
             AUTHORIZATION_TIMEOUT_MS
         );
-        const onResult: AuthorizationCallback = (error, data) => finish(error, data);
+        const onResult: AuthorizationCallback = (error, data) => {
+            if (settled) return;
+            const channelData = data?.channel_data;
+            if (
+                !error &&
+                params.channelName.startsWith("presence-") &&
+                channelData != null &&
+                !isValidPresenceChannelData(channelData)
+            ) {
+                return finish(new Error("Invalid presence authorization channel_data"), null);
+            }
+            finish(error, data);
+        };
         try {
             if (ajaxOptions) {
                 request = authorizeAjax(ajaxOptions, params, onResult);
@@ -46,6 +58,15 @@ export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options
             throw error;
         }
     };
+};
+
+const isValidPresenceChannelData = (channelData: string): boolean => {
+    try {
+        const userId = JSON.parse(channelData)?.user_id;
+        return typeof userId === "string" || typeof userId === "number";
+    } catch {
+        return false;
+    }
 };
 
 const getAjaxOptions = (options: Options): AjaxOptions | undefined => {
