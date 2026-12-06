@@ -48,6 +48,8 @@ export declare const makePusherDriver: (
 ) => Driver<Stream<PayloadInput>, PusherSource>;
 
 export interface PusherSource {
+    /** Emits when the connection resets its channel subscriptions. */
+    selectChannelResets(): Stream<void>;
     select(channelName: string, eventName: string): Stream<any>;
     selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
     selectMembers(channelName: string): Stream<Member[]>;
@@ -311,6 +313,13 @@ sources.pusher.select("presence-members", "pusher:member_added"); // listens on 
 Nested isolation stacks the scopes from the outside in (`outer.inner.messages`). Scope names
 must be strings without dots. A scope such as `team.chat` throws when applied to a source or sink.
 Use nested scopes `team` and `chat` to produce `team.chat.messages`.
+
+Base channel names passed to isolated selectors and sinks must also be free of dots.
+For example, under `team`, selecting `private-chat.messages` throws before subscribing,
+and sending to it errors the isolated sink before the payload is forwarded. To use
+the physical channel `private-team.chat.messages`, authorize that exact name at
+the endpoint and use `private-messages` under nested scopes `team` and `chat`.
+Unscoped selectors and sinks can still use dotted physical channel names.
 
 Server publishers must publish to the scoped name that subscribers use. For scope `room1`,
 the cache channel names are:
