@@ -121,10 +121,12 @@ export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOp
 };
 
 const toAuthorizationError = (error: unknown): Error => {
+    const fallbackMessage = "Channel authorization failed";
     try {
-        return error instanceof Error ? error : new Error(String(error));
+        if (error instanceof Error) return error;
+        return Object.assign(new Error(error == null ? fallbackMessage : String(error)), {cause: error});
     } catch {
-        return new Error("Channel authorization failed");
+        return Object.assign(new Error(fallbackMessage), {cause: error});
     }
 };
 

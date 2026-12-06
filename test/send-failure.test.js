@@ -129,6 +129,143 @@ function setupDriver(mock, options) {
     const sink = Stream.create();
     const source = makePusherDriver("test", {cluster: "mt1"}, onSendFailure)(sink);
     const subscription = source.select(valid.channelName, valid.eventName).subscribe({});
-    Pusher.instances.at(-1).channel(valid.channelName).subscribed = true;
-    return {failures, sent, sink, source, subscription};
+    const socket = Pusher.instances.at(-1);
+    socket.connection.state = "connected";
+    socket.channel(valid.channelName).subscribed = true;
+    return {failures, sent, sink, source, subscription, channel: socket.channel(valid.channelName)};
 }
+
+test("reports a queued trigger failure through the callback and source", ({mock}) => {
+    const {failures, sent, sink, source, channel} = setupDriver(mock);
+    const rejected = {...valid, eventName: "client-reject"};
+    const errors = [];
+    source.selectSendErrors(valid.channelName).addListener({next: error => errors.push(error)});
+    channel.subscribed = false;
+    channel.subscriptionPending = true;
+
+    sink.shamefullySendNext(rejected);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(failures, []);
+    assert.deepEqual(errors, []);
+
+    channel.subscribed = true;
+    channel.subscriptionPending = false;
+    channel.emit("pusher:subscription_succeeded");
+    const failure = {payload: rejected, reason: "trigger-rejected"};
+    assert.deepEqual(failures, [failure]);
+    assert.deepEqual(errors, [failure]);
+    assert.deepEqual(sent, [[rejected.eventName, rejected.data, rejected.channelName]]);
+});
+
+test("continues draining queued sends after the failure callback throws", ({mock}) => {
+    const error = new Error("reporting failed");
+    const onSendFailure = mock.fn(() => {
+        throw error;
+    });
+    const report = mock.method(console, "error", () => {});
+    const {sent, sink, channel} = setupDriver(mock, {onSendFailure});
+    const rejected = {...valid, eventName: "client-reject"};
+    channel.subscribed = false;
+    channel.subscriptionPending = true;
+
+    sink.shamefullySendNext(rejected);
+    sink.shamefullySendNext(valid);
+    assert.deepEqual(sent, []);
+
+    channel.subscribed = true;
+    channel.subscriptionPending = false;
+    channel.emit("pusher:subscription_succeeded");
+
+    assert.deepEqual(onSendFailure.mock.calls.map(call => call.arguments), [
+        [{payload: rejected, reason: "trigger-rejected"}]
+    ]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher onSendFailure callback threw", error]
+    ]);
+    assert.deepEqual(sent, [
+        [rejected.eventName, rejected.data, rejected.channelName],
+        [valid.eventName, valid.data, valid.channelName]
+    ]);
+});
+
+test("reports queued and later sends when a retained channel fails reauthorization", async t => {
+    const {sink, source, subscription, channel, sent} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const {channelName} = valid;
+    const socket = Pusher.instances.at(-1);
+    const errors = [];
+    const cause = new Error("Reauthorization denied");
+    const authorize = t.mock.method(socket.config, "channelAuthorizer", (_, callback) => callback(cause, null));
+    source.selectSendErrors(channelName).addListener({next: error => errors.push(error)});
+
+    sink.shamefullySendNext(valid);
+    subscription.unsubscribe();
+    await delay(0);
+
+    socket.connection.state = "connecting";
+    socket.connection.emit("connecting");
+    channel.disconnect();
+    source.connectionState().addListener({
+        next: state => {
+            if (state === "connected") sink.shamefullySendNext(valid);
+        }
+    });
+    socket.connection.state = "connected";
+    socket.connection.emit("state_change", {previous: "connecting", current: "connected"});
+    assert.deepEqual(errors, []);
+    socket.connection.emit("connected");
+    assert.equal(authorize.mock.callCount(), 1);
+    assert.equal(channel.subscriptionPending, false);
+    assert.deepEqual(errors, [{
+        payload: valid,
+        reason: "subscription-error",
+        cause: {type: "AuthError", error: cause.message}
+    }]);
+    sink.shamefullySendNext(valid);
+
+    assert.deepEqual(errors.at(-1), {payload: valid, reason: "subscription-error"});
+    assert.equal(errors.length, 2);
+    assert.deepEqual(sent.filter(([event]) => event === valid.eventName), [
+        [valid.eventName, valid.data, channelName]
+    ]);
+});
+
+test("routes a deferred send failure using the payload fields at send time", async t => {
+    const {sink, source} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const first = {...missing, channelName: "private-first-missing"};
+    const reused = {...missing};
+    const unexpected = t.mock.fn();
+    const errors = [];
+    source.selectSendErrors(first.channelName).addListener({
+        next: () => {
+            sink.shamefullySendNext(reused);
+            reused.channelName = valid.channelName;
+        }
+    });
+    source.selectSendErrors(valid.channelName).addListener({next: unexpected});
+    source.selectSendErrors(missing.channelName).addListener({next: error => errors.push(error)});
+
+    sink.shamefullySendNext(first);
+    await delay(0);
+    assert.equal(unexpected.mock.callCount(), 0);
+    assert.deepEqual(errors, [{
+        payload: missing, reason: "channel-not-registered"
+    }]);
+});
+
+test("observes subscription results for a registered channel without a receive selector", t => {
+    const {sink, source, sent} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const socket = Pusher.instances.at(-1);
+    const channel = socket.subscribe("outbound");
+    const payload = {...valid, channelName: channel.name};
+
+    sink.shamefullySendNext(payload);
+    assert.deepEqual(sent, [["pusher:subscribe", {auth: "", channel: channel.name, channel_data: undefined}]]);
+
+    channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.deepEqual(sent.at(-1), [payload.eventName, payload.data, channel.name]);
+    source.releaseOutboundChannel(channel.name);
+    assert.equal(socket.channel(channel.name), undefined);
+});

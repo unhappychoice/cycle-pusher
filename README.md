@@ -34,8 +34,8 @@ See the [API reference](./docs/api-reference.md) for driver configuration,
 selector behavior, and outgoing events.
 
 The type reference below describes the current source. The connection state stream,
-presence selectors, metadata selector, and their associated types are available in
-the source build only.
+presence and metadata selectors, `selectSendErrors`, `onSendFailure`, and their
+associated types are available in the source build only.
 
 ```typescript
 import type {Driver} from "@cycle/run";
@@ -54,6 +54,7 @@ export interface PusherSource {
     selectChannelResets(): Stream<void>;
     select(channelName: string, eventName: string): Stream<any>;
     selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
+    selectSendErrors(channelName: string): Stream<SendError>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
@@ -73,6 +74,17 @@ export interface EventWithMetadata {
 export interface Member {
     id: string;
     info: any;
+}
+
+export interface SendError {
+    payload: PayloadInput;
+    reason:
+        | "channel-not-registered"
+        | "connection-unavailable"
+        | "subscription-error"
+        | "trigger-rejected"
+        | "trigger-error";
+    cause?: unknown;
 }
 
 export interface PayloadOutput {
@@ -192,14 +204,46 @@ The stream completes when Cycle.js disposes the driver.
 Individual channel subscriptions can still be pending when the client reaches `connected`.
 Listen for `pusher:subscription_succeeded` on a channel to observe when its subscription is ready.
 
+### Client events
+
+Start listening to the target private or presence channel with a selector such as
+`select` before sending a `client-*` event. The driver queues sends until Pusher confirms the channel
+subscription, even if the sink completes first. Queued events wait up to 20 seconds
+for confirmation while connected, including time spent on channel authorization.
+Once the channel is subscribed, new events can be sent. The queue copies the channel
+name, event name, and data reference when the sink emits. Keep referenced data unchanged
+until the event is sent.
+
+Observe failures with `sources.pusher.selectSendErrors("private-channel1")`. The stream
+emits `SendError` values with the outgoing `payload`, a `reason`, and a `cause` when
+available. Attach a listener before sending to observe the failures listed below.
+Invalid event names are reported through the optional `onSendFailure` callback.
+
+| Reason | When it occurs |
+| --- | --- |
+| `channel-not-registered` | The target channel has not been registered. |
+| `subscription-error` | The channel subscription failed or confirmation did not arrive before the queued sends timed out. Each queued send for that channel emits a failure. |
+| `connection-unavailable` | Pusher entered or is in the `unavailable`, `failed`, or `disconnected` state. Each queued send emits a failure. |
+| `trigger-rejected` | Pusher returned `false` when the driver attempted the send. |
+| `trigger-error` | Pusher threw while attempting the send. |
+
+Failed sends are removed from the queue. Sends added during a drain are processed
+in a later batch after earlier sends. If another failure from the table occurs
+while a send-error notification is being delivered, both its stream notification
+and any corresponding callback are deferred to a later turn.
+An accepted trigger indicates local transport acceptance. The driver has no
+delivery acknowledgement from the server.
+
 ### Send failures
 
 The `onSendFailure` callback and `SendFailure` type are available when you
 [build the current source](#build-from-source). The published npm package `2.0.9`
 accepts two arguments in `makePusherDriver`.
 
-Pass an optional callback to `makePusherDriver` to receive a `SendFailure` for each failed
-send. Each failure contains the outgoing `payload` and a `reason`.
+Pass an optional callback to `makePusherDriver` to receive a `SendFailure` for an
+invalid event name, a missing channel, or a failed trigger, including triggers
+attempted after subscription succeeds. Use `selectSendErrors` for subscription and
+connection failures. Each failure contains the outgoing `payload` and a `reason`.
 
 ```typescript
 const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
@@ -221,12 +265,13 @@ and continues processing later payloads.
 
 ### Release outbound channels
 
-In the source build, sending on a registered channel keeps its subscription
-available after the last receive selector stops. Call
+In the source build, queued sends keep the channel registered until they are
+processed. An accepted send keeps the subscription available after the last
+receive selector stops. Call
 `sources.pusher.releaseOutboundChannel(channelName)` when leaving a room.
 The channel unsubscribes once the last receive listener stops and outbound
 retention has been released. Active selectors continue receiving events, and
-a later send on a still-registered channel renews outbound retention.
+a later accepted send on a still-registered channel renews outbound retention.
 On an isolated source, pass the same local channel name you use with `select`.
 
 ### Presence channels

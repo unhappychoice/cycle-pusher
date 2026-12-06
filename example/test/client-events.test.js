@@ -33,7 +33,9 @@ test('sends to another client only after authorization and while subscribed', as
         }
 
         setConnectionState(state) {
-            if (state === 'connecting' || state === 'disconnected') this.subscribed = false;
+            if (this.subscription && (state === 'connecting' || state === 'disconnected')) {
+                this.subscription.subscribed = false;
+            }
             const previous = this.connection.state;
             this.connection.state = state;
             this.connectionEvents.emit('state_change', {previous, current: state});
@@ -57,9 +59,9 @@ test('sends to another client only after authorization and while subscribed', as
                 },
                 trigger: (eventName, data) => {
                     this.sendAttempts++;
-                    assert.ok(this.subscribed);
+                    assert.ok(this.subscription.subscribed);
                     assert.equal(eventName, 'client-event1');
-                    clients.filter(client => client !== this && client.subscribed)
+                    clients.filter(client => client !== this && client.subscription.subscribed)
                         .forEach(client => {
                             client.deliveries++;
                             client.receive(eventName, data);
@@ -78,7 +80,8 @@ test('sends to another client only after authorization and while subscribed', as
         }
 
         confirmSubscription() {
-            this.subscribed = true;
+            this.setConnectionState('connected');
+            this.subscription.subscribed = true;
             this.receive('pusher:subscription_succeeded', {});
         }
     }
@@ -96,6 +99,8 @@ test('sends to another client only after authorization and while subscribed', as
         let view;
         let dispose;
         runInNewContext(bundle, {
+            setTimeout,
+            clearTimeout,
             require(name) {
                 if (name === 'pusher-js') return FakePusher;
                 if (name === '@cycle/run') {

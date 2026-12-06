@@ -42,8 +42,11 @@ test('replays a buffered authorization failure to a metadata selector before ret
 
 test('delivers a synchronous channel authorization failure exactly once', (t) => {
     t.mock.method(Pusher.prototype, 'connect', () => {});
+    const payload = { channelName: 'private-room', eventName: 'client-message', data: {} };
+    let source;
     const authorize = t.mock.fn((_params, callback) => {
         const attempt = authorize.mock.callCount() + 1;
+        if (attempt === 1) source.send(payload);
         callback(new Error(`Authorization denied on attempt ${attempt}`), null);
     });
     const pusher = new Pusher('test-app-key', {
@@ -52,7 +55,9 @@ test('delivers a synchronous channel authorization failure exactly once', (t) =>
     });
     pusher.connection.state = 'connected';
     pusher.connection.socket_id = '1.2';
-    const source = new MainPusherSource(pusher);
+    source = new MainPusherSource(pusher);
+    const sendErrors = [];
+    source.selectSendErrors(payload.channelName).addListener({ next: error => sendErrors.push(error) });
     const firstFailures = [];
     const secondFailures = [];
     const messages = [];
@@ -67,6 +72,7 @@ test('delivers a synchronous channel authorization failure exactly once', (t) =>
 
     secondFailure$.addListener({ next: (payload) => secondFailures.push(payload) });
     assert.deepEqual(secondFailures, [failure(1)]);
+    assert.deepEqual(sendErrors, [{ payload, reason: 'subscription-error', cause: failure(1) }]);
 
     firstFailure$.addListener({ next: (payload) => firstFailures.push(payload) });
     assert.deepEqual(firstFailures, [failure(2)]);

@@ -42,9 +42,14 @@ the [same channel namespace](../README.md#isolation).
 ## Sending client events
 
 Return a stream of `{channelName, eventName, data}` payloads on the driver's
-sink. Start listening on the target channel and wait for
-`pusher:subscription_succeeded` before sending. Use a `client-` event name on an
-authorized private or presence channel with Client Events enabled.
+sink. Start listening on the target channel to register it. The driver queues
+payloads until the connection and channel subscription are ready. Use a
+`client-` event name on an authorized private or presence channel with Client
+Events enabled.
+
+Use `selectSendErrors(channelName)` to observe failures for that channel,
+including authorization failures, subscription confirmation timeouts, and connection failures. See
+[Client events](../README.md#client-events) for the error reasons and queue behavior.
 
 The optional `onSendFailure` callback receives the payload and a `reason` of
 `invalid-event-name`, `channel-not-found`, `trigger-rejected`, or `trigger-error`.

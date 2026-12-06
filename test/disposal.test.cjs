@@ -6,6 +6,7 @@ const {run} = require("@cycle/run");
 const Stream = require("xstream").default;
 
 class FakeChannel {
+    subscribed = false;
     handlers = new Set();
     eventHandlers = new Map();
     triggered = [];
@@ -56,7 +57,9 @@ class FakePusher {
     }
 
     subscribe(name) {
-        return this.addChannel(name);
+        const channel = this.addChannel(name);
+        channel.subscribed = !name.startsWith("presence-");
+        return channel;
     }
 
     addChannel(name) {
@@ -252,4 +255,36 @@ test("source disposal unbinds and completes metadata selectors", () => {
     assert.deepEqual([...presenceChannel.eventHandlers.get(event)], [externalHandler]);
     assert.equal(encryptedChannel.handlers.size, 0);
     assert.equal(socket.channelMap.has("late-room"), false);
+});
+
+test("disposal drops queued sends and completes send error selectors", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const sink = Stream.create();
+    const source = makePusherDriver("test-key", {cluster: "test"})(sink);
+    const socket = FakePusher.instances.at(-1);
+    source.select("room", "message").addListener({});
+    const room = socket.channel("room");
+    room.subscribed = false;
+    const errors = source.selectSendErrors("room");
+    const completed = [];
+    const failures = [];
+    const observe = name => ({
+        next: error => failures.push(error),
+        complete: () => completed.push(name),
+    });
+    errors.addListener(observe("active"));
+
+    sink.shamefullySendNext(payload);
+    source.dispose();
+    errors.addListener(observe("restarted"));
+    source.selectSendErrors("room").addListener(observe("late"));
+
+    room.subscribed = true;
+    room.emit("pusher:subscription_succeeded");
+    socket.connectionEvents.emit("disconnected");
+    t.mock.timers.tick(20_000);
+    assert.deepEqual(room.triggered, []);
+    assert.deepEqual(failures, []);
+    assert.deepEqual(completed, ["active", "restarted", "late"]);
+    assert.deepEqual(socket.connectionEvents.eventNames(), []);
 });

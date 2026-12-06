@@ -7,11 +7,14 @@ This guide describes the source in this repository.
 ## Follow an event through the driver
 
 - **Outgoing events.** [`src/driver.ts`](../src/driver.ts) creates the Pusher client
-  from the app key and options. The driver subscribes to the Cycle.js sink and
-  checks that each payload's `eventName` starts with `client-` before looking up the
-  Pusher channel by `channelName`. It passes `eventName` and `data` to that channel's
-  `trigger` method and reports send failures through the optional callback.
-  A channel used for sending stays registered after its receive listeners leave.
+  from the app key and options, validates that outgoing event names start with
+  `client-`, and forwards valid payloads to `MainPusherSource`. The source queues
+  payloads for registered channels until their subscriptions succeed, then passes
+  `eventName` and `data` to the channel's `trigger` method. `selectSendErrors` exposes
+  send failures by channel. The optional `onSendFailure` callback receives invalid
+  event name, missing-channel, and trigger failures.
+  Queued sends keep the channel registered until they are processed. An accepted
+  send retains the channel until `releaseOutboundChannel` is called.
 - **Incoming events.** The driver returns a
   [`MainPusherSource`](../src/MainPusherSource.ts) backed by the same client.
   The first stream listener for a channel starts the Pusher subscription if
@@ -20,8 +23,8 @@ This guide describes the source in this repository.
   an event-specific handler for each event so they can receive sender IDs.
   Starting another selector can retry a failed authorization on the same
   channel. The source unbinds each handler after its last listener leaves and
-  releases the subscription once all receive listeners are gone if the channel
-  has only been used to receive events.
+  releases the subscription once all receive listeners are gone and the channel
+  has no queued sends or outbound retention.
 - **Presence rosters.** `selectMembers` reads the Pusher presence channel's roster
   if the channel is already subscribed and updates it on subscription success,
   member joins, and member departures. The roster clears when Pusher starts
