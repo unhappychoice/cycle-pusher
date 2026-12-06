@@ -116,7 +116,7 @@ export class MainPusherSource implements PusherSource {
                 roster.stream.addListener(rosterListener);
                 if (emitted || this.disposed) return;
                 if (this.subscribe(channelName, listener) && !emitted) {
-                    this.emitInitialMembers(channelName, listener);
+                    this.emitInitialMembers(channelName, roster, listener);
                 }
             },
             stop: () => {
@@ -199,10 +199,13 @@ export class MainPusherSource implements PusherSource {
             .filter(channel => channel.subscribed)
             .map(channel => readMemberEntries(channel.members));
 
-        const roster = {
+        const roster: MemberStream = {
             stream: Stream.merge(
-                this.channelResets$.map((): Member[] => []),
-                changes$
+                this.channelResets$.map((): Member[] => {
+                    roster.entries = undefined;
+                    return [];
+                }),
+                changes$.map(entries => (roster.entries = entries))
             ),
             listeners: 0
         };
@@ -329,11 +332,16 @@ export class MainPusherSource implements PusherSource {
         }
     }
 
-    private emitInitialMembers(channelName: string, listener: Listener<Member[]>): void {
+    private emitInitialMembers(
+        channelName: string,
+        roster: MemberStream,
+        listener: Listener<Member[]>
+    ): void {
         let members: Member[];
         try {
-            if (!this.pusher.channel(channelName)?.subscribed) return;
-            members = readMemberEntries((this.pusher.channel(channelName) as PresenceChannel).members);
+            const channel = this.pusher.channel(channelName) as PresenceChannel | undefined;
+            if (!channel?.subscribed) return;
+            members = roster.entries ??= readMemberEntries(channel.members);
         } catch (error) {
             listener.error(error);
             return;
@@ -445,6 +453,7 @@ interface ChannelState {
 interface MemberStream {
     stream: Stream<Member[]>;
     listeners: number;
+    entries?: Member[];
 }
 
 interface ChannelReceivers {
