@@ -11,7 +11,7 @@ import {
     toMember
 } from "./members";
 
-const SUBSCRIPTION_ERROR = "pusher:subscription_error";
+import {SUBSCRIPTION_ERROR, SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
 
 export class MainPusherSource implements PusherSource {
     private connectionState$: MemoryStream<ConnectionState>;
@@ -23,7 +23,11 @@ export class MainPusherSource implements PusherSource {
     };
     private channelResets$: Stream<void>;
     private disposed = false;
-    private cleanupCancelledChannels = () => this.removeCancelledChannels();
+    private acknowledgements = new SubscriptionAcknowledgements(channel => this.recoverSubscription(channel));
+    private resetSubscriptions = () => {
+        this.acknowledgements.reset();
+        this.removeCancelledChannels();
+    };
 
     constructor(
         private pusher: Pusher,
@@ -31,8 +35,8 @@ export class MainPusherSource implements PusherSource {
         private releaseNetworkCallbacks?: () => void
     ) {
         this.connectionState$ = this.observeConnection();
-        pusher.connection.bind("connecting", this.cleanupCancelledChannels);
-        pusher.connection.bind("disconnected", this.cleanupCancelledChannels);
+        pusher.connection.bind("connecting", this.resetSubscriptions);
+        pusher.connection.bind("disconnected", this.resetSubscriptions);
         this.channelResets$ = this.observeChannelResets();
     }
 
@@ -43,6 +47,7 @@ export class MainPusherSource implements PusherSource {
     public dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
+        this.acknowledgements.reset();
         this.disposeDriver?.();
         const {receivers, memberStreams, outboundChannels, cancelledChannels} = this.channelState;
         const listeners = new Set<Listener<any>>();
@@ -56,8 +61,8 @@ export class MainPusherSource implements PusherSource {
         outboundChannels.clear();
         this.pusher.allChannels().forEach(channel => cancelledChannels.get(channel)?.());
         const {connection} = this.pusher;
-        connection.unbind("connecting", this.cleanupCancelledChannels);
-        connection.unbind("disconnected", this.cleanupCancelledChannels);
+        connection.unbind("connecting", this.resetSubscriptions);
+        connection.unbind("disconnected", this.resetSubscriptions);
         this.channelResets$.shamefullySendComplete();
         // Cancel xstream's deferred stop if the last listener just unsubscribed.
         this.connectionState$.addListener({});
@@ -176,6 +181,19 @@ export class MainPusherSource implements PusherSource {
     public releaseOutboundChannel(channelName: string): void {
         if (this.channelState.outboundChannels.delete(channelName)) {
             this.unsubscribeIfUnused(channelName);
+        }
+    }
+
+    private recoverSubscription(channel: Channel): void {
+        // An acknowledgement identifies the channel only, so retries need a new socket.
+        this.pusher.disconnect();
+        try {
+            channel.emit(SUBSCRIPTION_ERROR, {
+                type: "SubscriptionError",
+                error: "Channel subscription acknowledgement timed out"
+            });
+        } finally {
+            if (!this.disposed) this.pusher.connect();
         }
     }
 
@@ -420,6 +438,7 @@ export class MainPusherSource implements PusherSource {
         if (existing) return existing;
 
         const channel = this.pusher.channels.add(channelName, this.pusher);
+        this.acknowledgements.watch(channel);
         if (channel.subscriptionCancelled) {
             channel.reinstateSubscription();
             cancelledChannels.get(channel)?.();
