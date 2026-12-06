@@ -188,7 +188,7 @@ test("continues draining queued sends after the failure callback throws", ({mock
     ]);
 });
 
-test("reports sends after a retained channel fails reauthorization without receive listeners", async t => {
+test("reports queued and later sends when a retained channel fails reauthorization", async t => {
     const {sink, source, subscription, channel, sent} = setupDriver(t.mock);
     t.after(() => source.dispose());
     const {channelName} = valid;
@@ -205,13 +205,26 @@ test("reports sends after a retained channel fails reauthorization without recei
     socket.connection.state = "connecting";
     socket.connection.emit("connecting");
     channel.disconnect();
+    source.connectionState().addListener({
+        next: state => {
+            if (state === "connected") sink.shamefullySendNext(valid);
+        }
+    });
     socket.connection.state = "connected";
+    socket.connection.emit("state_change", {previous: "connecting", current: "connected"});
+    assert.deepEqual(errors, []);
     socket.connection.emit("connected");
     assert.equal(authorize.mock.callCount(), 1);
     assert.equal(channel.subscriptionPending, false);
+    assert.deepEqual(errors, [{
+        payload: valid,
+        reason: "subscription-error",
+        cause: {type: "AuthError", error: cause.message}
+    }]);
     sink.shamefullySendNext(valid);
 
-    assert.deepEqual(errors, [{payload: valid, reason: "subscription-error"}]);
+    assert.deepEqual(errors.at(-1), {payload: valid, reason: "subscription-error"});
+    assert.equal(errors.length, 2);
     assert.deepEqual(sent.filter(([event]) => event === valid.eventName), [
         [valid.eventName, valid.data, channelName]
     ]);

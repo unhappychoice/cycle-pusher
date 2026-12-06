@@ -1,6 +1,14 @@
 import Pusher, {Channel, PresenceChannel} from "pusher-js";
-import Stream, {Listener, Subscription} from "xstream";
-import {EventWithMetadata, Member, PayloadInput, PusherSource, SendError, SendFailure} from "./interfaces";
+import Stream, {Listener, MemoryStream, Subscription} from "xstream";
+import {
+    ConnectionState,
+    EventWithMetadata,
+    Member,
+    PayloadInput,
+    PusherSource,
+    SendError,
+    SendFailure
+} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {
     isMemberEvent,
@@ -16,6 +24,7 @@ const SUBSCRIPTION_WAIT_MS = 20_000;
 const SUBSCRIPTION_ERROR = "pusher:subscription_error";
 
 export class MainPusherSource implements PusherSource {
+    private connectionState$: MemoryStream<ConnectionState>;
     private failedSubscriptions = new Set<string>();
     private pending = new Map<string, PayloadInput[]>();
     private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -39,6 +48,7 @@ export class MainPusherSource implements PusherSource {
         private readonly releaseNetworkCallbacks?: () => void,
         private readonly disposeAuthorization?: () => void
     ) {
+        this.connectionState$ = this.observeConnection();
         ["connecting", "disconnected"].forEach(state => {
             this.bindConnection(state, () => {
                 this.clearSubscriptionTimers();
@@ -53,6 +63,10 @@ export class MainPusherSource implements PusherSource {
             this.bindConnection(state, () => this.failPending(state));
         });
         this.channelResets$ = this.observeChannelResets();
+    }
+
+    public connectionState(): MemoryStream<ConnectionState> {
+        return this.connectionState$;
     }
 
     /** @internal */
@@ -85,6 +99,9 @@ export class MainPusherSource implements PusherSource {
         outboundChannels.clear();
         this.pusher.allChannels().forEach(channel => cancelledChannels.get(channel)?.());
         this.channelResets$.shamefullySendComplete();
+        // Cancel xstream's deferred stop if the last listener just unsubscribed.
+        this.connectionState$.addListener({});
+        this.connectionState$.shamefullySendComplete();
         this.releaseNetworkCallbacks?.();
         this.unregisterClient();
         this.pusher.disconnect();
@@ -391,6 +408,24 @@ export class MainPusherSource implements PusherSource {
                 this.onSendFailure?.({payload, reason, error: cause});
                 break;
         }
+    }
+
+    private observeConnection(): MemoryStream<ConnectionState> {
+        const connection = this.pusher.connection;
+        let onStateChange: ((change: {current: ConnectionState}) => void) | undefined;
+
+        return Stream.createWithMemory<ConnectionState>({
+            start: listener => {
+                if (this.disposed) return listener.complete();
+                onStateChange = ({current}) => listener.next(current);
+                connection.bind("state_change", onStateChange);
+                listener.next(connection.state as ConnectionState);
+            },
+            stop: () => {
+                if (onStateChange) connection.unbind("state_change", onStateChange);
+                onStateChange = undefined;
+            }
+        });
     }
 
     private collectListeners<T>(events: ChannelListeners<T>, listeners: Set<Listener<any>>): void {

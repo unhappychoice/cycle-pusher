@@ -90,6 +90,28 @@ require.cache[pusherModule].exports = realPusher;
 
 const payload = {channelName: "room", eventName: "client-message", data: "outbound"};
 
+test("source disposal completes connection state and removes its binding immediately", () => {
+    for (const unsubscribeFirst of [false, true]) {
+        const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+        const socket = FakePusher.instances.at(-1);
+        const state$ = source.connectionState();
+        const states = [];
+        let completions = 0;
+        const listener = {next: state => states.push(state), complete: () => completions++};
+        const subscription = state$.subscribe(listener);
+        assert.equal(socket.connectionEvents.listenerCount("state_change"), 1);
+
+        if (unsubscribeFirst) subscription.unsubscribe();
+        source.dispose();
+        assert.equal(socket.connectionEvents.listenerCount("state_change"), 0);
+
+        state$.addListener(listener);
+        assert.deepEqual(states, ["connected"]);
+        assert.equal(completions, unsubscribeFirst ? 1 : 2);
+        assert.equal(socket.connectionEvents.listenerCount("state_change"), 0);
+    }
+});
+
 test("Cycle run disposes each Pusher client and its channel handlers", async () => {
     const makeMain = received => ({pusher}) => {
         pusher.select("room", "message").addListener({next: data => received.push(data)});

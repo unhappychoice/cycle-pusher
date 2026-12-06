@@ -36,7 +36,9 @@ test('sends to another client only after authorization and while subscribed', as
             if (this.subscription && (state === 'connecting' || state === 'disconnected')) {
                 this.subscription.subscribed = false;
             }
+            const previous = this.connection.state;
             this.connection.state = state;
+            this.connectionEvents.emit('state_change', {previous, current: state});
             this.connectionEvents.emit(state);
         }
         channels = {add: channelName => this.addChannel(channelName)};
@@ -117,6 +119,7 @@ test('sends to another client only after authorization and while subscribed', as
             click: () => clicks.shamefullySendNext({}),
             disabled: () => view.children[0].data.props.disabled,
             message: () => view.children[1].text,
+            status: () => view.children[2].text,
             dispose
         };
     };
@@ -126,8 +129,13 @@ test('sends to another client only after authorization and while subscribed', as
     try {
         const waiting = 'Waiting for a message from another client';
         const [receivingClient, sendingClient] = clients;
+        await flushStreams();
+        assert.equal(sender.status(), 'Connection: connecting');
+        receivingClient.setConnectionState('connected');
+        sendingClient.setConnectionState('connected');
         receivingClient.confirmSubscription();
         await flushStreams();
+        assert.equal(sender.status(), 'Connection: connected');
         assert.equal(sender.disabled(), true);
         sendingClient.receive('pusher:subscription_error', {type: 'AuthError', status: 403});
         await flushStreams();
@@ -153,11 +161,13 @@ test('sends to another client only after authorization and while subscribed', as
         sender.click();
         await flushStreams();
         assert.equal(sender.disabled(), true);
+        assert.equal(sender.status(), 'Connection: connecting');
         assert.equal(receiver.disabled(), false);
         assert.equal(sendingClient.sendAttempts, 1);
 
         sendingClient.setConnectionState('connected');
         await flushStreams();
+        assert.equal(sender.status(), 'Connection: connected');
         assert.equal(sender.disabled(), true);
         sender.click();
         await flushStreams();
@@ -183,5 +193,6 @@ test('sends to another client only after authorization and while subscribed', as
     clients.forEach(client => {
         assert.equal(client.connection.state, 'disconnected');
         assert.equal(client.receive, undefined);
+        assert.deepEqual(client.connectionEvents.eventNames(), []);
     });
 });
