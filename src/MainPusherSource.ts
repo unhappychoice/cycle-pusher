@@ -26,7 +26,8 @@ export class MainPusherSource implements PusherSource {
 
     constructor(
         private pusher: Pusher,
-        private unsubscribeSink?: () => void
+        private unsubscribeSink?: () => void,
+        private releaseNetworkCallbacks?: () => void
     ) {
         pusher.connection.bind("connecting", this.cleanupCancelledChannels);
         pusher.connection.bind("disconnected", this.cleanupCancelledChannels);
@@ -52,6 +53,7 @@ export class MainPusherSource implements PusherSource {
         connection.unbind("connecting", this.cleanupCancelledChannels);
         connection.unbind("disconnected", this.cleanupCancelledChannels);
         this.channelResets$.shamefullySendComplete();
+        this.releaseNetworkCallbacks?.();
         this.unregisterClient();
         this.pusher.disconnect();
         listeners.forEach(listener => listener.complete());
