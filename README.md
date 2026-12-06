@@ -23,8 +23,8 @@ npm install cycle-pusher@2.0.9 @cycle/run@3 xstream@11
 ```
 
 The published `2.0.9` package requires `@cycle/run` 3.x and uses `pusher-js` 4.x.
-Follow [Usage with npm 2.0.9](#usage-with-npm-209) to configure the client-event
-example for that release. Event-name filtering, presence selectors, and channel
+See [Usage with npm 2.0.9](#usage-with-npm-209) for the selector limitations in
+that release. Event-name filtering, presence selectors, and channel
 namespace isolation require [building the current source](#build-from-source),
 which targets `@cycle/run` 5.x.
 
@@ -102,14 +102,18 @@ export type SendFailure =
 
 #### Usage with npm 2.0.9
 
-In npm `2.0.9`, `select("private-channel1", "client-event1")` can also emit
-payloads for other events on `private-channel1`. If you need the selector to emit
-only payloads for the requested event name, [build the current source](#build-from-source).
+In npm `2.0.9`, `select(channelName, eventName)` relabels every event on the
+channel with the requested event name. A selector for
+`pusher:subscription_succeeded` can therefore emit when Pusher reports
+`pusher:subscription_error` after authorization fails. It cannot reliably
+signal that the channel is ready to send client events.
 
-Use the [source build example](#usage-with-the-source-build) with the published
-package installed and replace its `config` declaration with the following.
-The published package's `Config` type uses `encrypted` to enable TLS and
-`authEndpoint` for channel authorization over AJAX.
+Use the [source build example](#usage-with-the-source-build) to enable
+**Send message** only after a successful subscription. Its selector filters by
+the actual event name, so the button stays disabled if authorization fails.
+
+For projects using npm `2.0.9`, the published package's `Config` type uses
+`encrypted` to enable TLS and `authEndpoint` for channel authorization over AJAX.
 
 ```typescript
 const config = {
