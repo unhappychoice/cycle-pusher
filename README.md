@@ -214,7 +214,10 @@ Subscribing to a presence channel requires an authorization endpoint (see `chann
 
 In the source build, private and presence channel authorization times out after
 10 seconds and emits `pusher:subscription_error`. The built-in AJAX authorizer
-aborts the expired request. A fresh selector can retry on the same connection.
+aborts the expired request. Once Pusher sends the subscription request, the server
+has 10 seconds to acknowledge it before the driver emits `pusher:subscription_error`
+with type `SubscriptionError`. A fresh selector can retry either failure on the same
+connection.
 
 ### Sender IDs on presence client events
 

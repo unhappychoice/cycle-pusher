@@ -11,7 +11,7 @@ import {
     toMember
 } from "./members";
 
-const SUBSCRIPTION_ERROR = "pusher:subscription_error";
+import {SUBSCRIPTION_ERROR, SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
 
 export class MainPusherSource implements PusherSource {
     private channelState: ChannelState = {
@@ -22,20 +22,25 @@ export class MainPusherSource implements PusherSource {
     };
     private channelResets$: Stream<void>;
     private disposed = false;
-    private cleanupCancelledChannels = () => this.removeCancelledChannels();
+    private acknowledgements = new SubscriptionAcknowledgements();
+    private resetSubscriptions = () => {
+        this.acknowledgements.reset();
+        this.removeCancelledChannels();
+    };
 
     constructor(
         private pusher: Pusher,
         private unsubscribeSink?: () => void
     ) {
-        pusher.connection.bind("connecting", this.cleanupCancelledChannels);
-        pusher.connection.bind("disconnected", this.cleanupCancelledChannels);
+        pusher.connection.bind("connecting", this.resetSubscriptions);
+        pusher.connection.bind("disconnected", this.resetSubscriptions);
         this.channelResets$ = this.observeChannelResets();
     }
 
     public dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
+        this.acknowledgements.reset();
         this.unsubscribeSink?.();
         const {receivers, memberStreams, outboundChannels, cancelledChannels} = this.channelState;
         const listeners = new Set<Listener<any>>();
@@ -49,8 +54,8 @@ export class MainPusherSource implements PusherSource {
         outboundChannels.clear();
         this.pusher.allChannels().forEach(channel => cancelledChannels.get(channel)?.());
         const {connection} = this.pusher;
-        connection.unbind("connecting", this.cleanupCancelledChannels);
-        connection.unbind("disconnected", this.cleanupCancelledChannels);
+        connection.unbind("connecting", this.resetSubscriptions);
+        connection.unbind("disconnected", this.resetSubscriptions);
         this.channelResets$.shamefullySendComplete();
         this.unregisterClient();
         this.pusher.disconnect();
@@ -356,6 +361,7 @@ export class MainPusherSource implements PusherSource {
         if (existing) return existing;
 
         const channel = this.pusher.channels.add(channelName, this.pusher);
+        this.acknowledgements.watch(channel);
         if (channel.subscriptionCancelled) {
             channel.reinstateSubscription();
             cancelledChannels.get(channel)?.();

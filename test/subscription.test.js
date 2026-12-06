@@ -90,6 +90,56 @@ test("a stalled AJAX authorization times out and can be retried on the same conn
     assert.equal(requests[1].abort.mock.callCount(), 0);
 });
 
+test("a missing subscription acknowledgement times out and a fresh selector retries", (t) => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const channel = "private-chat";
+    const auth = "test-key:test-signature";
+    const authorize = t.mock.fn((_, callback) => callback(null, {auth}));
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: authorize},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+    const send = t.mock.method(pusher, "send_event", () => true);
+    const errors = [];
+    const messages = [];
+    const emit = (event, data) => pusher.connection.emit("message", {channel, event, data});
+
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+    const subscribe = ["pusher:subscribe", {auth, channel, channel_data: undefined}];
+    assert.deepEqual(send.mock.calls.map(call => call.arguments), [subscribe]);
+    t.mock.timers.tick(9_999);
+    assert.deepEqual(errors, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(errors, [{
+        type: "SubscriptionError",
+        error: "Channel subscription acknowledgement timed out",
+    }]);
+    assert.equal(pusher.channel(channel).subscriptionPending, false);
+
+    emit("pusher_internal:subscription_succeeded", {});
+    assert.equal(pusher.channel(channel).subscribed, false);
+    source.select(channel, "message").addListener({next: message => messages.push(message)});
+    assert.equal(authorize.mock.callCount(), 2);
+    assert.deepEqual(send.mock.calls.map(call => call.arguments), [
+        subscribe,
+        ["pusher:unsubscribe", {channel}],
+        subscribe,
+    ]);
+
+    emit("pusher_internal:subscription_succeeded", {});
+    emit("message", "hello");
+    t.mock.timers.tick(10_000);
+    assert.deepEqual(messages, ["hello"]);
+    assert.equal(errors.length, 1);
+    assert.equal(pusher.connection.state, "connected");
+    assert.equal(pusher.connection.socket_id, "123.456");
+});
+
 function finishAuthorization(xhr, auth) {
     Object.assign(xhr, {readyState: 4, status: 200, responseText: JSON.stringify({auth})});
     xhr.onreadystatechange();
