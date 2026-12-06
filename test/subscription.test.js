@@ -345,10 +345,26 @@ test("legacy AJAX authorization forwards the endpoint, parameters, and headers",
     assert.equal(subscribed.mock.callCount(), 1);
 });
 
-test("malformed AJAX authorization hides the response body and allows a retry on the same connection", (t) => {
+const authorizationCanary = "test-key:authorization-response-canary";
+
+test("malformed AJAX authorization hides the response body and allows a retry on the same connection", t => {
+    assertAjaxAuthorizationRetry(
+        t,
+        `{"auth":"${authorizationCanary}"`,
+        /JSON returned from channel-authorization endpoint was invalid/,
+        200
+    );
+});
+
+["null", "{}", '{"auth":42}'].forEach(responseText => {
+    test(`AJAX authorization response ${responseText} reports a subscription error and allows a retry`, t => {
+        assertAjaxAuthorizationRetry(t, responseText, /^Channel authorization response must contain an auth string$/);
+    });
+});
+
+function assertAjaxAuthorizationRetry(t, responseText, message, status) {
     const channel = "private-chat";
     const endpoint = "/test/channel-auth";
-    const canary = "test-key:authorization-response-canary";
     const logs = [];
     const requests = [];
     const previousLog = Pusher.log;
@@ -376,13 +392,13 @@ test("malformed AJAX authorization hides the response body and allows a retry on
 
     assert.equal(requests.length, 1);
     assert.deepEqual(requests[0].open.mock.calls[0].arguments, ["POST", endpoint, true]);
-    Object.assign(requests[0], {readyState: 4, status: 200, responseText: `{"auth":"${canary}"`});
+    Object.assign(requests[0], {readyState: 4, status: 200, responseText});
     requests[0].onreadystatechange();
     assert.equal(errors.length, 1);
     assert.equal(errors[0].type, "AuthError");
-    assert.equal(errors[0].status, 200);
-    assert.match(errors[0].error, /JSON returned from channel-authorization endpoint was invalid/);
-    assert.equal(JSON.stringify(errors).includes(canary), false);
+    assert.equal(errors[0].status, status);
+    assert.match(errors[0].error, message);
+    assert.equal(JSON.stringify(errors).includes(authorizationCanary), false);
     assert.ok(logs.some(message => message.includes(errors[0].error)));
     assert.equal(sendEvent.mock.callCount(), 0);
 
@@ -402,8 +418,8 @@ test("malformed AJAX authorization hides the response body and allows a retry on
     assert.equal(pusher.channel(channel).subscribed, true);
     assert.deepEqual(messages, [data]);
     assert.equal(errors.length, 1);
-    assert.equal(logs.some(message => message.includes(canary)), false);
-});
+    assert.equal(logs.some(message => message.includes(authorizationCanary)), false);
+}
 
 test("invalid encrypted AJAX authorization reports one subscription error and allows a retry", async (t) => {
     const channel = "private-encrypted-room";

@@ -95,6 +95,9 @@ export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOp
                     return deliver(new Error("Invalid presence authorization channel_data"), null);
                 }
             }
+            if (!error && typeof data?.auth !== "string") {
+                return deliver(new Error("Channel authorization response must contain an auth string"), null);
+            }
             deliver(error, data);
         };
         try {
