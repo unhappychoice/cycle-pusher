@@ -17,10 +17,10 @@ const channelName = "private-channel1";
 const eventName = "client-event1";
 
 function main(sources: Sources): Sinks {
-    const ready$ = sources.pusher
-        .select(channelName, "pusher:subscription_succeeded")
-        .mapTo(true)
-        .startWith(false);
+    const ready$ = Stream.merge(
+        sources.pusher.selectChannelResets().mapTo(false),
+        sources.pusher.select(channelName, "pusher:subscription_succeeded").mapTo(true)
+    ).startWith(false);
     const received$ = sources.pusher
         .select(channelName, eventName)
         .map(content => JSON.stringify(content))
@@ -31,9 +31,7 @@ function main(sources: Sources): Sinks {
     );
 
     const payload$ = ready$
-        .filter(ready => ready)
-        .take(1)
-        .map(() => sources.DOM.select(".send").events("click"))
+        .map(ready => (ready ? sources.DOM.select(".send").events("click") : Stream.never()))
         .flatten()
         .mapTo({channelName, eventName, data: {key: "value"}});
 

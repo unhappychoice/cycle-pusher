@@ -26,7 +26,7 @@ export class MainPusherSource implements PusherSource {
 
     constructor(
         private pusher: Pusher,
-        private unsubscribeSink?: () => void,
+        private disposeDriver?: () => void,
         private releaseNetworkCallbacks?: () => void
     ) {
         pusher.connection.bind("connecting", this.cleanupCancelledChannels);
@@ -37,7 +37,7 @@ export class MainPusherSource implements PusherSource {
     public dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
-        this.unsubscribeSink?.();
+        this.disposeDriver?.();
         const {receivers, memberStreams, outboundChannels, cancelledChannels} = this.channelState;
         const listeners = new Set<Listener<any>>();
         receivers.forEach(receiver => {
@@ -59,6 +59,10 @@ export class MainPusherSource implements PusherSource {
         listeners.forEach(listener => listener.complete());
     }
 
+    public selectChannelResets(): Stream<void> {
+        return this.channelResets$;
+    }
+
     public select(channelName: string, eventName: string): Stream<any> {
         if (this.disposed) return Stream.empty();
         this.requireChannelName(channelName);
@@ -74,20 +78,25 @@ export class MainPusherSource implements PusherSource {
             return this.selectEvents(channelName, [eventName]).map(data => ({data, metadata: {}}));
         }
 
-        return this.listenToChannel(channelName, (receiver, listener) => {
-            const {channel, metadataEvents} = receiver;
-            return this.addListener(metadataEvents, eventName, listener, emit => {
-                const callback = (data: any, metadata?: EventWithMetadata["metadata"]) => {
-                    const userId = metadata?.user_id;
-                    emit({
-                        data: isMemberEvent(eventName) ? toMember(data) : data,
-                        metadata: userId === undefined ? {} : {user_id: userId}
-                    });
-                };
-                channel.bind(eventName, callback);
-                return () => channel.unbind(eventName, callback);
-            });
-        });
+        return this.listenToChannel(
+            channelName,
+            (receiver, listener) => {
+                const {channel, metadataEvents} = receiver;
+                return this.addListener(metadataEvents, eventName, listener, emit => {
+                    const callback = (data: any, metadata?: EventWithMetadata["metadata"]) => {
+                        const userId = metadata?.user_id;
+                        emit({
+                            data: isMemberEvent(eventName) ? toMember(data) : data,
+                            metadata: userId === undefined ? {} : {user_id: userId}
+                        });
+                    };
+                    channel.bind(eventName, callback);
+                    return () => channel.unbind(eventName, callback);
+                });
+            },
+            true,
+            eventName === SUBSCRIPTION_ERROR ? data => ({data, metadata: {}}) : undefined
+        );
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
@@ -172,14 +181,20 @@ export class MainPusherSource implements PusherSource {
 
     private observeChannelResets(): Stream<void> {
         const resetEvents = ["connecting", "disconnected"];
-        let reset: () => void;
+        let reset: (() => void) | undefined;
 
         return Stream.create<void>({
             start: listener => {
-                reset = () => listener.next(undefined);
-                resetEvents.forEach(event => this.pusher.connection.bind(event, reset));
+                if (this.disposed) return listener.complete();
+                const callback = () => listener.next(undefined);
+                reset = callback;
+                resetEvents.forEach(event => this.pusher.connection.bind(event, callback));
             },
-            stop: () => resetEvents.forEach(event => this.pusher.connection.unbind(event, reset))
+            stop: () => {
+                const callback = reset;
+                reset = undefined;
+                if (callback) resetEvents.forEach(event => this.pusher.connection.unbind(event, callback));
+            }
         });
     }
 
@@ -253,7 +268,7 @@ export class MainPusherSource implements PusherSource {
                 return () => remove.forEach(detach => detach());
             },
             subscribeOnStart,
-            eventNames.indexOf(SUBSCRIPTION_ERROR) !== -1
+            eventNames.indexOf(SUBSCRIPTION_ERROR) !== -1 ? data => data : undefined
         );
     }
 
@@ -261,7 +276,7 @@ export class MainPusherSource implements PusherSource {
         channelName: string,
         attach: (receiver: ChannelReceivers, listener: Listener<T>) => () => void,
         subscribeOnStart = true,
-        replaySubscriptionError = false
+        mapSubscriptionError?: (data: any) => T
     ): Stream<T> {
         let detach: (() => void) | undefined;
         return Stream.create({
@@ -276,11 +291,11 @@ export class MainPusherSource implements PusherSource {
                 }
                 this.bindGlobal(channelName, receiver);
                 detach = attach(receiver, listener);
-                if (replaySubscriptionError && receiver.pendingError) {
+                if (mapSubscriptionError && receiver.pendingError) {
                     // Deliver the buffered result once before allowing another attempt.
                     const {data} = receiver.pendingError;
                     receiver.pendingError = undefined;
-                    listener.next(data);
+                    listener.next(mapSubscriptionError(data));
                 } else if (subscribeOnStart) {
                     this.subscribe(channelName, listener);
                 }
