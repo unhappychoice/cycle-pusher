@@ -681,3 +681,51 @@ test("presence selectors ignore a removal for an unknown member", (t) => {
     assert.deepEqual(rosters, [[alice], []]);
     assert.deepEqual(removals, [alice]);
 });
+
+test("fails queued client events when Pusher never confirms an authorized subscription", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const sink = Stream.create();
+    const auth = "test-key:signature";
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: (_, callback) => callback(null, {auth})},
+    })(sink);
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const channelName = "private-chat";
+    const eventName = "client-message";
+    const first = {channelName, eventName, data: "first"};
+    const second = {...first, data: "second"};
+    const errors = [];
+    source.select(channelName, "message").addListener({});
+    source.selectSendErrors(channelName).addListener({next: error => errors.push(error)});
+
+    sink.shamefullySendNext(first);
+    t.mock.timers.tick(20_000);
+    assert.deepEqual(errors, []);
+
+    pusher.connection.socket_id = "123.456";
+    pusher.connection.state = "connected";
+    pusher.connection.emit("connected");
+    t.mock.timers.tick(19_999);
+    sink.shamefullySendNext(second);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth, channel: channelName, channel_data: undefined}],
+    ]);
+
+    t.mock.timers.tick(1);
+    assert.deepEqual(errors, [first, second].map(payload => ({
+        payload, reason: "subscription-error", cause: new Error("Channel subscription confirmation timed out"),
+    })));
+
+    pusher.connection.emit("message", {
+        channel: channelName, event: "pusher_internal:subscription_succeeded", data: {},
+    });
+    assert.equal(sendEvent.mock.callCount(), 1);
+    sink.shamefullySendNext({...first, data: "new"});
+    assert.deepEqual(sendEvent.mock.calls[1].arguments, [eventName, "new", channelName]);
+    assert.equal(errors.length, 2);
+});

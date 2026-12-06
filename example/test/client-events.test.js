@@ -97,6 +97,8 @@ test('sends to another client only after authorization and while subscribed', as
         let view;
         let dispose;
         runInNewContext(bundle, {
+            setTimeout,
+            clearTimeout,
             require(name) {
                 if (name === 'pusher-js') return FakePusher;
                 if (name === '@cycle/run') {

@@ -192,7 +192,9 @@ to the console with the snippet above. The sending connection does not receive i
 
 Start listening to the target private or presence channel with a selector such as
 `select` before sending a `client-*` event. The driver queues sends until Pusher confirms the channel
-subscription, even if the sink completes first. The queue copies the channel name,
+subscription, even if the sink completes first. Queued events wait up to 20 seconds
+for confirmation while connected, including time spent on channel authorization.
+A late confirmation allows new events to be sent. The queue copies the channel name,
 event name, and data reference when the sink emits. Keep referenced data unchanged
 until the event is sent.
 
@@ -204,7 +206,7 @@ Invalid event names are reported through the optional `onSendFailure` callback.
 | Reason | When it occurs |
 | --- | --- |
 | `channel-not-registered` | The target channel has not been registered. |
-| `subscription-error` | The channel subscription failed. Each queued send for that channel emits a failure. |
+| `subscription-error` | The channel subscription failed or confirmation did not arrive before the queued sends timed out. Each queued send for that channel emits a failure. |
 | `connection-unavailable` | Pusher entered or is in the `unavailable`, `failed`, or `disconnected` state. Each queued send emits a failure. |
 | `trigger-rejected` | Pusher returned `false` when the driver attempted the send. |
 | `trigger-error` | Pusher threw while attempting the send. |

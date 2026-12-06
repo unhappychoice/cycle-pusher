@@ -133,7 +133,8 @@ test("an outbound-only channel drains new sends after resubscribing", async t =>
 
     receiver.stop();
     await flushStops();
-    source.selectSendErrors(channelName).addListener({next: assert.fail});
+    const errors = [];
+    source.selectSendErrors(channelName).addListener({next: error => errors.push(error)});
     channel.disconnect();
     pusher.connection.state = "connecting";
     sink.shamefullySendNext({channelName, eventName: "client-message", data: "second"});
@@ -144,6 +145,7 @@ test("an outbound-only channel drains new sends after resubscribing", async t =>
         ["client-message", "first"],
         ["client-message", "second"],
     ]);
+    assert.deepEqual(errors, []);
 
     t.mock.method(pusher, "send_event", () => true);
     source.releaseOutboundChannel(channelName);

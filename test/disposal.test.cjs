@@ -235,7 +235,8 @@ test("source disposal unbinds and completes metadata selectors", () => {
     assert.equal(socket.channelMap.has("late-room"), false);
 });
 
-test("disposal drops queued sends and completes send error selectors", () => {
+test("disposal drops queued sends and completes send error selectors", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
     const sink = Stream.create();
     const source = makePusherDriver("test-key", {cluster: "test"})(sink);
     const socket = FakePusher.instances.at(-1);
@@ -244,8 +245,9 @@ test("disposal drops queued sends and completes send error selectors", () => {
     room.subscribed = false;
     const errors = source.selectSendErrors("room");
     const completed = [];
+    const failures = [];
     const observe = name => ({
-        next: () => assert.fail("Disposed send errors must not emit"),
+        next: error => failures.push(error),
         complete: () => completed.push(name),
     });
     errors.addListener(observe("active"));
@@ -258,7 +260,9 @@ test("disposal drops queued sends and completes send error selectors", () => {
     room.subscribed = true;
     room.emit("pusher:subscription_succeeded");
     socket.connectionEvents.emit("disconnected");
+    t.mock.timers.tick(20_000);
     assert.deepEqual(room.triggered, []);
+    assert.deepEqual(failures, []);
     assert.deepEqual(completed, ["active", "restarted", "late"]);
     assert.deepEqual(socket.connectionEvents.eventNames(), []);
 });

@@ -41,7 +41,7 @@ payloads until the connection and channel subscription are ready. Use a
 Events enabled.
 
 Use `selectSendErrors(channelName)` to observe failures for that channel,
-including authorization and connection failures. See
+including authorization failures, subscription confirmation timeouts, and connection failures. See
 [Client events](../README.md#client-events) for the error reasons and queue behavior.
 
 The optional `onSendFailure` callback receives the payload and a `reason` of
