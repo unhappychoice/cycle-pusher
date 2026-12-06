@@ -8,6 +8,12 @@
 
 cycle-pusher is pusher client for [cycle.js](https://cycle.js.org/)
 
+### Features
+
+- Receive Pusher Channels events in Cycle.js source streams and send client events from a sink stream.
+- With the [source build](#build-from-source), select events by name and observe [presence rosters and membership changes](#presence-channels).
+- Use the source build to [isolate channel names by component](#isolation) and [handle send failures](#send-failures).
+
 ### Installation
 
 Install the published npm package and its peer dependencies in your Cycle.js project:
