@@ -11,59 +11,82 @@ const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
 // A 32-byte secretbox key is encoded as 43 Base64 characters and one pad character.
 const ENCRYPTED_CHANNEL_SECRET = /^[A-Za-z0-9+/]{43}=$/;
 
-export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options): ChannelAuthorizer => {
+export const installChannelAuthorization = (socket: Pusher, options: Options): (() => void) => {
     const {channelAuthorizer} = socket.config;
     const ajaxOptions = getAjaxOptions(options);
-    return (params, callback) => {
-        let settled = false;
+    const pending = new Set<() => void>();
+    const reset = () => [...pending].forEach(cancel => cancel());
+    const {connection} = socket;
+    connection.bind("connecting", reset);
+    connection.bind("disconnected", reset);
+
+    socket.config.channelAuthorizer = (params, callback) => {
+        const transport = connection.connection;
+        let abortRequested = false;
         let request: AuthorizationRequest | undefined;
-        const finish = (
-            error: Parameters<AuthorizationCallback>[0],
-            data: Parameters<AuthorizationCallback>[1],
-            expired = false
-        ) => {
-            if (settled) return;
-            settled = true;
+        const settle = () => {
+            if (!pending.delete(cancel)) return false;
             clearTimeout(timer);
-            try {
-                if (expired) request?.abort();
-            } finally {
-                const {state, socket_id} = socket.connection;
-                if (state === "connected" && socket_id === params.socketId) callback(error, data);
+            transport?.unbind("closed", cancel);
+            return true;
+        };
+        const abort = () => {
+            abortRequested = true;
+            request?.abort();
+        };
+        const cancel = () => {
+            if (settle()) abort();
+        };
+        const deliver: AuthorizationCallback = (error, data) => {
+            if (connection.state === "connected" && connection.socket_id === params.socketId) {
+                callback(error, data);
             }
         };
-        const timer = setTimeout(
-            () => finish(new Error("Channel authorization timed out"), null, true),
-            AUTHORIZATION_TIMEOUT_MS
-        );
+        const timer = setTimeout(() => {
+            if (!settle()) return;
+            try {
+                abort();
+            } finally {
+                deliver(new Error("Channel authorization timed out"), null);
+            }
+        }, AUTHORIZATION_TIMEOUT_MS);
+
+        pending.add(cancel);
+        transport?.bind("closed", cancel);
         const onResult: AuthorizationCallback = (error, data) => {
-            if (settled) return;
+            if (!settle()) return;
             if (!error && params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)) {
                 const secret = data?.shared_secret;
                 if (typeof secret !== "string" || !ENCRYPTED_CHANNEL_SECRET.test(secret)) {
-                    return finish(new Error("Invalid shared_secret for encrypted channel"), null);
+                    return deliver(new Error("Invalid shared_secret for encrypted channel"), null);
                 }
             }
             if (!error && params.channelName.startsWith("presence-")) {
-                if (data == null) return finish(new Error("Invalid presence authorization response"), null);
+                if (data == null) return deliver(new Error("Invalid presence authorization response"), null);
                 const {channel_data} = data;
                 if (channel_data != null && !isValidPresenceChannelData(channel_data)) {
-                    return finish(new Error("Invalid presence authorization channel_data"), null);
+                    return deliver(new Error("Invalid presence authorization channel_data"), null);
                 }
             }
-            finish(error, data);
+            deliver(error, data);
         };
         try {
             if (ajaxOptions) {
                 request = authorizeAjax(ajaxOptions, params, onResult);
+                if (abortRequested) request?.abort();
             } else {
                 channelAuthorizer(params, onResult);
             }
         } catch (error) {
-            settled = true;
-            clearTimeout(timer);
+            settle();
             throw error;
         }
+    };
+
+    return () => {
+        connection.unbind("connecting", reset);
+        connection.unbind("disconnected", reset);
+        reset();
     };
 };
 
@@ -108,7 +131,16 @@ const authorizeAjax = (
     const ajax = runtime.getAuthorizers().ajax as (
         ...args: Parameters<AjaxTransport>
     ) => AuthorizationRequest | undefined;
-    return ajax(runtime, query, options, "channel-authorization" as Parameters<AjaxTransport>[3], callback);
+    const onResult: AuthorizationCallback = (error, data) => callback(sanitizeAjaxError(error), data);
+    return ajax(runtime, query, options, "channel-authorization" as Parameters<AjaxTransport>[3], onResult);
+};
+
+const sanitizeAjaxError = (error: Parameters<AuthorizationCallback>[0]): typeof error => {
+    // Pusher's AJAX authorizer only reports an error with status 200 when JSON parsing fails.
+    if (!error || !("status" in error) || error.status !== 200) return error;
+    // Pusher checks its internal HTTPAuthError class before including the status in the event.
+    const HTTPAuthError = error.constructor as new (status: number, message: string) => Error;
+    return new HTTPAuthError(error.status, "JSON returned from channel-authorization endpoint was invalid");
 };
 
 const paramEntries = (params?: Record<string, string>): [string, string | undefined][] => {
