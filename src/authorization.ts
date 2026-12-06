@@ -105,8 +105,8 @@ export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOp
                 channelAuthorizer(params, onResult);
             }
         } catch (error) {
-            settle();
-            throw error;
+            if (!settle()) throw error;
+            deliver(toAuthorizationError(error), null);
         }
     };
 
@@ -115,6 +115,14 @@ export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOp
         connection.unbind("disconnected", reset);
         reset();
     };
+};
+
+const toAuthorizationError = (error: unknown): Error => {
+    try {
+        return error instanceof Error ? error : new Error(String(error));
+    } catch {
+        return new Error("Channel authorization failed");
+    }
 };
 
 const withChannelAuthorization = (
