@@ -1,6 +1,8 @@
 import Stream from "xstream";
 
 export interface PusherSource {
+    /** Emits when the connection resets its channel subscriptions. */
+    selectChannelResets(): Stream<void>;
     select(channelName: string, eventName: string): Stream<any>;
     selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
     selectSendErrors(channelName: string): Stream<SendError>;

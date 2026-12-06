@@ -49,6 +49,8 @@ export declare const makePusherDriver: (
 ) => Driver<Stream<PayloadInput>, PusherSource>;
 
 export interface PusherSource {
+    /** Emits when the connection resets its channel subscriptions. */
+    selectChannelResets(): Stream<void>;
     select(channelName: string, eventName: string): Stream<any>;
     selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
     selectSendErrors(channelName: string): Stream<SendError>;
@@ -208,8 +210,9 @@ Invalid event names are reported through the optional `onSendFailure` callback.
 | `trigger-error` | Pusher threw while attempting the send. |
 
 Failed sends are removed from the queue. Sends added during a drain are processed
-in a later batch after earlier sends. Failures from the table that occur while an
-error notification is already being delivered are reported on a later turn.
+in a later batch after earlier sends. If another failure from the table occurs
+while a send-error notification is being delivered, both its stream notification
+and any corresponding callback are deferred to a later turn.
 An accepted trigger indicates local transport acceptance. The driver has no
 delivery acknowledgement from the server.
 
@@ -354,6 +357,13 @@ sources.pusher.select("presence-members", "pusher:member_added"); // listens on 
 Nested isolation stacks the scopes from the outside in (`outer.inner.messages`). Scope names
 must be strings without dots. A scope such as `team.chat` throws when applied to a source or sink.
 Use nested scopes `team` and `chat` to produce `team.chat.messages`.
+
+Base channel names passed to isolated selectors and sinks must also be free of dots.
+For example, under `team`, selecting `private-chat.messages` throws before subscribing,
+and sending to it errors the isolated sink before the payload is forwarded. To use
+the physical channel `private-team.chat.messages`, authorize that exact name at
+the endpoint and use `private-messages` under nested scopes `team` and `chat`.
+Unscoped selectors and sinks can still use dotted physical channel names.
 
 Server publishers must publish to the scoped name that subscribers use. For scope `room1`,
 the cache channel names are:
