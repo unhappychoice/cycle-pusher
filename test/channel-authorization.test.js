@@ -3,6 +3,43 @@ const { test } = require('node:test');
 const Pusher = require('pusher-js');
 const { MainPusherSource } = require('../dist/MainPusherSource');
 
+test('replays a buffered authorization failure to a metadata selector before retrying', (t) => {
+    t.mock.method(Pusher.prototype, 'connect', () => {});
+    const authorize = t.mock.fn((_params, callback) => {
+        if (authorize.mock.callCount() === 0) {
+            callback(new Error('Authorization denied'), null);
+        } else {
+            callback(null, { auth: 'test-app-key:test-signature' });
+        }
+    });
+    const pusher = new Pusher('test-app-key', {
+        cluster: 'eu',
+        channelAuthorization: { customHandler: authorize },
+    });
+    pusher.connection.state = 'connected';
+    pusher.connection.socket_id = '1.2';
+    t.mock.method(pusher, 'send_event', () => true);
+    const source = new MainPusherSource(pusher);
+    t.after(() => source.dispose());
+    const channel = 'private-room';
+    const errorEvent = 'pusher:subscription_error';
+    const metadataFailures = [];
+
+    source.select(channel, 'message').addListener({ next: assert.fail });
+    assert.equal(authorize.mock.callCount(), 1);
+
+    source.selectWithMetadata(channel, errorEvent)
+        .addListener({ next: (payload) => metadataFailures.push(payload) });
+    assert.deepEqual(metadataFailures, [
+        { data: { type: 'AuthError', error: 'Authorization denied' }, metadata: {} },
+    ]);
+    assert.equal(authorize.mock.callCount(), 1);
+
+    source.select(channel, errorEvent).addListener({ next: assert.fail });
+    assert.equal(authorize.mock.callCount(), 2);
+    assert.equal(metadataFailures.length, 1);
+});
+
 test('delivers a synchronous channel authorization failure exactly once', (t) => {
     t.mock.method(Pusher.prototype, 'connect', () => {});
     const authorize = t.mock.fn((_params, callback) => {

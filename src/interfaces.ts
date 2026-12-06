@@ -2,6 +2,8 @@ import Stream, {MemoryStream} from "xstream";
 
 export interface PusherSource {
     connectionState(): MemoryStream<ConnectionState>;
+    /** Emits when the connection resets its channel subscriptions. */
+    selectChannelResets(): Stream<void>;
     select(channelName: string, eventName: string): Stream<any>;
     selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
     selectMembers(channelName: string): Stream<Member[]>;
