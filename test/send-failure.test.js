@@ -187,3 +187,72 @@ test("continues draining queued sends after the failure callback throws", ({mock
         [valid.eventName, valid.data, valid.channelName]
     ]);
 });
+
+test("reports sends after a retained channel fails reauthorization without receive listeners", async t => {
+    const {sink, source, subscription, channel, sent} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const {channelName} = valid;
+    const socket = Pusher.instances.at(-1);
+    const errors = [];
+    const cause = new Error("Reauthorization denied");
+    const authorize = t.mock.method(socket.config, "channelAuthorizer", (_, callback) => callback(cause, null));
+    source.selectSendErrors(channelName).addListener({next: error => errors.push(error)});
+
+    sink.shamefullySendNext(valid);
+    subscription.unsubscribe();
+    await delay(0);
+
+    socket.connection.state = "connecting";
+    socket.connection.emit("connecting");
+    channel.disconnect();
+    socket.connection.state = "connected";
+    socket.connection.emit("connected");
+    assert.equal(authorize.mock.callCount(), 1);
+    assert.equal(channel.subscriptionPending, false);
+    sink.shamefullySendNext(valid);
+
+    assert.deepEqual(errors, [{payload: valid, reason: "subscription-error"}]);
+    assert.deepEqual(sent.filter(([event]) => event === valid.eventName), [
+        [valid.eventName, valid.data, channelName]
+    ]);
+});
+
+test("routes a deferred send failure using the payload fields at send time", async t => {
+    const {sink, source} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const first = {...missing, channelName: "private-first-missing"};
+    const reused = {...missing};
+    const unexpected = t.mock.fn();
+    const errors = [];
+    source.selectSendErrors(first.channelName).addListener({
+        next: () => {
+            sink.shamefullySendNext(reused);
+            reused.channelName = valid.channelName;
+        }
+    });
+    source.selectSendErrors(valid.channelName).addListener({next: unexpected});
+    source.selectSendErrors(missing.channelName).addListener({next: error => errors.push(error)});
+
+    sink.shamefullySendNext(first);
+    await delay(0);
+    assert.equal(unexpected.mock.callCount(), 0);
+    assert.deepEqual(errors, [{
+        payload: missing, reason: "channel-not-registered"
+    }]);
+});
+
+test("observes subscription results for a registered channel without a receive selector", t => {
+    const {sink, source, sent} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const socket = Pusher.instances.at(-1);
+    const channel = socket.subscribe("outbound");
+    const payload = {...valid, channelName: channel.name};
+
+    sink.shamefullySendNext(payload);
+    assert.deepEqual(sent, [["pusher:subscribe", {auth: "", channel: channel.name, channel_data: undefined}]]);
+
+    channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.deepEqual(sent.at(-1), [payload.eventName, payload.data, channel.name]);
+    source.releaseOutboundChannel(channel.name);
+    assert.equal(socket.channel(channel.name), undefined);
+});

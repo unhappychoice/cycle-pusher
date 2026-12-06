@@ -140,8 +140,9 @@ export class MainPusherSource implements PusherSource {
         return errors;
     }
 
-    public send(payload: PayloadInput): void {
+    public send(input: PayloadInput): void {
         if (this.disposed) return;
+        const payload = {...input};
         const channel = this.pusher.channel(payload.channelName);
         const queued = this.pending.get(payload.channelName);
         if (!channel || channel.subscriptionCancelled || typeof channel.trigger !== "function") {
@@ -156,9 +157,8 @@ export class MainPusherSource implements PusherSource {
         ) {
             this.report({payload, reason: "subscription-error"});
         } else {
-            const snapshot = {...payload};
-            if (queued) queued.push(snapshot);
-            else this.pending.set(payload.channelName, [snapshot]);
+            if (queued) queued.push(payload);
+            else this.pending.set(payload.channelName, [payload]);
             const receiver = this.getReceiver(payload.channelName, channel);
             if (!receiver.unbindGlobal && !receiver.unbindOutbound) {
                 this.bindOutbound(payload.channelName, receiver);
@@ -234,7 +234,8 @@ export class MainPusherSource implements PusherSource {
 
     public releaseOutboundChannel(channelName: string): void {
         if (this.channelState.outboundChannels.delete(channelName)) {
-            this.unsubscribeIfUnused(channelName);
+            if (this.channelState.receivers.has(channelName)) this.releaseReceiveChannel(channelName);
+            else this.unsubscribeIfUnused(channelName);
         }
     }
 
@@ -637,7 +638,7 @@ export class MainPusherSource implements PusherSource {
         receiver.unbindGlobal?.();
         receiver.unbindGlobal = undefined;
         receiver.pendingError = undefined;
-        if (this.pending.has(channelName)) {
+        if (this.pending.has(channelName) || this.channelState.outboundChannels.has(channelName)) {
             if (!receiver.unbindOutbound) this.bindOutbound(channelName, receiver);
             return;
         }

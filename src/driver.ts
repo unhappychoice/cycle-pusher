@@ -3,7 +3,7 @@ import {Options} from "pusher-js";
 import Stream from "xstream";
 import {PayloadInput, PusherSource, SendFailure} from "./interfaces";
 import {MainPusherSource} from "./MainPusherSource";
-import {installChannelAuthorization} from "./authorization";
+import {installChannelAuthorization, resolveChannelAuthorization} from "./authorization";
 import {createPusherClient} from "./network";
 
 export const makePusherDriver = (
@@ -16,8 +16,9 @@ export const makePusherDriver = (
         : undefined;
 
     return (payload$: Stream<PayloadInput>): PusherSource => {
-        const {socket, releaseNetworkCallbacks} = createPusherClient(app_key, configuration);
-        const disposeAuthorization = installChannelAuthorization(socket, configuration);
+        const {options, ajaxOptions} = resolveChannelAuthorization(configuration);
+        const {socket, releaseNetworkCallbacks} = createPusherClient(app_key, options);
+        const disposeAuthorization = installChannelAuthorization(socket, ajaxOptions);
         const source = new MainPusherSource(
             socket,
             reportSendFailure,

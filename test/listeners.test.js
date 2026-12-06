@@ -441,6 +441,10 @@ test("releasing an isolated channel keeps its active selector receiving until te
 test("outbound-only channels have no receive binding and presence listeners get the current snapshot", {timeout: 1000}, async t => {
     const pusher = createPusher();
     const source = new MainPusherSource(pusher);
+    pusher.subscribe("outbound");
+    source.retainChannel("outbound");
+    source.releaseOutboundChannel("outbound");
+    assert.equal(pusher.channel("outbound"), undefined);
     const members$ = source.selectMembers("presence-room");
     assert.equal(pusher.channel("presence-room"), undefined);
 
