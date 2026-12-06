@@ -141,6 +141,66 @@ test("malformed AJAX authorization JSON reports a subscription error and allows 
     assert.equal(errors.length, 1);
 });
 
+test("invalid encrypted AJAX authorization reports one subscription error and allows a retry", async (t) => {
+    const channel = "private-encrypted-room";
+    const requests = [];
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.Runtime, "createXHR", () => {
+        const xhr = {open() {}, setRequestHeader() {}, send() {}};
+        requests.push(xhr);
+        return xhr;
+    });
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        nacl: require("tweetnacl"),
+        channelAuthorization: {endpoint: "/test/channel-auth", transport: "ajax"},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const errors = [];
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+
+    const respond = (xhr, sharedSecret) => {
+        const responseText = JSON.stringify({auth: "test-key:signature", shared_secret: sharedSecret});
+        Object.assign(xhr, {readyState: 4, status: 200, responseText});
+        xhr.onreadystatechange();
+    };
+
+    assert.equal(requests.length, 1);
+    await nextTurn();
+    assert.doesNotThrow(() => respond(requests[0], "!!!!"));
+    assert.deepEqual(errors, [{type: "AuthError", error: "Invalid shared_secret for encrypted channel"}]);
+    assert.equal(pusher.channel(channel).subscriptionPending, false);
+    assert.equal(sendEvent.mock.callCount(), 0);
+
+    source.select(channel, "message").addListener({next: () => {}});
+    assert.equal(requests.length, 2);
+    assert.doesNotThrow(() => respond(requests[1], "A".repeat(42) + "!="));
+    assert.deepEqual(errors, [
+        {type: "AuthError", error: "Invalid shared_secret for encrypted channel"},
+        {type: "AuthError", error: "Invalid shared_secret for encrypted channel"},
+    ]);
+    assert.equal(pusher.channel(channel).subscriptionPending, false);
+    assert.equal(sendEvent.mock.callCount(), 0);
+
+    const successes = [];
+    source.select(channel, "pusher:subscription_succeeded").addListener({next: data => successes.push(data)});
+    assert.equal(requests.length, 3);
+    respond(requests[2], Buffer.alloc(32).toString("base64"));
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth: "test-key:signature", channel, channel_data: undefined}],
+    ]);
+    pusher.connection.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    t.mock.timers.tick(10_000);
+    assert.equal(pusher.channel(channel).subscribed, true);
+    assert.deepEqual(successes, [{}]);
+    assert.equal(errors.length, 2);
+});
+
 test("custom authorization ignores late results and clears timers after synchronous errors", (t) => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});

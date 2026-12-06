@@ -7,6 +7,9 @@ type AuthorizationRequest = {abort(): void};
 type AuthorizationCallback = Parameters<ChannelAuthorizer>[1];
 
 const AUTHORIZATION_TIMEOUT_MS = 10_000;
+const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
+// A 32-byte secretbox key is encoded as 43 Base64 characters and one pad character.
+const ENCRYPTED_CHANNEL_SECRET = /^[A-Za-z0-9+/]{43}=$/;
 
 export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options): ChannelAuthorizer => {
     const {channelAuthorizer} = socket.config;
@@ -33,7 +36,15 @@ export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options
             () => finish(new Error("Channel authorization timed out"), null, true),
             AUTHORIZATION_TIMEOUT_MS
         );
-        const onResult: AuthorizationCallback = (error, data) => finish(error, data);
+        const onResult: AuthorizationCallback = (error, data) => {
+            if (!error && params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)) {
+                const secret = data?.shared_secret;
+                if (typeof secret !== "string" || !ENCRYPTED_CHANNEL_SECRET.test(secret)) {
+                    return finish(new Error("Invalid shared_secret for encrypted channel"), null);
+                }
+            }
+            return finish(error, data);
+        };
         try {
             if (ajaxOptions) {
                 request = authorizeAjax(ajaxOptions, params, onResult);
