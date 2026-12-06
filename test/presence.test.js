@@ -615,3 +615,19 @@ test("a member-added listener can edit its payload before a later roster listene
 
     assert.deepEqual(rosters, [[], [{id: "ada", info: {profile: {name: "Ada"}}}]]);
 });
+
+test("editing member info from a metadata selector leaves the later roster intact", t => {
+    const {source, send} = presence(t);
+    const events = [];
+    source.selectWithMetadata(room, MEMBER_ADDED).addListener({
+        next: event => {
+            event.data.info.profile.name = "Edited";
+            events.push(event);
+        }
+    });
+    send("subscription_succeeded", {presence: {hash: {}, count: 0}});
+    send("member_added", {user_id: "ada", user_info: {profile: {name: "Ada"}}});
+
+    assert.deepEqual(events, [{data: {id: "ada", info: {profile: {name: "Edited"}}}, metadata: {}}]);
+    assert.deepEqual(readRoster(source), [{id: "ada", info: {profile: {name: "Ada"}}}]);
+});
