@@ -1,6 +1,14 @@
 import {PayloadInput} from "./interfaces";
 
-const RESERVED_PREFIXES = ["private-encrypted-", "private-", "presence-"];
+const RESERVED_PREFIXES = [
+    "private-encrypted-cache-",
+    "private-encrypted-",
+    "private-cache-",
+    "private-",
+    "presence-cache-",
+    "presence-",
+    "cache-"
+];
 
 export const scopeChannelName = (scope: string): ((channelName: string) => string) => {
     if (scope.indexOf(".") !== -1) {

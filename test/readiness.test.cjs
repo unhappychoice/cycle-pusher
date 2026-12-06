@@ -7,7 +7,11 @@ const {runInNewContext} = require("node:vm");
 const Stream = require("xstream").default;
 
 test("Disposal before and during Pusher readiness preserves the active client", async (t) => {
-    const window = {JSON, navigator: {}, crypto: webcrypto};
+    const windowEvents = new Map();
+    const window = {
+        JSON, navigator: {}, crypto: webcrypto,
+        addEventListener: (event, callback) => windowEvents.set(event, callback),
+    };
     const document = {body: null, location: {protocol: "https:"}};
     const pending = [];
     const bundle = require.resolve("pusher-js/dist/web/pusher.js");
@@ -24,6 +28,12 @@ test("Disposal before and during Pusher readiness preserves the active client", 
     const connect = t.mock.method(Pusher.prototype, "connect", () => {});
     const start = pusher => run(() => ({pusher: Stream.never()}), {pusher});
     const driver = makePusherDriver("test-key", {cluster: "test"});
+    const network = Pusher.Runtime.getNetwork();
+    const events = ["online", "offline"];
+    const externalListener = t.mock.fn();
+    events.forEach(event => network.bind(event, externalListener));
+    const counts = () => events.map(event => network.callbacks.get(event)?.length ?? 0);
+    const baseline = counts();
 
     const disposeEarly = start(driver);
     const earlyClient = Pusher.instances.at(-1);
@@ -48,4 +58,25 @@ test("Disposal before and during Pusher readiness preserves the active client", 
     assert.deepEqual(Array.from(Pusher.instances), [activeClient]);
     assert.equal(clientDisposedDuringReadiness.connection.state, "disconnected");
     assert.equal(activeClient.connection.state, "connecting");
+
+    const activeCounts = baseline.map(count => count + 1);
+    assert.deepEqual(counts(), activeCounts);
+    for (let i = 0; i < 3; i++) {
+        const dispose = start(driver);
+        assert.deepEqual(counts(), activeCounts.map(count => count + 1));
+        dispose();
+        assert.deepEqual(counts(), activeCounts);
+        await Promise.resolve();
+    }
+
+    const activeTimeline = t.mock.method(activeClient.timeline, "info", () => {});
+    const disposedTimeline = t.mock.method(earlyClient.timeline, "info", () => {});
+    t.mock.method(activeClient.connection, "retryIn", () => {});
+    events.forEach(event => windowEvents.get(event)());
+    assert.deepEqual(activeTimeline.mock.calls.map(call => call.arguments[0].netinfo), events);
+    assert.equal(disposedTimeline.mock.callCount(), 0);
+    assert.equal(externalListener.mock.callCount(), events.length);
+
+    disposeActive();
+    assert.deepEqual(counts(), baseline);
 });

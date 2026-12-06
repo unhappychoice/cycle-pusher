@@ -319,6 +319,65 @@ test("outbound use retains the channel after receive teardown", async () => {
     await flushStops();
 });
 
+test("releasing visited rooms removes their subscriptions without disconnecting the driver", async t => {
+    const connect = t.mock.method(Pusher.prototype, "connect", () => {});
+    const outgoing$ = Stream.create();
+    const onSendFailure = t.mock.fn();
+    const source = makePusherDriver("test", {
+        cluster: "mt1",
+        channelAuthorization: {customHandler: (_, callback) => callback(null, {auth: "test"})}
+    }, onSendFailure)(outgoing$);
+    t.after(() => source.dispose());
+    const pusher = connect.mock.calls[0].this;
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    pusher.connection.state = "connected";
+
+    for (const channelName of ["private-first", "private-second", "private-third"]) {
+        const receiver = listen(source.select(channelName, "pusher:subscription_succeeded"));
+        const channel = pusher.channel(channelName);
+        channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+        assert.deepEqual(receiver.values, [{}]);
+
+        const payload = {channelName, eventName: "client-message", data: "hello"};
+        outgoing$.shamefullySendNext(payload);
+        receiver.stop();
+        await flushStops();
+        assert.equal(pusher.channel(channelName), channel);
+        outgoing$.shamefullySendNext(payload);
+        assert.deepEqual(sendEvent.mock.calls.slice(-2).map(call => call.arguments), [
+            ["client-message", "hello", channelName],
+            ["client-message", "hello", channelName]
+        ]);
+
+        source.releaseOutboundChannel(channelName);
+        source.releaseOutboundChannel(channelName);
+        assert.deepEqual(pusher.allChannels(), []);
+        assert.equal(pusher.connection.state, "connected");
+        assert.deepEqual(sendEvent.mock.calls.at(-1).arguments, ["pusher:unsubscribe", {channel: channelName}]);
+    }
+    assert.equal(onSendFailure.mock.callCount(), 0);
+});
+
+test("releasing an isolated channel keeps its active selector receiving until teardown", async () => {
+    const pusher = new OfflinePusher("test", {cluster: "mt1"});
+    const source = new MainPusherSource(pusher);
+    const scoped = source.isolateSource(source, "team");
+    const receiver = listen(scoped.selectWithMetadata("private-room", "message"));
+    const channelName = "private-team.room";
+    const channel = pusher.channel(channelName);
+    source.retainChannel(channelName);
+
+    scoped.releaseOutboundChannel("private-room");
+    assert.equal(pusher.channel(channelName), channel);
+    channel.emit("message", "still listening");
+    assert.deepEqual(receiver.values, [{data: "still listening", metadata: {}}]);
+
+    receiver.stop();
+    await flushStops();
+    assert.equal(pusher.channel(channelName), undefined);
+    source.dispose();
+});
+
 test("outbound-only channels have no receive binding and presence listeners get the current snapshot", {timeout: 1000}, async t => {
     const pusher = createPusher();
     const source = new MainPusherSource(pusher);

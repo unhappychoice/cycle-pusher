@@ -1,0 +1,45 @@
+# API reference
+
+This reference covers the [source build](../README.md#build-from-source). For the
+published npm package, see [Usage with npm 2.0.9](../README.md#usage-with-npm-209).
+
+## Driver configuration
+
+`makePusherDriver(app_key, configuration, onSendFailure?)` creates a Cycle.js
+driver. Register it under a key in `run` and use that key for both the source
+and sink in your application. The driver passes the Pusher app key and
+`pusher-js` `Options` to the Pusher client. Supply the `cluster` for the same app.
+For private and presence channels, set `channelAuthorization` to use your
+authorization endpoint. See the [source build example](../README.md#usage-with-the-source-build)
+for `forceTLS` and AJAX authorization, and [Encrypted channels](../README.md#encrypted-channels)
+for the `nacl` option.
+
+## Receiving events
+
+Listening to a selector starts the channel subscription if needed. Selectors
+for the same channel share that subscription.
+
+| Method | Stream emits |
+| --- | --- |
+| `select(channelName, eventName)` | Data for the requested event. Presence member events are converted to `{id, info}`. |
+| `selectWithMetadata(channelName, eventName)` | `{data, metadata}` with `metadata.user_id` when Pusher supplies it. Encrypted channels emit empty metadata. |
+| `selectMembers(channelName)` | The current presence roster as an array of `{id, info}` members, updated as members join or leave. |
+| `selectMemberAdded(channelName)` | The `{id, info}` member that joined. |
+| `selectMemberRemoved(channelName)` | The `{id, info}` member that left. |
+
+The three member selectors require a channel name beginning with `presence-`.
+To isolate a component, use `@cycle/isolate` with a string scope. The driver's
+`isolateSource(source, scope)` and `isolateSink(sink, scope)` hooks both apply
+the [same channel namespace](../README.md#isolation).
+
+## Sending client events
+
+Return a stream of `{channelName, eventName, data}` payloads on the driver's
+sink. Start listening on the target channel and wait for
+`pusher:subscription_succeeded` before sending. Use a `client-` event name on an
+authorized private or presence channel with Client Events enabled.
+
+The optional `onSendFailure` callback receives the payload and a `reason` of
+`invalid-event-name`, `channel-not-found`, `trigger-rejected`, or `trigger-error`.
+For `trigger-error`, it also receives the thrown `error`. See
+[Send failures](../README.md#send-failures) for the conditions behind each reason.
