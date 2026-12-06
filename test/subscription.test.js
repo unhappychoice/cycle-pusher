@@ -59,10 +59,10 @@ test("a stalled AJAX authorization times out and can be retried on the same conn
         ]);
     });
 
-    finishAuthorization(requests[0], "test-key:expired");
+    finishAuthorization(requests[0], {auth: "test-key:expired"});
     assert.equal(sendEvent.mock.callCount(), 0);
     assert.equal(pusher.channel(channel).subscriptionPending, true);
-    finishAuthorization(requests[1], "test-key:retry");
+    finishAuthorization(requests[1], {auth: "test-key:retry"});
     assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
         ["pusher:subscribe", {auth: "test-key:retry", channel, channel_data: undefined}],
     ]);
@@ -130,12 +130,12 @@ for (const event of ["dispose", "connecting", "disconnected", "closed"]) {
             assert.equal(requests.length, 2);
         }
 
-        finishAuthorization(requests[0], "test-key:obsolete");
+        finishAuthorization(requests[0], {auth: "test-key:obsolete"});
         assert.equal(sendEvent.mock.callCount(), 0);
         assert.deepEqual(errors, []);
         if (event !== "dispose") {
             assert.equal(pusher.channel(channel).subscriptionPending, true);
-            finishAuthorization(requests[1], "test-key:replacement");
+            finishAuthorization(requests[1], {auth: "test-key:replacement"});
             assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
                 ["pusher:subscribe", {auth: "test-key:replacement", channel, channel_data: undefined}],
             ]);
@@ -170,7 +170,7 @@ test("disposal during AJAX setup aborts the returned request", (t) => {
 
     assert.equal(requests.length, 1);
     assert.equal(requests[0].abort.mock.callCount(), 1);
-    finishAuthorization(requests[0], "test-key:obsolete");
+    finishAuthorization(requests[0], {auth: "test-key:obsolete"});
     assert.equal(callback.mock.callCount(), 0);
 });
 
@@ -192,10 +192,150 @@ function mockAuthorizationRequests(t) {
     return requests;
 }
 
-function finishAuthorization(xhr, auth) {
-    Object.assign(xhr, {readyState: 4, status: 200, responseText: JSON.stringify({auth})});
+[
+    ["malformed channel_data", {auth: "test-key:test-signature", channel_data: "{"}, "Invalid presence authorization channel_data"],
+    ["a null response", null, "Invalid presence authorization response"],
+].forEach(([scenario, response, message]) => {
+    test(`presence authorization with ${scenario} emits one error and allows a retry on the same socket`, t =>
+        assertPresenceAuthorizationRetry(t, response, message)
+    );
+});
+
+async function assertPresenceAuthorizationRetry(t, response, message) {
+    const channel = "presence-room";
+    const socketId = "123.456";
+    const auth = "test-key:test-signature";
+    const requests = [];
+    t.mock.method(Pusher.Runtime, "createXHR", () => {
+        const xhr = {open() {}, setRequestHeader() {}, send() {}};
+        requests.push(xhr);
+        return xhr;
+    });
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = socketId;
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const errors = [];
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+
+    finishAuthorization(requests[0], response);
+    await nextTurn();
+    const expectedErrors = [{type: "AuthError", error: message}];
+    assert.deepEqual(errors, expectedErrors);
+    assert.equal(pusher.channel(channel).subscriptionPending, false);
+    assert.equal(sendEvent.mock.callCount(), 0);
+
+    const rosters = [];
+    source.selectMembers(channel).addListener({next: members => rosters.push(members)});
+    assert.equal(requests.length, 2);
+    const channel_data = JSON.stringify({user_id: "alice"});
+    finishAuthorization(requests[1], {auth, channel_data});
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth, channel, channel_data}],
+    ]);
+    pusher.connection.emit("message", {
+        channel,
+        event: "pusher_internal:subscription_succeeded",
+        data: {presence: {hash: {alice: {name: "Alice"}}, count: 1}},
+    });
+    assert.deepEqual(rosters, [[{id: "alice", info: {name: "Alice"}}]]);
+    assert.deepEqual(errors, expectedErrors);
+    assert.equal(pusher.connection.socket_id, socketId);
+}
+
+function finishAuthorization(xhr, response) {
+    Object.assign(xhr, {readyState: 4, status: 200, responseText: JSON.stringify(response)});
     xhr.onreadystatechange();
 }
+
+test("legacy AJAX authorization forwards the endpoint, parameters, and headers", (t) => {
+    const channel = "private-chat";
+    const socketId = "123.456";
+    const endpoint = "/legacy/pusher/auth";
+    const xhr = {open: t.mock.fn(), setRequestHeader: t.mock.fn(), send: t.mock.fn()};
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.Runtime, "createXHR", () => xhr);
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        authTransport: "ajax",
+        authEndpoint: endpoint,
+        auth: {params: {room: "a+b & c"}, headers: {"X-Test": "legacy"}},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = socketId;
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const subscribed = t.mock.fn();
+
+    source.select(channel, "pusher:subscription_succeeded").addListener({next: subscribed});
+
+    assert.deepEqual(xhr.open.mock.calls.map(call => call.arguments), [["POST", endpoint, true]]);
+    assert.deepEqual(xhr.send.mock.calls.map(call => call.arguments), [
+        [`socket_id=${socketId}&channel_name=${channel}&room=a%2Bb%20%26%20c`],
+    ]);
+    assert.deepEqual(xhr.setRequestHeader.mock.calls.map(call => call.arguments), [
+        ["Content-Type", "application/x-www-form-urlencoded"],
+        ["X-Test", "legacy"],
+    ]);
+
+    finishAuthorization(xhr, {auth: "test-key:legacy"});
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth: "test-key:legacy", channel, channel_data: undefined}],
+    ]);
+    pusher.connection.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.equal(subscribed.mock.callCount(), 1);
+});
+
+test("malformed AJAX authorization JSON reports a subscription error and allows a retry", (t) => {
+    const channel = "private-chat";
+    const requests = [];
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.Runtime, "createXHR", () => {
+        const xhr = {open() {}, setRequestHeader() {}, send() {}};
+        requests.push(xhr);
+        return xhr;
+    });
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {endpoint: "/test/channel-auth", transport: "ajax"},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const errors = [];
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+
+    assert.equal(requests.length, 1);
+    Object.assign(requests[0], {readyState: 4, status: 200, responseText: "{"});
+    requests[0].onreadystatechange();
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].type, "AuthError");
+    assert.equal(errors[0].status, 200);
+    assert.match(errors[0].error, /JSON returned from channel-authorization endpoint was invalid/);
+    assert.equal(sendEvent.mock.callCount(), 0);
+
+    const messages = [];
+    source.select(channel, "message").addListener({next: message => messages.push(message)});
+    assert.equal(requests.length, 2);
+    finishAuthorization(requests[1], {auth: "test-key:retry"});
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth: "test-key:retry", channel, channel_data: undefined}],
+    ]);
+    pusher.connection.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    const data = {text: "hello"};
+    pusher.connection.emit("message", {channel, event: "message", data});
+    t.mock.timers.tick(10_000);
+    assert.deepEqual(messages, [data]);
+    assert.equal(errors.length, 1);
+});
 
 test("custom authorization ignores late results and clears timers after synchronous errors", (t) => {
     t.mock.timers.enable({apis: ["setTimeout"]});

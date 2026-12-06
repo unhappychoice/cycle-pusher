@@ -4,6 +4,7 @@ import Stream from "xstream";
 import {PayloadInput, PusherSource, SendFailure} from "./interfaces";
 import {MainPusherSource} from "./MainPusherSource";
 import {installChannelAuthorization} from "./authorization";
+import {createPusherClient} from "./network";
 
 declare const console: {error(message: string, error: unknown): void};
 
@@ -13,12 +14,16 @@ export const makePusherDriver = (
     onSendFailure?: (failure: SendFailure) => void
 ): Driver<Stream<PayloadInput>, PusherSource> => {
     return (payload$: Stream<PayloadInput>): PusherSource => {
-        const socket = new Pusher(app_key, configuration);
+        const {socket, releaseNetworkCallbacks} = createPusherClient(app_key, configuration);
         const disposeAuthorization = installChannelAuthorization(socket, configuration);
-        const source = new MainPusherSource(socket, () => {
-            disposeAuthorization();
-            subscription.unsubscribe();
-        });
+        const source = new MainPusherSource(
+            socket,
+            () => {
+                disposeAuthorization();
+                subscription.unsubscribe();
+            },
+            releaseNetworkCallbacks
+        );
         const subscription = payload$.subscribe({
             next: payload => {
                 if (!payload) return;
@@ -55,12 +60,14 @@ const sendPayload = (
         return {payload, reason: "channel-not-found"};
     }
 
-    source.retainChannel(payload.channelName);
     try {
-        return channel.trigger(eventName, payload.data) === false
-            ? {payload, reason: "trigger-rejected"}
-            : undefined;
+        if (channel.trigger(eventName, payload.data) === false) {
+            return {payload, reason: "trigger-rejected"};
+        }
     } catch (error) {
         return {payload, reason: "trigger-error", error};
     }
+
+    source.retainChannel(payload.channelName);
+    return undefined;
 };
