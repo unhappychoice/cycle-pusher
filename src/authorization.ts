@@ -26,7 +26,16 @@ export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options
                 if (expired) request?.abort();
             } finally {
                 const {state, socket_id} = socket.connection;
-                if (state === "connected" && socket_id === params.socketId) callback(error, data);
+                if (state === "connected" && socket_id === params.socketId) {
+                    if (!error && typeof data?.auth !== "string") {
+                        callback(
+                            new Error("Channel authorization response must contain an auth string"),
+                            null
+                        );
+                    } else {
+                        callback(error, data);
+                    }
+                }
             }
         };
         const timer = setTimeout(

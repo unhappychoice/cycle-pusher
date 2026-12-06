@@ -95,7 +95,17 @@ function finishAuthorization(xhr, auth) {
     xhr.onreadystatechange();
 }
 
-test("malformed AJAX authorization JSON reports a subscription error and allows a retry", (t) => {
+test("malformed AJAX authorization JSON reports a subscription error and allows a retry", t => {
+    assertAjaxAuthorizationRetry(t, "{", /JSON returned from channel-authorization endpoint was invalid/, 200);
+});
+
+["null", "{}", '{"auth":42}'].forEach(responseText => {
+    test(`AJAX authorization response ${responseText} reports a subscription error and allows a retry`, t => {
+        assertAjaxAuthorizationRetry(t, responseText, /^Channel authorization response must contain an auth string$/);
+    });
+});
+
+function assertAjaxAuthorizationRetry(t, responseText, message, status) {
     const channel = "private-chat";
     const requests = [];
     t.mock.timers.enable({apis: ["setTimeout"]});
@@ -118,12 +128,12 @@ test("malformed AJAX authorization JSON reports a subscription error and allows 
     source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
 
     assert.equal(requests.length, 1);
-    Object.assign(requests[0], {readyState: 4, status: 200, responseText: "{"});
+    Object.assign(requests[0], {readyState: 4, status: 200, responseText});
     requests[0].onreadystatechange();
     assert.equal(errors.length, 1);
     assert.equal(errors[0].type, "AuthError");
-    assert.equal(errors[0].status, 200);
-    assert.match(errors[0].error, /JSON returned from channel-authorization endpoint was invalid/);
+    assert.equal(errors[0].status, status);
+    assert.match(errors[0].error, message);
     assert.equal(sendEvent.mock.callCount(), 0);
 
     const messages = [];
@@ -139,7 +149,7 @@ test("malformed AJAX authorization JSON reports a subscription error and allows 
     t.mock.timers.tick(10_000);
     assert.deepEqual(messages, [data]);
     assert.equal(errors.length, 1);
-});
+}
 
 test("custom authorization ignores late results and clears timers after synchronous errors", (t) => {
     t.mock.timers.enable({apis: ["setTimeout"]});
