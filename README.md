@@ -275,8 +275,10 @@ In npm `2.0.9`, the isolation hooks pass the source and sink through unchanged.
 The source supports [`@cycle/isolate`](https://cycle.js.org/api/isolate.html). An isolated component gets
 its own channel namespace. The scope is put in front of every channel name it selects or passes to the sink,
 separated by a `.`. Pusher's `private-`, `private-encrypted-` and `presence-` prefixes stay at the front,
-so the channel type does not change. If a scope would change the channel type, the selector throws
-before subscribing and the isolated sink stream errors before forwarding the affected payload.
+as do the full [cache channel prefixes](https://pusher.com/docs/channels/using_channels/cache-channels/).
+If a scope would change the channel type, the selector throws before subscribing and the isolated sink
+stream errors before forwarding the affected payload. For example, scope `cache-room1` is rejected
+for `location` and `private-location` because it would enable caching.
 
 ```typescript
 const chat = isolate(Chat, "room1");
@@ -292,7 +294,18 @@ Nested isolation stacks the scopes from the outside in (`outer.inner.messages`).
 must be strings without dots. A scope such as `team.chat` throws when applied to a source or sink.
 Use nested scopes `team` and `chat` to produce `team.chat.messages`.
 
+Server publishers must publish to the scoped name that subscribers use. For scope `room1`,
+the cache channel names are:
+
+| Channel name inside the component | Scoped channel name |
+| --- | --- |
+| `cache-location` | `cache-room1.location` |
+| `private-cache-location` | `private-cache-room1.location` |
+| `private-encrypted-cache-location` | `private-encrypted-cache-room1.location` |
+| `presence-cache-location` | `presence-cache-room1.location` |
+
 Your channel authorization endpoint must authorize the scoped channel name, such as
+`private-cache-room1.location` or
 `private-encrypted-room1.messages`. With encryption and authorization configured, an isolated
 component can receive events on this channel. Scoping a sink payload only rewrites its channel
 name. Pusher rejects client-event sends on encrypted channels even after a successful subscription.
