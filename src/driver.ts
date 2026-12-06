@@ -58,12 +58,14 @@ const sendPayload = (
         return {payload, reason: "channel-not-found"};
     }
 
-    source.retainChannel(payload.channelName);
     try {
-        return channel.trigger(eventName, payload.data) === false
-            ? {payload, reason: "trigger-rejected"}
-            : undefined;
+        if (channel.trigger(eventName, payload.data) === false) {
+            return {payload, reason: "trigger-rejected"};
+        }
     } catch (error) {
         return {payload, reason: "trigger-error", error};
     }
+
+    source.retainChannel(payload.channelName);
+    return undefined;
 };
