@@ -8,57 +8,121 @@ type AuthorizationCallback = Parameters<ChannelAuthorizer>[1];
 
 const AUTHORIZATION_TIMEOUT_MS = 10_000;
 
-export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options): ChannelAuthorizer => {
+export const resolveChannelAuthorization = (options: Options) => {
+    if ("channelAuthorization" in options) {
+        const channelAuthorization = {
+            endpoint: "/pusher/auth",
+            transport: "ajax" as const,
+            ...options.channelAuthorization
+        };
+        const ajaxOptions =
+            channelAuthorization.transport === "ajax" &&
+            !("customHandler" in channelAuthorization && channelAuthorization.customHandler != null)
+                ? channelAuthorization
+                : undefined;
+        return {options: withChannelAuthorization(options, channelAuthorization), ajaxOptions};
+    }
+
+    if ("authorizer" in options || (options.authTransport && options.authTransport !== "ajax")) {
+        return {options};
+    }
+    const {params, headers} = options.auth ?? {};
+    const ajaxOptions: AjaxOptions = {
+        endpoint: options.authEndpoint || "/pusher/auth",
+        transport: "ajax",
+        params,
+        headers
+    };
+    return {options: withChannelAuthorization(options, ajaxOptions), ajaxOptions};
+};
+
+export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOptions): (() => void) => {
     const {channelAuthorizer} = socket.config;
-    const ajaxOptions = getAjaxOptions(options);
-    return (params, callback) => {
-        let settled = false;
+    const pending = new Set<() => void>();
+    const reset = () => [...pending].forEach(cancel => cancel());
+    const {connection} = socket;
+    connection.bind("connecting", reset);
+    connection.bind("disconnected", reset);
+
+    socket.config.channelAuthorizer = (params, callback) => {
+        const transport = connection.connection;
+        let abortRequested = false;
         let request: AuthorizationRequest | undefined;
-        const finish = (
-            error: Parameters<AuthorizationCallback>[0],
-            data: Parameters<AuthorizationCallback>[1],
-            expired = false
-        ) => {
-            if (settled) return;
-            settled = true;
+        const settle = () => {
+            if (!pending.delete(cancel)) return false;
             clearTimeout(timer);
-            try {
-                if (expired) request?.abort();
-            } finally {
-                const {state, socket_id} = socket.connection;
-                if (state === "connected" && socket_id === params.socketId) callback(error, data);
+            transport?.unbind("closed", cancel);
+            return true;
+        };
+        const abort = () => {
+            abortRequested = true;
+            request?.abort();
+        };
+        const cancel = () => {
+            if (settle()) abort();
+        };
+        const deliver: AuthorizationCallback = (error, data) => {
+            if (connection.state === "connected" && connection.socket_id === params.socketId) {
+                callback(error, data);
             }
         };
-        const timer = setTimeout(
-            () => finish(new Error("Channel authorization timed out"), null, true),
-            AUTHORIZATION_TIMEOUT_MS
-        );
-        const onResult: AuthorizationCallback = (error, data) => finish(error, data);
+        const timer = setTimeout(() => {
+            if (!settle()) return;
+            try {
+                abort();
+            } finally {
+                deliver(new Error("Channel authorization timed out"), null);
+            }
+        }, AUTHORIZATION_TIMEOUT_MS);
+
+        pending.add(cancel);
+        transport?.bind("closed", cancel);
+        const onResult: AuthorizationCallback = (error, data) => {
+            if (!settle()) return;
+            if (!error && params.channelName.startsWith("presence-")) {
+                if (data == null) return deliver(new Error("Invalid presence authorization response"), null);
+                const {channel_data} = data;
+                if (channel_data != null && !isValidPresenceChannelData(channel_data)) {
+                    return deliver(new Error("Invalid presence authorization channel_data"), null);
+                }
+            }
+            deliver(error, data);
+        };
         try {
             if (ajaxOptions) {
                 request = authorizeAjax(ajaxOptions, params, onResult);
+                if (abortRequested) request?.abort();
             } else {
                 channelAuthorizer(params, onResult);
             }
         } catch (error) {
-            settled = true;
-            clearTimeout(timer);
+            settle();
             throw error;
         }
     };
+
+    return () => {
+        connection.unbind("connecting", reset);
+        connection.unbind("disconnected", reset);
+        reset();
+    };
 };
 
-const getAjaxOptions = (options: Options): AjaxOptions | undefined => {
-    if ("channelAuthorization" in options) {
-        const auth = options.channelAuthorization;
-        if (auth && "customHandler" in auth && auth.customHandler != null) return;
-        const configured = {endpoint: "/pusher/auth", transport: "ajax" as const, ...auth};
-        return configured.transport === "ajax" ? configured : undefined;
-    }
+const withChannelAuthorization = (
+    options: Options,
+    channelAuthorization: Options["channelAuthorization"]
+): Options =>
+    Object.create(options, {
+        channelAuthorization: {value: channelAuthorization, enumerable: true}
+    });
 
-    if ("authorizer" in options || (options.authTransport && options.authTransport !== "ajax")) return;
-    const {params, headers} = options.auth ?? {};
-    return {endpoint: options.authEndpoint || "/pusher/auth", transport: "ajax", params, headers};
+const isValidPresenceChannelData = (channelData: string): boolean => {
+    try {
+        const userId = JSON.parse(channelData)?.user_id;
+        return typeof userId === "string" || typeof userId === "number";
+    } catch {
+        return false;
+    }
 };
 
 const authorizeAjax = (
@@ -66,12 +130,13 @@ const authorizeAjax = (
     params: Parameters<ChannelAuthorizer>[0],
     callback: Parameters<ChannelAuthorizer>[1]
 ): AuthorizationRequest | undefined => {
-    const query = [
+    const queryParams: [string, string | undefined][] = [
         ["socket_id", params.socketId],
         ["channel_name", params.channelName],
         ...paramEntries(options.params),
         ...paramEntries(options.paramsProvider?.())
-    ]
+    ];
+    const query = queryParams
         .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
         .join("&");
     const runtime = Pusher.Runtime;
@@ -79,11 +144,20 @@ const authorizeAjax = (
     const ajax = runtime.getAuthorizers().ajax as (
         ...args: Parameters<AjaxTransport>
     ) => AuthorizationRequest | undefined;
-    return ajax(runtime, query, options, "channel-authorization" as Parameters<AjaxTransport>[3], callback);
+    const onResult: AuthorizationCallback = (error, data) => callback(sanitizeAjaxError(error), data);
+    return ajax(runtime, query, options, "channel-authorization" as Parameters<AjaxTransport>[3], onResult);
 };
 
-const paramEntries = (params?: Record<string, string>): [string, string][] => {
-    const entries: [string, string][] = [];
+const sanitizeAjaxError = (error: Parameters<AuthorizationCallback>[0]): typeof error => {
+    // Pusher's AJAX authorizer only reports an error with status 200 when JSON parsing fails.
+    if (!error || !("status" in error) || error.status !== 200) return error;
+    // Pusher checks its internal HTTPAuthError class before including the status in the event.
+    const HTTPAuthError = error.constructor as new (status: number, message: string) => Error;
+    return new HTTPAuthError(error.status, "JSON returned from channel-authorization endpoint was invalid");
+};
+
+const paramEntries = (params?: Record<string, string>): [string, string | undefined][] => {
+    const entries: [string, string | undefined][] = [];
     for (const key in params) entries.push([key, params[key]]);
     return entries;
 };

@@ -1,14 +1,21 @@
-import Stream from "xstream";
+import Stream, {MemoryStream} from "xstream";
 
 export interface PusherSource {
+    connectionState(): MemoryStream<ConnectionState>;
+    /** Emits when the connection resets its channel subscriptions. */
+    selectChannelResets(): Stream<void>;
     select(channelName: string, eventName: string): Stream<any>;
     selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
+    releaseOutboundChannel(channelName: string): void;
     isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
     isolateSource(source: PusherSource, scope: string): PusherSource;
 }
+
+export type ConnectionState =
+    "initialized" | "connecting" | "connected" | "unavailable" | "failed" | "disconnected";
 
 export interface EventWithMetadata {
     data: any;

@@ -7,27 +7,22 @@ export class SubscriptionAcknowledgements {
     private watched = new WeakSet<Channel>();
     private timers = new Map<Channel, ReturnType<typeof setTimeout>>();
 
+    constructor(private expire: (channel: Channel) => void) {}
+
     public watch(channel: Channel): void {
         if (this.watched.has(channel) || typeof channel.authorize !== "function") return;
         this.watched.add(channel);
 
-        let expired = false;
         const authorize = channel.authorize.bind(channel);
         channel.authorize = (socketId, callback) =>
             authorize(socketId, (error, data) => {
                 // Encrypted channels also authorize when refreshing their decryption key.
-                if (!error && channel.subscriptionPending) {
-                    expired = false;
-                    this.start(channel, () => {
-                        expired = true;
-                    });
-                }
+                if (!error && channel.subscriptionPending) this.start(channel);
                 callback(error, data);
             });
 
         const acknowledge = channel.handleSubscriptionSucceededEvent.bind(channel);
         channel.handleSubscriptionSucceededEvent = event => {
-            if (expired) return;
             this.stop(channel);
             acknowledge(event);
         };
@@ -38,21 +33,14 @@ export class SubscriptionAcknowledgements {
         this.timers.clear();
     }
 
-    private start(channel: Channel, expire: () => void): void {
+    private start(channel: Channel): void {
         this.stop(channel);
         const timer = setTimeout(() => {
             this.timers.delete(channel);
             const {pusher} = channel;
             if (!channel.subscriptionPending || pusher.channel(channel.name) !== channel) return;
 
-            expire();
-            channel.subscriptionPending = false;
-            // Keep the registered channel and its listeners for the next selector.
-            channel.unsubscribe();
-            channel.emit(SUBSCRIPTION_ERROR, {
-                type: "SubscriptionError",
-                error: "Channel subscription acknowledgement timed out"
-            });
+            this.expire(channel);
         }, ACKNOWLEDGEMENT_TIMEOUT_MS);
         this.timers.set(channel, timer);
     }
