@@ -7,23 +7,28 @@ const Stream = require("xstream").default;
 const {makePusherDriver} = require("../dist");
 const {MainPusherSource} = require("../dist/MainPusherSource");
 
-test("a stalled AJAX authorization times out and can be retried on the same connection", (t) => {
+test("a class-based AJAX authorization aborts at the deadline and can be retried", (t) => {
     const channel = "private-chat";
     const socketId = "123.456";
     const endpoint = "/test/channel-auth";
     t.mock.timers.enable({apis: ["setTimeout"]});
     const requests = mockAuthorizationRequests(t);
     t.mock.method(Pusher.prototype, "connect", () => {});
+    class ChannelAuthorization {
+        endpoint = endpoint;
+        transport = "ajax";
+        params = {static: "a b"};
+        paramsProvider = () => ({dynamic: "c&d"});
+        headers = {"X-Static": "one"};
+        headersProvider = () => ({"X-Dynamic": "two"});
+
+        customHandler() {
+            assert.fail("Pusher should ignore the prototype handler");
+        }
+    }
     const source = makePusherDriver("test-key", {
         cluster: "test",
-        channelAuthorization: {
-            endpoint,
-            transport: "ajax",
-            params: {static: "a b"},
-            paramsProvider: () => ({dynamic: "c&d"}),
-            headers: {"X-Static": "one"},
-            headersProvider: () => ({"X-Dynamic": "two"}),
-        },
+        channelAuthorization: new ChannelAuthorization(),
     })(Stream.empty());
     const pusher = Pusher.instances.at(-1);
     pusher.connection.state = "connected";
@@ -293,6 +298,7 @@ test("legacy AJAX authorization forwards the endpoint, parameters, and headers",
 
 test("malformed AJAX authorization hides the response body and allows a retry on the same connection", (t) => {
     const channel = "private-chat";
+    const endpoint = "/test/channel-auth";
     const canary = "test-key:authorization-response-canary";
     const logs = [];
     const requests = [];
@@ -301,14 +307,15 @@ test("malformed AJAX authorization hides the response body and allows a retry on
     t.after(() => { Pusher.log = previousLog; });
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.Runtime, "createXHR", () => {
-        const xhr = {open() {}, setRequestHeader() {}, send() {}};
+        const xhr = {open: t.mock.fn(), setRequestHeader() {}, send() {}};
         requests.push(xhr);
         return xhr;
     });
     t.mock.method(Pusher.prototype, "connect", () => {});
     const source = makePusherDriver("test-key", {
         cluster: "test",
-        channelAuthorization: {endpoint: "/test/channel-auth", transport: "ajax"},
+        authEndpoint: endpoint,
+        authTransport: "ajax",
     })(Stream.empty());
     t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
@@ -319,6 +326,7 @@ test("malformed AJAX authorization hides the response body and allows a retry on
     source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
 
     assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0].open.mock.calls[0].arguments, ["POST", endpoint, true]);
     Object.assign(requests[0], {readyState: 4, status: 200, responseText: `{"auth":"${canary}"`});
     requests[0].onreadystatechange();
     assert.equal(errors.length, 1);
@@ -408,14 +416,38 @@ test("invalid encrypted AJAX authorization reports one subscription error and al
     assert.equal(errors.length, 2);
 });
 
+test("a legacy authorizer receives the channel and socket ID without starting AJAX", (t) => {
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const createXHR = t.mock.method(Pusher.Runtime, "createXHR", () => {
+        assert.fail("The legacy authorizer should own the authorization request");
+    });
+    const authorize = t.mock.fn((_socketId, callback) => callback(new Error("Legacy authorization denied"), null));
+    const authorizer = t.mock.fn(() => ({authorize}));
+    const source = makePusherDriver("test-key", {cluster: "test", authorizer})(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+    const errors = [];
+    source.select("private-chat", "pusher:subscription_error").addListener({next: error => errors.push(error)});
+
+    assert.equal(authorizer.mock.calls[0].arguments[0].name, "private-chat");
+    assert.equal(authorize.mock.calls[0].arguments[0], "123.456");
+    assert.equal(createXHR.mock.callCount(), 0);
+    assert.deepEqual(errors, [{type: "AuthError", error: "Legacy authorization denied"}]);
+});
+
 test("custom authorization ignores late results and clears timers after synchronous errors", (t) => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
+    const createXHR = t.mock.method(Pusher.Runtime, "createXHR", () => {
+        assert.fail("The custom handler should own the authorization request");
+    });
     const failure = new Error("Custom authorization failed");
     const customHandler = t.mock.fn(() => { throw failure; });
     const source = makePusherDriver("test-key", {
         cluster: "test",
-        channelAuthorization: {customHandler},
+        channelAuthorization: {transport: "ajax", customHandler},
     })(Stream.empty());
     t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
@@ -441,6 +473,7 @@ test("custom authorization ignores late results and clears timers after synchron
     assert.deepEqual(receivedParams, params);
     complete(null, {auth: "test-key:late"});
     assert.equal(callback.mock.callCount(), 1);
+    assert.equal(createXHR.mock.callCount(), 0);
 });
 
 test("a selector started by a subscription error listener retries authorization", {timeout: 1000}, async (t) => {

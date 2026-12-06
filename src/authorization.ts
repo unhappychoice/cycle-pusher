@@ -11,9 +11,36 @@ const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
 // A 32-byte secretbox key is encoded as 43 Base64 characters and one pad character.
 const ENCRYPTED_CHANNEL_SECRET = /^[A-Za-z0-9+/]{43}=$/;
 
-export const installChannelAuthorization = (socket: Pusher, options: Options): (() => void) => {
+export const resolveChannelAuthorization = (options: Options) => {
+    if ("channelAuthorization" in options) {
+        const channelAuthorization = {
+            endpoint: "/pusher/auth",
+            transport: "ajax" as const,
+            ...options.channelAuthorization
+        };
+        const ajaxOptions =
+            channelAuthorization.transport === "ajax" &&
+            !("customHandler" in channelAuthorization && channelAuthorization.customHandler != null)
+                ? channelAuthorization
+                : undefined;
+        return {options: withChannelAuthorization(options, channelAuthorization), ajaxOptions};
+    }
+
+    if ("authorizer" in options || (options.authTransport && options.authTransport !== "ajax")) {
+        return {options};
+    }
+    const {params, headers} = options.auth ?? {};
+    const ajaxOptions: AjaxOptions = {
+        endpoint: options.authEndpoint || "/pusher/auth",
+        transport: "ajax",
+        params,
+        headers
+    };
+    return {options: withChannelAuthorization(options, ajaxOptions), ajaxOptions};
+};
+
+export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOptions): (() => void) => {
     const {channelAuthorizer} = socket.config;
-    const ajaxOptions = getAjaxOptions(options);
     const pending = new Set<() => void>();
     const reset = () => [...pending].forEach(cancel => cancel());
     const {connection} = socket;
@@ -90,6 +117,14 @@ export const installChannelAuthorization = (socket: Pusher, options: Options): (
     };
 };
 
+const withChannelAuthorization = (
+    options: Options,
+    channelAuthorization: Options["channelAuthorization"]
+): Options =>
+    Object.create(options, {
+        channelAuthorization: {value: channelAuthorization, enumerable: true}
+    });
+
 const isValidPresenceChannelData = (channelData: string): boolean => {
     try {
         const userId = JSON.parse(channelData)?.user_id;
@@ -97,19 +132,6 @@ const isValidPresenceChannelData = (channelData: string): boolean => {
     } catch {
         return false;
     }
-};
-
-const getAjaxOptions = (options: Options): AjaxOptions | undefined => {
-    if ("channelAuthorization" in options) {
-        const auth = options.channelAuthorization;
-        if (auth && "customHandler" in auth && auth.customHandler != null) return;
-        const configured = {endpoint: "/pusher/auth", transport: "ajax" as const, ...auth};
-        return configured.transport === "ajax" ? configured : undefined;
-    }
-
-    if ("authorizer" in options || (options.authTransport && options.authTransport !== "ajax")) return;
-    const {params, headers} = options.auth ?? {};
-    return {endpoint: options.authEndpoint || "/pusher/auth", transport: "ajax", params, headers};
 };
 
 const authorizeAjax = (

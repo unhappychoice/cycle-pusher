@@ -26,8 +26,13 @@ function main(sources: Sources): Sinks {
         .map(content => JSON.stringify(content))
         .startWith("Waiting for a message from another client");
 
-    const vdom$ = Stream.combine(ready$, received$).map(([ready, content]) =>
-        div([button(".send", {props: {disabled: !ready}}, "Send message"), div(".pusher-event", content)])
+    const vdom$ = Stream.combine(sources.pusher.connectionState(), ready$, received$).map(
+        ([state, ready, content]) =>
+            div([
+                button(".send", {props: {disabled: !ready}}, "Send message"),
+                div(".pusher-event", content),
+                div(".pusher-connection", {attrs: {role: "status"}}, `Connection: ${state}`)
+            ])
     );
 
     const payload$ = ready$
