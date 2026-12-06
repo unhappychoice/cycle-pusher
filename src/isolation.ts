@@ -41,6 +41,10 @@ class ScopedPusherSource implements PusherSource {
         return this.source.selectMemberRemoved(this.scoped(channelName));
     }
 
+    public releaseOutboundChannel(channelName: string): void {
+        this.source.releaseOutboundChannel(this.scoped(channelName));
+    }
+
     public isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput> {
         return isolatePusherSink(sink, scope);
     }

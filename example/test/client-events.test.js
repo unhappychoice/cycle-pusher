@@ -9,7 +9,7 @@ const DOM = require('@cycle/dom');
 delete global.window;
 const Stream = require('xstream').default;
 
-test('sends to another client only while the sender is subscribed', async () => {
+test('sends to another client only after authorization and while subscribed', async () => {
     const clients = [];
     class FakePusher {
         config = {};
@@ -124,9 +124,13 @@ test('sends to another client only while the sender is subscribed', async () => 
         receivingClient.confirmSubscription();
         await flushStreams();
         assert.equal(sender.disabled(), true);
+        sendingClient.receive('pusher:subscription_error', {type: 'AuthError', status: 403});
+        await flushStreams();
+        assert.equal(sender.disabled(), true);
         sender.click();
         await flushStreams();
         assert.equal(receiver.message(), waiting);
+        assert.equal(sendingClient.sendAttempts, 0);
 
         sendingClient.confirmSubscription();
         await flushStreams();
