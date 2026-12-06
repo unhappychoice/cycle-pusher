@@ -14,6 +14,13 @@ authorization endpoint. See the [source build example](../README.md#usage-with-t
 for `forceTLS` and AJAX authorization, and [Encrypted channels](../README.md#encrypted-channels)
 for the `nacl` option.
 
+## Connection state
+
+`connectionState()` returns a shared `MemoryStream<ConnectionState>` that emits
+the current Pusher connection state and subsequent changes. Isolated sources
+share the same stream. See [Connection state](../README.md#connection-state)
+for the state values and channel readiness guidance.
+
 ## Receiving events
 
 Listening to a selector starts the channel subscription if needed. Selectors

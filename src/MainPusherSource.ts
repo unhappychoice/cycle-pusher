@@ -1,6 +1,6 @@
 import Pusher, {Channel, PresenceChannel} from "pusher-js";
-import Stream, {Listener} from "xstream";
-import {EventWithMetadata, Member, PayloadInput, PusherSource} from "./interfaces";
+import Stream, {Listener, MemoryStream} from "xstream";
+import {ConnectionState, EventWithMetadata, Member, PayloadInput, PusherSource} from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {
     isMemberEvent,
@@ -14,6 +14,7 @@ import {
 const SUBSCRIPTION_ERROR = "pusher:subscription_error";
 
 export class MainPusherSource implements PusherSource {
+    private connectionState$: MemoryStream<ConnectionState>;
     private channelState: ChannelState = {
         receivers: new Map(),
         memberStreams: new Map(),
@@ -29,9 +30,14 @@ export class MainPusherSource implements PusherSource {
         private disposeDriver?: () => void,
         private releaseNetworkCallbacks?: () => void
     ) {
+        this.connectionState$ = this.observeConnection();
         pusher.connection.bind("connecting", this.cleanupCancelledChannels);
         pusher.connection.bind("disconnected", this.cleanupCancelledChannels);
         this.channelResets$ = this.observeChannelResets();
+    }
+
+    public connectionState(): MemoryStream<ConnectionState> {
+        return this.connectionState$;
     }
 
     public dispose(): void {
@@ -53,6 +59,9 @@ export class MainPusherSource implements PusherSource {
         connection.unbind("connecting", this.cleanupCancelledChannels);
         connection.unbind("disconnected", this.cleanupCancelledChannels);
         this.channelResets$.shamefullySendComplete();
+        // Cancel xstream's deferred stop if the last listener just unsubscribed.
+        this.connectionState$.addListener({});
+        this.connectionState$.shamefullySendComplete();
         this.releaseNetworkCallbacks?.();
         this.unregisterClient();
         this.pusher.disconnect();
@@ -168,6 +177,24 @@ export class MainPusherSource implements PusherSource {
         if (this.channelState.outboundChannels.delete(channelName)) {
             this.unsubscribeIfUnused(channelName);
         }
+    }
+
+    private observeConnection(): MemoryStream<ConnectionState> {
+        const connection = this.pusher.connection;
+        let onStateChange: ((change: {current: ConnectionState}) => void) | undefined;
+
+        return Stream.createWithMemory<ConnectionState>({
+            start: listener => {
+                if (this.disposed) return listener.complete();
+                onStateChange = ({current}) => listener.next(current);
+                connection.bind("state_change", onStateChange);
+                listener.next(connection.state as ConnectionState);
+            },
+            stop: () => {
+                if (onStateChange) connection.unbind("state_change", onStateChange);
+                onStateChange = undefined;
+            }
+        });
     }
 
     private collectListeners<T>(events: ChannelListeners<T>, listeners: Set<Listener<any>>): void {
