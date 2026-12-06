@@ -8,6 +8,12 @@
 
 cycle-pusher is pusher client for [cycle.js](https://cycle.js.org/)
 
+### Features
+
+- Receive Pusher Channels events in Cycle.js source streams and send client events from a sink stream.
+- With the [source build](#build-from-source), select events by name and observe [presence rosters and membership changes](#presence-channels).
+- Use the source build to [isolate channel names by component](#isolation) and [handle send failures](#send-failures).
+
 ### Installation
 
 Install the published npm package and its peer dependencies in your Cycle.js project:
@@ -17,12 +23,15 @@ npm install cycle-pusher@2.0.9 @cycle/run@3 xstream@11
 ```
 
 The published `2.0.9` package requires `@cycle/run` 3.x and uses `pusher-js` 4.x.
-Follow [Usage with npm 2.0.9](#usage-with-npm-209) to configure the client-event
-example for that release. Event-name filtering, presence selectors, and channel
+See [Usage with npm 2.0.9](#usage-with-npm-209) for the selector limitations in
+that release. Event-name filtering, presence selectors, and channel
 namespace isolation require [building the current source](#build-from-source),
 which targets `@cycle/run` 5.x.
 
 ### Types
+
+See the [API reference](./docs/api-reference.md) for driver configuration,
+selector behavior, and outgoing events.
 
 The type reference below describes the current source. The presence selectors, metadata selector, and their result types are available in
 the source build only.
@@ -44,6 +53,7 @@ export interface PusherSource {
     selectMembers(channelName: string): Stream<Member[]>;
     selectMemberAdded(channelName: string): Stream<Member>;
     selectMemberRemoved(channelName: string): Stream<Member>;
+    releaseOutboundChannel(channelName: string): void;
     isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput>;
     isolateSource(source: PusherSource, scope: string): PusherSource;
 }
@@ -92,14 +102,18 @@ export type SendFailure =
 
 #### Usage with npm 2.0.9
 
-In npm `2.0.9`, `select("private-channel1", "client-event1")` can also emit
-payloads for other events on `private-channel1`. If you need the selector to emit
-only payloads for the requested event name, [build the current source](#build-from-source).
+In npm `2.0.9`, `select(channelName, eventName)` relabels every event on the
+channel with the requested event name. A selector for
+`pusher:subscription_succeeded` can therefore emit when Pusher reports
+`pusher:subscription_error` after authorization fails. It cannot reliably
+signal that the channel is ready to send client events.
 
-Use the [source build example](#usage-with-the-source-build) with the published
-package installed and replace its `config` declaration with the following.
-The published package's `Config` type uses `encrypted` to enable TLS and
-`authEndpoint` for channel authorization over AJAX.
+Use the [source build example](#usage-with-the-source-build) to enable
+**Send message** only after a successful subscription. Its selector filters by
+the actual event name, so the button stays disabled if authorization fails.
+
+For projects using npm `2.0.9`, the published package's `Config` type uses
+`encrypted` to enable TLS and `authEndpoint` for channel authorization over AJAX.
 
 ```typescript
 const config = {
@@ -186,6 +200,16 @@ The driver continues processing later payloads after a failed send, including wh
 If `onSendFailure` throws synchronously, the driver reports the thrown value via `console.error`
 and continues processing later payloads.
 
+### Release outbound channels
+
+In the source build, sending on a registered channel keeps its subscription
+available after the last receive selector stops. Call
+`sources.pusher.releaseOutboundChannel(channelName)` when leaving a room.
+The channel unsubscribes once the last receive listener stops and outbound
+retention has been released. Active selectors continue receiving events, and
+a later send on a still-registered channel renews outbound retention.
+On an isolated source, pass the same local channel name you use with `select`.
+
 ### Presence channels
 
 `selectMembers`, `selectMemberAdded` and `selectMemberRemoved` are unavailable in
@@ -269,8 +293,10 @@ In npm `2.0.9`, the isolation hooks pass the source and sink through unchanged.
 The source supports [`@cycle/isolate`](https://cycle.js.org/api/isolate.html). An isolated component gets
 its own channel namespace. The scope is put in front of every channel name it selects or passes to the sink,
 separated by a `.`. Pusher's `private-`, `private-encrypted-` and `presence-` prefixes stay at the front,
-so the channel type does not change. If a scope would change the channel type, the selector throws
-before subscribing and the isolated sink stream errors before forwarding the affected payload.
+as do the full [cache channel prefixes](https://pusher.com/docs/channels/using_channels/cache-channels/).
+If a scope would change the channel type, the selector throws before subscribing and the isolated sink
+stream errors before forwarding the affected payload. For example, scope `cache-room1` is rejected
+for `location` and `private-location` because it would enable caching.
 
 ```typescript
 const chat = isolate(Chat, "room1");
@@ -293,7 +319,18 @@ the physical channel `private-team.chat.messages`, authorize that exact name at
 the endpoint and use `private-messages` under nested scopes `team` and `chat`.
 Unscoped selectors and sinks can still use dotted physical channel names.
 
+Server publishers must publish to the scoped name that subscribers use. For scope `room1`,
+the cache channel names are:
+
+| Channel name inside the component | Scoped channel name |
+| --- | --- |
+| `cache-location` | `cache-room1.location` |
+| `private-cache-location` | `private-cache-room1.location` |
+| `private-encrypted-cache-location` | `private-encrypted-cache-room1.location` |
+| `presence-cache-location` | `presence-cache-room1.location` |
+
 Your channel authorization endpoint must authorize the scoped channel name, such as
+`private-cache-room1.location` or
 `private-encrypted-room1.messages`. With encryption and authorization configured, an isolated
 component can receive events on this channel. Scoping a sink payload only rewrites its channel
 name. Pusher rejects client-event sends on encrypted channels even after a successful subscription.

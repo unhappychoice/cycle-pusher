@@ -21,7 +21,11 @@ const typeChange = /Isolation scope .* changes the channel type/;
     ["private-room", "messages"],
     ["private-encrypted-room", "messages"],
     ["presence-room", "messages"],
-    ["encrypted-room", "private-messages"]
+    ["encrypted-room", "private-messages"],
+    ["cache-room1", "location"],
+    ["cache-room1", "private-location"],
+    ["cache-room1", "private-encrypted-location"],
+    ["cache-room1", "presence-location"]
 ].forEach(([scope, channelName]) => {
     test(`rejects ${scope} for ${channelName} on both paths`, async () => {
         const {source, subscriptions} = setup();
@@ -41,7 +45,11 @@ const typeChange = /Isolation scope .* changes the channel type/;
     ["room1", "presence-members", "presence-room1.members"],
     ["room1", "private-messages", "private-room1.messages"],
     ["private-room", "private-encrypted-messages", "private-encrypted-private-room.messages"],
-    ["private-room", "presence-members", "presence-private-room.members"]
+    ["private-room", "presence-members", "presence-private-room.members"],
+    ["room1", "cache-location", "cache-room1.location"],
+    ["room1", "private-cache-location", "private-cache-room1.location"],
+    ["room1", "private-encrypted-cache-location", "private-encrypted-cache-room1.location"],
+    ["room1", "presence-cache-location", "presence-cache-room1.location"]
 ].forEach(([scope, channelName, scopedName]) => {
     test(`maps ${channelName} to ${scopedName} on both paths`, async () => {
         const {source, subscriptions} = setup();
@@ -114,14 +122,30 @@ test("isolated selectors reject dotted base names before subscribing", () => {
     assert.deepEqual(subscriptions, ["private-team.chat.messages"]);
 });
 
-test("isolated sinks reject dotted base names before forwarding a payload", async () => {
-    const {source} = setup();
-    const payload = {channelName: "private-chat.messages", eventName: "client-new", data: {}};
-    const sink = source.isolateSink(Stream.of(payload), "team");
+test("nested isolation preserves cache prefixes and rejects literal dotted base names", async () => {
+    const {source, subscriptions} = setup();
+    const team = source.isolateSource(source, "team");
+    const chat = team.isolateSource(team, "chat");
+    const channelName = "private-cache-messages";
+    const scopedName = "private-cache-team.chat.messages";
+    const literalName = "private-cache-chat.messages";
+    const payload = {channelName, eventName: "client-new", data: {}};
 
+    assert.throws(() => team.select(literalName, "new"), dottedChannelError);
+    assert.deepEqual(subscriptions, []);
+    chat.select(channelName, "new").addListener({});
+    assert.deepEqual(subscriptions, [scopedName]);
+
+    const literalSink = source.isolateSink(Stream.of({...payload, channelName: literalName}), "team");
     await assert.rejects(new Promise((resolve, reject) => {
-        sink.subscribe({next: resolve, error: reject, complete: resolve});
+        literalSink.subscribe({next: resolve, error: reject, complete: resolve});
     }), dottedChannelError);
+
+    const nestedSink = source.isolateSink(team.isolateSink(Stream.of(payload), "chat"), "team");
+    const sent = await new Promise((resolve, reject) => {
+        nestedSink.subscribe({next: resolve, error: reject});
+    });
+    assert.deepEqual(sent, {...payload, channelName: scopedName});
 });
 
 test("source isolation rejects a literal dotted scope and preserves nested channel names", () => {

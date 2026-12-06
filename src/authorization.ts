@@ -33,7 +33,17 @@ export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options
             () => finish(new Error("Channel authorization timed out"), null, true),
             AUTHORIZATION_TIMEOUT_MS
         );
-        const onResult: AuthorizationCallback = (error, data) => finish(error, data);
+        const onResult: AuthorizationCallback = (error, data) => {
+            if (settled) return;
+            if (!error && params.channelName.startsWith("presence-")) {
+                if (data == null) return finish(new Error("Invalid presence authorization response"), null);
+                const {channel_data} = data;
+                if (channel_data != null && !isValidPresenceChannelData(channel_data)) {
+                    return finish(new Error("Invalid presence authorization channel_data"), null);
+                }
+            }
+            finish(error, data);
+        };
         try {
             if (ajaxOptions) {
                 request = authorizeAjax(ajaxOptions, params, onResult);
@@ -46,6 +56,15 @@ export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options
             throw error;
         }
     };
+};
+
+const isValidPresenceChannelData = (channelData: string): boolean => {
+    try {
+        const userId = JSON.parse(channelData)?.user_id;
+        return typeof userId === "string" || typeof userId === "number";
+    } catch {
+        return false;
+    }
 };
 
 const getAjaxOptions = (options: Options): AjaxOptions | undefined => {
@@ -66,12 +85,13 @@ const authorizeAjax = (
     params: Parameters<ChannelAuthorizer>[0],
     callback: Parameters<ChannelAuthorizer>[1]
 ): AuthorizationRequest | undefined => {
-    const query = [
+    const queryParams: [string, string | undefined][] = [
         ["socket_id", params.socketId],
         ["channel_name", params.channelName],
         ...paramEntries(options.params),
         ...paramEntries(options.paramsProvider?.())
-    ]
+    ];
+    const query = queryParams
         .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
         .join("&");
     const runtime = Pusher.Runtime;
@@ -82,8 +102,8 @@ const authorizeAjax = (
     return ajax(runtime, query, options, "channel-authorization" as Parameters<AjaxTransport>[3], callback);
 };
 
-const paramEntries = (params?: Record<string, string>): [string, string][] => {
-    const entries: [string, string][] = [];
+const paramEntries = (params?: Record<string, string>): [string, string | undefined][] => {
+    const entries: [string, string | undefined][] = [];
     for (const key in params) entries.push([key, params[key]]);
     return entries;
 };
