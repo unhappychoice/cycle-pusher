@@ -210,8 +210,8 @@ Start listening to the target private or presence channel with a selector such a
 `select` before sending a `client-*` event. The driver queues sends until Pusher confirms the channel
 subscription, even if the sink completes first. Queued events wait up to 20 seconds
 for confirmation while connected, including time spent on channel authorization.
-A late confirmation allows new events to be sent. The queue copies the channel name,
-event name, and data reference when the sink emits. Keep referenced data unchanged
+Once the channel is subscribed, new events can be sent. The queue copies the channel
+name, event name, and data reference when the sink emits. Keep referenced data unchanged
 until the event is sent.
 
 Observe failures with `sources.pusher.selectSendErrors("private-channel1")`. The stream
@@ -302,7 +302,11 @@ Subscribing to a presence channel requires an authorization endpoint (see `chann
 
 In the source build, private and presence channel authorization times out after
 10 seconds and emits `pusher:subscription_error`. The built-in AJAX authorizer
-aborts the expired request. A fresh selector can retry on the same connection.
+aborts the expired request. Once Pusher sends the subscription request, the server
+has 10 seconds to acknowledge it before the driver emits `pusher:subscription_error`
+with type `SubscriptionError`. The driver reconnects and Pusher resubscribes to
+registered channels on the new connection. A fresh selector can retry an
+authorization timeout on the existing connection.
 
 ### Sender IDs on presence client events
 

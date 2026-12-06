@@ -18,10 +18,10 @@ import {
     readMemberEntries,
     toMember
 } from "./members";
+import {SUBSCRIPTION_ERROR, SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
 
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
 const SUBSCRIPTION_WAIT_MS = 20_000;
-const SUBSCRIPTION_ERROR = "pusher:subscription_error";
 
 export class MainPusherSource implements PusherSource {
     private connectionState$: MemoryStream<ConnectionState>;
@@ -41,6 +41,7 @@ export class MainPusherSource implements PusherSource {
     };
     private channelResets$: Stream<void>;
     private disposed = false;
+    private acknowledgements = new SubscriptionAcknowledgements(channel => this.recoverSubscription(channel));
 
     constructor(
         private pusher: Pusher,
@@ -51,6 +52,7 @@ export class MainPusherSource implements PusherSource {
         this.connectionState$ = this.observeConnection();
         ["connecting", "disconnected"].forEach(state => {
             this.bindConnection(state, () => {
+                this.acknowledgements.reset();
                 this.clearSubscriptionTimers();
                 this.removeCancelledChannels();
                 this.failedSubscriptions.clear();
@@ -81,6 +83,7 @@ export class MainPusherSource implements PusherSource {
         this.disposeAuthorization?.();
         this.connectionUnbind.forEach(unbind => unbind());
         this.connectionUnbind.length = 0;
+        this.acknowledgements.reset();
         this.clearSubscriptionTimers();
         this.pending.clear();
         this.failedSubscriptions.clear();
@@ -410,6 +413,22 @@ export class MainPusherSource implements PusherSource {
         }
     }
 
+    private recoverSubscription(channel: Channel): void {
+        // An acknowledgement identifies the channel only, so retries need a new socket.
+        const error = {
+            type: "SubscriptionError",
+            error: "Channel subscription acknowledgement timed out"
+        };
+        this.failQueuedSubscription(channel.name, error);
+        if (this.disposed) return;
+        this.pusher.disconnect();
+        try {
+            channel.emit(SUBSCRIPTION_ERROR, error);
+        } finally {
+            if (!this.disposed) this.pusher.connect();
+        }
+    }
+
     private observeConnection(): MemoryStream<ConnectionState> {
         const connection = this.pusher.connection;
         let onStateChange: ((change: {current: ConnectionState}) => void) | undefined;
@@ -652,6 +671,7 @@ export class MainPusherSource implements PusherSource {
         if (existing) return existing;
 
         const channel = registeredChannel ?? this.pusher.channels.add(channelName, this.pusher);
+        this.acknowledgements.watch(channel);
         if (channel.subscriptionCancelled) {
             channel.reinstateSubscription();
             cancelledChannels.get(channel)?.();

@@ -93,6 +93,76 @@ test("a class-based AJAX authorization aborts at the deadline and can be retried
     assert.equal(requests[1].abort.mock.callCount(), 0);
 });
 
+test("a late acknowledgement from a closed socket cannot complete a retry", (t) => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const channel = "private-chat";
+    const authorize = t.mock.fn(({socketId}, callback) => callback(null, {auth: socketId}));
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: authorize},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const {connection} = pusher;
+    const connect = t.mock.method(pusher, "connect", () => connection.updateState("connecting"));
+    const initial = completeHandshake(t, connection, "123.456");
+    const errors = [];
+    const successes = t.mock.fn();
+    const messages = t.mock.fn();
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+    source.select(channel, "pusher:subscription_succeeded").addListener({next: successes});
+    assert.equal(initial.send_event.mock.callCount(), 1);
+
+    t.mock.timers.tick(9_999);
+    assert.deepEqual(errors, []);
+    t.mock.timers.tick(1);
+    const timeout = {type: "SubscriptionError", error: "Channel subscription acknowledgement timed out"};
+    assert.deepEqual(errors, [timeout]);
+    assert.equal(initial.close.mock.callCount(), 1);
+    assert.equal(connect.mock.callCount(), 1);
+    assert.equal(pusher.channel(channel).subscriptionPending, false);
+
+    source.select(channel, "message").addListener({next: messages});
+    const retry = completeHandshake(t, connection, "789.012");
+    assert.deepEqual(retry.send_event.mock.calls[0].arguments, [
+        "pusher:subscribe", {auth: "789.012", channel, channel_data: undefined}, undefined,
+    ]);
+    const acknowledgement = {channel, event: "pusher_internal:subscription_succeeded", data: {}};
+    initial.emit("message", acknowledgement);
+    assert.equal(successes.mock.callCount(), 0);
+    assert.equal(pusher.channel(channel).subscriptionPending, true);
+
+    t.mock.timers.tick(10_000);
+    assert.deepEqual(errors, [timeout, timeout]);
+    assert.equal(retry.close.mock.callCount(), 1);
+    assert.equal(connect.mock.callCount(), 2);
+
+    const replacement = completeHandshake(t, connection, "345.678");
+    assert.equal(replacement.send_event.mock.callCount(), 1);
+    replacement.emit("message", acknowledgement);
+    replacement.emit("message", {channel, event: "message", data: "hello"});
+    t.mock.timers.tick(10_000);
+    assert.equal(successes.mock.callCount(), 1);
+    assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["hello"]]);
+    assert.equal(pusher.channel(channel).subscribed, true);
+    assert.deepEqual(errors, [timeout, timeout]);
+});
+
+function completeHandshake(t, connection, id) {
+    const transport = new EventEmitter();
+    Object.assign(transport, {
+        id,
+        bind: transport.on,
+        unbind: transport.off,
+        close: t.mock.fn(),
+        handlesActivityChecks: () => true,
+        send_event: t.mock.fn(() => true),
+    });
+    connection.handshakeCallbacks.connected({connection: transport, activityTimeout: 120_000});
+    return transport;
+}
+
 for (const event of ["dispose", "connecting", "disconnected", "closed"]) {
     test(`a stalled AJAX authorization is cancelled on ${event}`, (t) => {
         t.mock.timers.enable({apis: ["setTimeout"]});
@@ -156,6 +226,7 @@ for (const event of ["dispose", "connecting", "disconnected", "closed"]) {
                 ["pusher:subscribe", {auth: "test-key:replacement", channel, channel_data: undefined}],
             ]);
             assert.equal(requests[1].abort.mock.callCount(), 0);
+            connection.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
         }
 
         t.mock.timers.tick(10_000);
@@ -840,7 +911,8 @@ test("fails queued client events when Pusher never confirms an authorized subscr
     })(sink);
     t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
-    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const {connection} = pusher;
+    const connect = t.mock.method(pusher, "connect", () => connection.updateState("connecting"));
     const channelName = "private-chat";
     const eventName = "client-message";
     const first = {channelName, eventName, data: "first"};
@@ -853,26 +925,26 @@ test("fails queued client events when Pusher never confirms an authorized subscr
     t.mock.timers.tick(20_000);
     assert.deepEqual(errors, []);
 
-    pusher.connection.socket_id = "123.456";
-    pusher.connection.state = "connected";
-    pusher.connection.emit("connected");
-    t.mock.timers.tick(19_999);
+    const initial = completeHandshake(t, connection, "123.456");
+    t.mock.timers.tick(9_999);
     sink.shamefullySendNext(second);
     assert.deepEqual(errors, []);
-    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
-        ["pusher:subscribe", {auth, channel: channelName, channel_data: undefined}],
+    assert.deepEqual(initial.send_event.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth, channel: channelName, channel_data: undefined}, undefined],
     ]);
 
     t.mock.timers.tick(1);
-    assert.deepEqual(errors, [first, second].map(payload => ({
-        payload, reason: "subscription-error", cause: new Error("Channel subscription confirmation timed out"),
-    })));
+    const cause = {type: "SubscriptionError", error: "Channel subscription acknowledgement timed out"};
+    assert.deepEqual(errors, [first, second].map(payload => ({payload, reason: "subscription-error", cause})));
+    assert.equal(initial.close.mock.callCount(), 1);
+    assert.equal(connect.mock.callCount(), 1);
 
-    pusher.connection.emit("message", {
+    const retry = completeHandshake(t, connection, "789.012");
+    retry.emit("message", {
         channel: channelName, event: "pusher_internal:subscription_succeeded", data: {},
     });
-    assert.equal(sendEvent.mock.callCount(), 1);
+    assert.equal(retry.send_event.mock.callCount(), 1);
     sink.shamefullySendNext({...first, data: "new"});
-    assert.deepEqual(sendEvent.mock.calls[1].arguments, [eventName, "new", channelName]);
+    assert.deepEqual(retry.send_event.mock.calls[1].arguments, [eventName, "new", channelName]);
     assert.equal(errors.length, 2);
 });

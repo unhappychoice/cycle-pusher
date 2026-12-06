@@ -403,3 +403,22 @@ test("reports a send after a subscription failed synchronously", () => {
     assert.deepEqual(errors, [{payload, reason: "subscription-error"}]);
     assert.deepEqual(socket.channel(payload.channelName).sent, []);
 });
+
+test("expires queued sends when no subscription lifecycle event arrives", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, socket, channel, errors} = setup();
+    sink.shamefullySendNext(payload);
+    socket.connect();
+
+    t.mock.timers.tick(19_999);
+    assert.deepEqual(errors, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(errors, [{
+        payload, reason: "subscription-error", cause: new Error("Channel subscription confirmation timed out")
+    }]);
+
+    succeed(channel);
+    assert.deepEqual(channel.sent, []);
+    sink.shamefullySendNext(payload);
+    assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
+});
