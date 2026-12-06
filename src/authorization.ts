@@ -66,12 +66,13 @@ const authorizeAjax = (
     params: Parameters<ChannelAuthorizer>[0],
     callback: Parameters<ChannelAuthorizer>[1]
 ): AuthorizationRequest | undefined => {
-    const query = [
+    const queryParams: [string, string | undefined][] = [
         ["socket_id", params.socketId],
         ["channel_name", params.channelName],
         ...paramEntries(options.params),
         ...paramEntries(options.paramsProvider?.())
-    ]
+    ];
+    const query = queryParams
         .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
         .join("&");
     const runtime = Pusher.Runtime;
@@ -82,8 +83,8 @@ const authorizeAjax = (
     return ajax(runtime, query, options, "channel-authorization" as Parameters<AjaxTransport>[3], callback);
 };
 
-const paramEntries = (params?: Record<string, string>): [string, string][] => {
-    const entries: [string, string][] = [];
+const paramEntries = (params?: Record<string, string>): [string, string | undefined][] => {
+    const entries: [string, string | undefined][] = [];
     for (const key in params) entries.push([key, params[key]]);
     return entries;
 };
