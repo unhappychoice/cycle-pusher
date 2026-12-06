@@ -95,6 +95,46 @@ function finishAuthorization(xhr, auth) {
     xhr.onreadystatechange();
 }
 
+test("legacy AJAX authorization forwards the endpoint, parameters, and headers", (t) => {
+    const channel = "private-chat";
+    const socketId = "123.456";
+    const endpoint = "/legacy/pusher/auth";
+    const xhr = {open: t.mock.fn(), setRequestHeader: t.mock.fn(), send: t.mock.fn()};
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.Runtime, "createXHR", () => xhr);
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        authTransport: "ajax",
+        authEndpoint: endpoint,
+        auth: {params: {room: "a+b & c"}, headers: {"X-Test": "legacy"}},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = socketId;
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const subscribed = t.mock.fn();
+
+    source.select(channel, "pusher:subscription_succeeded").addListener({next: subscribed});
+
+    assert.deepEqual(xhr.open.mock.calls.map(call => call.arguments), [["POST", endpoint, true]]);
+    assert.deepEqual(xhr.send.mock.calls.map(call => call.arguments), [
+        [`socket_id=${socketId}&channel_name=${channel}&room=a%2Bb%20%26%20c`],
+    ]);
+    assert.deepEqual(xhr.setRequestHeader.mock.calls.map(call => call.arguments), [
+        ["Content-Type", "application/x-www-form-urlencoded"],
+        ["X-Test", "legacy"],
+    ]);
+
+    finishAuthorization(xhr, "test-key:legacy");
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth: "test-key:legacy", channel, channel_data: undefined}],
+    ]);
+    pusher.connection.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.equal(subscribed.mock.callCount(), 1);
+});
+
 test("malformed AJAX authorization JSON reports a subscription error and allows a retry", (t) => {
     const channel = "private-chat";
     const requests = [];
