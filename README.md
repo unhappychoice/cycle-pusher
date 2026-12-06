@@ -30,6 +30,9 @@ which targets `@cycle/run` 5.x.
 
 ### Types
 
+See the [API reference](./docs/api-reference.md) for driver configuration,
+selector behavior, and outgoing events.
+
 The type reference below describes the current source. The presence selectors, metadata selector, and their result types are available in
 the source build only.
 
