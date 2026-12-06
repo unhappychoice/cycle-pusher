@@ -10,8 +10,8 @@ export const isMemberEvent = (eventName: string): boolean =>
 
 export const toMember = ({id, info}: Member): Member => ({id, info: cloneInfo(info)});
 
-export const toMembers = (members: Members): Member[] =>
-    Object.keys(members.members).map(id => toMember({id, info: members.members[id]}));
+export const readMemberEntries = ({members}: Members): Member[] =>
+    Object.keys(members).map(id => ({id, info: members[id]}));
 
 // Pusher sends member info as JSON values and may omit it.
 const cloneInfo = (info: any): any => {

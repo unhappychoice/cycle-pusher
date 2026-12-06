@@ -1,8 +1,9 @@
 import {Driver} from "@cycle/run";
-import Pusher, {Options} from "pusher-js";
+import {Options} from "pusher-js";
 import Stream from "xstream";
 import {PayloadInput, PusherSource, SendFailure} from "./interfaces";
 import {MainPusherSource} from "./MainPusherSource";
+import {createPusherClient} from "./network";
 
 import {withChannelAuthorizationTimeout} from "./authorization";
 
@@ -16,9 +17,9 @@ export const makePusherDriver = (
         : undefined;
 
     return (payload$: Stream<PayloadInput>): PusherSource => {
-        const socket = new Pusher(app_key, configuration);
+        const {socket, releaseNetworkCallbacks} = createPusherClient(app_key, configuration);
         socket.config.channelAuthorizer = withChannelAuthorizationTimeout(socket, configuration);
-        const source = new MainPusherSource(socket, reportSendFailure);
+        const source = new MainPusherSource(socket, reportSendFailure, releaseNetworkCallbacks);
         source.attachSink(
             payload$.subscribe({
                 next: payload => {

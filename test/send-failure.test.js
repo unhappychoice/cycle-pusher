@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const {test} = require("node:test");
+const {setTimeout: delay} = require("node:timers/promises");
 const Pusher = require("pusher-js");
 const Stream = require("xstream").default;
 const {makePusherDriver} = require("../dist");
@@ -81,6 +82,37 @@ test("reports Pusher trigger failures and processes later payloads", ({mock}) =>
     ]);
 });
 
+test("unsubscribes channels whose only send failed after the last listener leaves", async t => {
+    for (const eventName of ["client-reject", "client-error"]) {
+        await t.test(eventName, async ({mock}) => {
+            const {sink, source, subscription} = setupDriver(mock);
+            const pusher = Pusher.instances.at(-1);
+
+            sink.shamefullySendNext({...valid, eventName});
+            subscription.unsubscribe();
+            await delay(0);
+
+            assert.equal(pusher.channel(valid.channelName), undefined);
+            source.dispose();
+        });
+    }
+});
+
+test("retains a channel after an accepted send and subsequent failed sends", async ({mock}) => {
+    const {sink, source, subscription} = setupDriver(mock);
+    const pusher = Pusher.instances.at(-1);
+    const channel = pusher.channel(valid.channelName);
+
+    sink.shamefullySendNext(valid);
+    sink.shamefullySendNext({...valid, eventName: "client-reject"});
+    sink.shamefullySendNext({...valid, eventName: "client-error"});
+    subscription.unsubscribe();
+    await delay(0);
+
+    assert.equal(pusher.channel(valid.channelName), channel);
+    source.dispose();
+});
+
 const triggerError = new Error("Pusher could not send the event");
 
 function setupDriver(mock, options) {
@@ -96,11 +128,11 @@ function setupDriver(mock, options) {
     const {onSendFailure} = options ?? {onSendFailure: failure => failures.push(failure)};
     const sink = Stream.create();
     const source = makePusherDriver("test", {cluster: "mt1"}, onSendFailure)(sink);
-    source.select(valid.channelName, valid.eventName).addListener({});
+    const subscription = source.select(valid.channelName, valid.eventName).subscribe({});
     const socket = Pusher.instances.at(-1);
     socket.connection.state = "connected";
     socket.channel(valid.channelName).subscribed = true;
-    return {failures, sent, sink, source, channel: socket.channel(valid.channelName)};
+    return {failures, sent, sink, source, subscription, channel: socket.channel(valid.channelName)};
 }
 
 test("reports a queued trigger failure through the callback and source", ({mock}) => {

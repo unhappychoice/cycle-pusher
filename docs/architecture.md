@@ -13,7 +13,8 @@ This guide describes the source in this repository.
   `eventName` and `data` to the channel's `trigger` method. `selectSendErrors` exposes
   send failures by channel. The optional `onSendFailure` callback receives invalid
   event name, missing-channel, and trigger failures.
-  A channel used for sending stays registered after its receive listeners leave.
+  Queued sends keep the channel registered until they are processed. An accepted
+  send retains the channel until `releaseOutboundChannel` is called.
 - **Incoming events.** The driver returns a
   [`MainPusherSource`](../src/MainPusherSource.ts) backed by the same client.
   The first stream listener for a channel starts the Pusher subscription if
@@ -22,8 +23,8 @@ This guide describes the source in this repository.
   an event-specific handler for each event so they can receive sender IDs.
   Starting another selector can retry a failed authorization on the same
   channel. The source unbinds each handler after its last listener leaves and
-  releases the subscription once all receive listeners are gone if the channel
-  has only been used to receive events.
+  releases the subscription once all receive listeners are gone and the channel
+  has no queued sends or outbound retention.
 - **Presence rosters.** `selectMembers` reads the Pusher presence channel's roster
   if the channel is already subscribed and updates it on subscription success,
   member joins, and member departures. The roster clears when Pusher starts
