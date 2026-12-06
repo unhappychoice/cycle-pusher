@@ -1,6 +1,6 @@
 import Stream from "xstream";
 import {EventWithMetadata, Member, PayloadInput, PusherSource} from "./interfaces";
-import {scopeChannelName, scopePayload} from "./scope";
+import {scopeChannelName, scopePayload, validateBaseChannelName} from "./scope";
 
 export const isolatePusherSink = (sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput> =>
     sink.filter(payload => payload != null).map(scopePayload(scope));
@@ -13,28 +13,34 @@ class ScopedPusherSource implements PusherSource {
     private scoped: (channelName: string) => string;
 
     constructor(source: PusherSource, scope: string) {
-        this.source = source;
-        this.scoped = scopeChannelName(scope);
+        const scoped = scopeChannelName(scope);
+        if (source instanceof ScopedPusherSource) {
+            this.source = source.source;
+            this.scoped = channelName => source.scoped(scoped(channelName));
+        } else {
+            this.source = source;
+            this.scoped = scoped;
+        }
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
-        return this.source.select(this.scoped(channelName), eventName);
+        return this.source.select(this.resolveChannelName(channelName), eventName);
     }
 
     public selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata> {
-        return this.source.selectWithMetadata(this.scoped(channelName), eventName);
+        return this.source.selectWithMetadata(this.resolveChannelName(channelName), eventName);
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
-        return this.source.selectMembers(this.scoped(channelName));
+        return this.source.selectMembers(this.resolveChannelName(channelName));
     }
 
     public selectMemberAdded(channelName: string): Stream<Member> {
-        return this.source.selectMemberAdded(this.scoped(channelName));
+        return this.source.selectMemberAdded(this.resolveChannelName(channelName));
     }
 
     public selectMemberRemoved(channelName: string): Stream<Member> {
-        return this.source.selectMemberRemoved(this.scoped(channelName));
+        return this.source.selectMemberRemoved(this.resolveChannelName(channelName));
     }
 
     public releaseOutboundChannel(channelName: string): void {
@@ -47,5 +53,10 @@ class ScopedPusherSource implements PusherSource {
 
     public isolateSource(source: PusherSource, scope: string): PusherSource {
         return isolatePusherSource(source, scope);
+    }
+
+    private resolveChannelName(channelName: string): string {
+        validateBaseChannelName(channelName);
+        return this.scoped(channelName);
     }
 }
