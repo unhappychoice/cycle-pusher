@@ -8,9 +8,39 @@ type AuthorizationCallback = Parameters<ChannelAuthorizer>[1];
 
 const AUTHORIZATION_TIMEOUT_MS = 10_000;
 
-export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options): ChannelAuthorizer => {
+export const resolveChannelAuthorization = (options: Options) => {
+    if ("channelAuthorization" in options) {
+        const channelAuthorization = {
+            endpoint: "/pusher/auth",
+            transport: "ajax" as const,
+            ...options.channelAuthorization
+        };
+        const ajaxOptions =
+            channelAuthorization.transport === "ajax" &&
+            !("customHandler" in channelAuthorization && channelAuthorization.customHandler != null)
+                ? channelAuthorization
+                : undefined;
+        return {options: withChannelAuthorization(options, channelAuthorization), ajaxOptions};
+    }
+
+    if ("authorizer" in options || (options.authTransport && options.authTransport !== "ajax")) {
+        return {options};
+    }
+    const {params, headers} = options.auth ?? {};
+    const ajaxOptions: AjaxOptions = {
+        endpoint: options.authEndpoint || "/pusher/auth",
+        transport: "ajax",
+        params,
+        headers
+    };
+    return {options: withChannelAuthorization(options, ajaxOptions), ajaxOptions};
+};
+
+export const withChannelAuthorizationTimeout = (
+    socket: Pusher,
+    ajaxOptions?: AjaxOptions
+): ChannelAuthorizer => {
     const {channelAuthorizer} = socket.config;
-    const ajaxOptions = getAjaxOptions(options);
     return (params, callback) => {
         let settled = false;
         let request: AuthorizationRequest | undefined;
@@ -48,18 +78,13 @@ export const withChannelAuthorizationTimeout = (socket: Pusher, options: Options
     };
 };
 
-const getAjaxOptions = (options: Options): AjaxOptions | undefined => {
-    if ("channelAuthorization" in options) {
-        const auth = options.channelAuthorization;
-        if (auth && "customHandler" in auth && auth.customHandler != null) return;
-        const configured = {endpoint: "/pusher/auth", transport: "ajax" as const, ...auth};
-        return configured.transport === "ajax" ? configured : undefined;
-    }
-
-    if ("authorizer" in options || (options.authTransport && options.authTransport !== "ajax")) return;
-    const {params, headers} = options.auth ?? {};
-    return {endpoint: options.authEndpoint || "/pusher/auth", transport: "ajax", params, headers};
-};
+const withChannelAuthorization = (
+    options: Options,
+    channelAuthorization: Options["channelAuthorization"]
+): Options =>
+    Object.create(options, {
+        channelAuthorization: {value: channelAuthorization, enumerable: true}
+    });
 
 const authorizeAjax = (
     options: AjaxOptions,
