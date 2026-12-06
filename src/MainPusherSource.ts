@@ -59,6 +59,10 @@ export class MainPusherSource implements PusherSource {
         listeners.forEach(listener => listener.complete());
     }
 
+    public selectChannelResets(): Stream<void> {
+        return this.channelResets$;
+    }
+
     public select(channelName: string, eventName: string): Stream<any> {
         if (this.disposed) return Stream.empty();
         this.requireChannelName(channelName);
@@ -177,14 +181,20 @@ export class MainPusherSource implements PusherSource {
 
     private observeChannelResets(): Stream<void> {
         const resetEvents = ["connecting", "disconnected"];
-        let reset: () => void;
+        let reset: (() => void) | undefined;
 
         return Stream.create<void>({
             start: listener => {
-                reset = () => listener.next(undefined);
-                resetEvents.forEach(event => this.pusher.connection.bind(event, reset));
+                if (this.disposed) return listener.complete();
+                const callback = () => listener.next(undefined);
+                reset = callback;
+                resetEvents.forEach(event => this.pusher.connection.bind(event, callback));
             },
-            stop: () => resetEvents.forEach(event => this.pusher.connection.unbind(event, reset))
+            stop: () => {
+                const callback = reset;
+                reset = undefined;
+                if (callback) resetEvents.forEach(event => this.pusher.connection.unbind(event, callback));
+            }
         });
     }
 

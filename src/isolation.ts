@@ -23,6 +23,10 @@ class ScopedPusherSource implements PusherSource {
         }
     }
 
+    public selectChannelResets(): Stream<void> {
+        return this.source.selectChannelResets();
+    }
+
     public select(channelName: string, eventName: string): Stream<any> {
         return this.source.select(this.resolveChannelName(channelName), eventName);
     }
