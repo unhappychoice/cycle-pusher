@@ -7,6 +7,9 @@ type AuthorizationRequest = {abort(): void};
 type AuthorizationCallback = Parameters<ChannelAuthorizer>[1];
 
 const AUTHORIZATION_TIMEOUT_MS = 10_000;
+const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
+// A 32-byte secretbox key is encoded as 43 Base64 characters and one pad character.
+const ENCRYPTED_CHANNEL_SECRET = /^[A-Za-z0-9+/]{43}=$/;
 
 export const resolveChannelAuthorization = (options: Options) => {
     if ("channelAuthorization" in options) {
@@ -79,12 +82,21 @@ export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOp
         transport?.bind("closed", cancel);
         const onResult: AuthorizationCallback = (error, data) => {
             if (!settle()) return;
+            if (!error && params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)) {
+                const secret = data?.shared_secret;
+                if (typeof secret !== "string" || !ENCRYPTED_CHANNEL_SECRET.test(secret)) {
+                    return deliver(new Error("Invalid shared_secret for encrypted channel"), null);
+                }
+            }
             if (!error && params.channelName.startsWith("presence-")) {
                 if (data == null) return deliver(new Error("Invalid presence authorization response"), null);
                 const {channel_data} = data;
                 if (channel_data != null && !isValidPresenceChannelData(channel_data)) {
                     return deliver(new Error("Invalid presence authorization channel_data"), null);
                 }
+            }
+            if (!error && typeof data?.auth !== "string") {
+                return deliver(new Error("Channel authorization response must contain an auth string"), null);
             }
             deliver(error, data);
         };
@@ -97,11 +109,7 @@ export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOp
             }
         } catch (error) {
             if (!settle()) throw error;
-            const failure =
-                error instanceof Error
-                    ? error
-                    : Object.assign(new Error("Channel authorization failed"), {cause: error});
-            deliver(failure, null);
+            deliver(toAuthorizationError(error), null);
         }
     };
 
@@ -110,6 +118,16 @@ export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOp
         connection.unbind("disconnected", reset);
         reset();
     };
+};
+
+const toAuthorizationError = (error: unknown): Error => {
+    const fallbackMessage = "Channel authorization failed";
+    try {
+        if (error instanceof Error) return error;
+        return Object.assign(new Error(error == null ? fallbackMessage : String(error)), {cause: error});
+    } catch {
+        return Object.assign(new Error(fallbackMessage), {cause: error});
+    }
 };
 
 const withChannelAuthorization = (
