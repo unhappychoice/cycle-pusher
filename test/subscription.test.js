@@ -291,9 +291,14 @@ test("legacy AJAX authorization forwards the endpoint, parameters, and headers",
     assert.equal(subscribed.mock.callCount(), 1);
 });
 
-test("malformed AJAX authorization JSON reports a subscription error and allows a retry", (t) => {
+test("malformed AJAX authorization hides the response body and allows a retry on the same connection", (t) => {
     const channel = "private-chat";
+    const canary = "test-key:authorization-response-canary";
+    const logs = [];
     const requests = [];
+    const previousLog = Pusher.log;
+    Pusher.log = message => logs.push(message);
+    t.after(() => { Pusher.log = previousLog; });
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.Runtime, "createXHR", () => {
         const xhr = {open() {}, setRequestHeader() {}, send() {}};
@@ -314,12 +319,14 @@ test("malformed AJAX authorization JSON reports a subscription error and allows 
     source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
 
     assert.equal(requests.length, 1);
-    Object.assign(requests[0], {readyState: 4, status: 200, responseText: "{"});
+    Object.assign(requests[0], {readyState: 4, status: 200, responseText: `{"auth":"${canary}"`});
     requests[0].onreadystatechange();
     assert.equal(errors.length, 1);
     assert.equal(errors[0].type, "AuthError");
     assert.equal(errors[0].status, 200);
     assert.match(errors[0].error, /JSON returned from channel-authorization endpoint was invalid/);
+    assert.equal(JSON.stringify(errors).includes(canary), false);
+    assert.ok(logs.some(message => message.includes(errors[0].error)));
     assert.equal(sendEvent.mock.callCount(), 0);
 
     const messages = [];
@@ -333,8 +340,12 @@ test("malformed AJAX authorization JSON reports a subscription error and allows 
     const data = {text: "hello"};
     pusher.connection.emit("message", {channel, event: "message", data});
     t.mock.timers.tick(10_000);
+    assert.equal(pusher.connection.state, "connected");
+    assert.equal(pusher.connection.socket_id, "123.456");
+    assert.equal(pusher.channel(channel).subscribed, true);
     assert.deepEqual(messages, [data]);
     assert.equal(errors.length, 1);
+    assert.equal(logs.some(message => message.includes(canary)), false);
 });
 
 test("custom authorization ignores late results and clears timers after synchronous errors", (t) => {

@@ -122,7 +122,16 @@ const authorizeAjax = (
     const ajax = runtime.getAuthorizers().ajax as (
         ...args: Parameters<AjaxTransport>
     ) => AuthorizationRequest | undefined;
-    return ajax(runtime, query, options, "channel-authorization" as Parameters<AjaxTransport>[3], callback);
+    const onResult: AuthorizationCallback = (error, data) => callback(sanitizeAjaxError(error), data);
+    return ajax(runtime, query, options, "channel-authorization" as Parameters<AjaxTransport>[3], onResult);
+};
+
+const sanitizeAjaxError = (error: Parameters<AuthorizationCallback>[0]): typeof error => {
+    // Pusher's AJAX authorizer only reports an error with status 200 when JSON parsing fails.
+    if (!error || !("status" in error) || error.status !== 200) return error;
+    // Pusher checks its internal HTTPAuthError class before including the status in the event.
+    const HTTPAuthError = error.constructor as new (status: number, message: string) => Error;
+    return new HTTPAuthError(error.status, "JSON returned from channel-authorization endpoint was invalid");
 };
 
 const paramEntries = (params?: Record<string, string>): [string, string | undefined][] => {
