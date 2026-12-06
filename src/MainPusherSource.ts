@@ -97,8 +97,11 @@ export class MainPusherSource implements PusherSource {
                 if (this.disposed) return listener.complete();
                 const roster = this.channelMembers(channelName);
                 let emitted = false;
+                let lastEntries: Member[] | undefined;
                 const rosterListener: Listener<Member[]> = {
                     next: members => {
+                        if (lastEntries === members) return;
+                        lastEntries = members;
                         emitted = true;
                         this.emitMemberSnapshot(members, listener);
                     },
@@ -116,7 +119,7 @@ export class MainPusherSource implements PusherSource {
                 roster.stream.addListener(rosterListener);
                 if (emitted || this.disposed) return;
                 if (this.subscribe(channelName, listener) && !emitted) {
-                    this.emitInitialMembers(channelName, roster, listener);
+                    this.emitInitialMembers(channelName, roster, rosterListener);
                 }
             },
             stop: () => {
@@ -197,7 +200,7 @@ export class MainPusherSource implements PusherSource {
         )
             .map(() => this.pusher.channel(channelName) as PresenceChannel)
             .filter(channel => channel.subscribed)
-            .map(channel => readMemberEntries(channel.members));
+            .map(channel => (roster.entries ??= readMemberEntries(channel.members)));
 
         const roster: MemberStream = {
             stream: Stream.merge(
@@ -205,7 +208,7 @@ export class MainPusherSource implements PusherSource {
                     roster.entries = undefined;
                     return [];
                 }),
-                changes$.map(entries => (roster.entries = entries))
+                changes$
             ),
             listeners: 0
         };
@@ -262,7 +265,7 @@ export class MainPusherSource implements PusherSource {
                     listener.error(error);
                     return;
                 }
-                this.bindGlobal(receiver);
+                this.bindGlobal(channelName, receiver);
                 detach = attach(receiver, listener);
                 if (replaySubscriptionError && receiver.pendingError) {
                     // Deliver the buffered result once before allowing another attempt.
@@ -346,7 +349,7 @@ export class MainPusherSource implements PusherSource {
             listener.error(error);
             return;
         }
-        this.emitMemberSnapshot(members, listener);
+        listener.next(members);
     }
 
     private emitMemberSnapshot(members: Member[], listener: Listener<Member[]>): void {
@@ -375,7 +378,7 @@ export class MainPusherSource implements PusherSource {
         return receiver;
     }
 
-    private bindGlobal(receiver: ChannelReceivers): void {
+    private bindGlobal(channelName: string, receiver: ChannelReceivers): void {
         if (receiver.unbindGlobal) return;
         const {channel, events} = receiver;
         const callback = (eventName: string, data: any) => {
@@ -386,6 +389,10 @@ export class MainPusherSource implements PusherSource {
             }
             if (eventName === SUBSCRIPTION_ERROR || eventName === SUBSCRIPTION_SUCCEEDED) {
                 receiver.pendingError = undefined;
+            }
+            if (eventName === SUBSCRIPTION_SUCCEEDED || isMemberEvent(eventName)) {
+                const roster = this.channelState.memberStreams.get(channelName);
+                if (roster) roster.entries = undefined;
             }
             if (listeners) this.dispatch(listeners, data);
         };

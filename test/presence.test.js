@@ -113,6 +113,28 @@ test("independent presence selectors share one roster enumeration per join and l
     assert.deepEqual(second.values[2], [bob]);
 });
 
+test("a roster selector started in an earlier member-added listener sees the current roster once", () => {
+    const roster = {alice: "Alice"};
+    const channel = presenceChannel(roster);
+    const source = sourceFor({"presence-room": channel});
+    let late;
+    source.selectMemberAdded("presence-room").addListener({
+        next: () => {
+            late = observe(source.selectMembers("presence-room"));
+        }
+    });
+    const active = observe(source.selectMembers("presence-room"));
+
+    const alice = {id: "alice", info: "Alice"};
+    const bob = {id: "bob", info: "Bob"};
+    roster.bob = bob.info;
+    channel.emit(MEMBER_ADDED, bob);
+
+    assert.deepEqual(late.values, [[alice, bob]]);
+    assert.deepEqual(active.values, [[alice], [alice, bob]]);
+    assert.equal(channel.enumerations, 2);
+});
+
 test("a join deep-copies each roster property once for one presence selector", t => {
     const roster = {alice: {profile: {nickname: "Alice"}}};
     const channel = presenceChannel(roster);
