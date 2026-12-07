@@ -29,7 +29,7 @@ export class MainPusherSource implements PusherSource {
     private pending = new Map<string, PayloadInput[]>();
     private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private draining = new Set<string>();
-    private sendErrors = new Map<string, Stream<SendError>>();
+    private sendErrors = new Map<string, SendErrorStream>();
     private reportingSendError = false;
     private connectionUnbind: Array<() => void> = [];
     private sinkSubscription?: Subscription;
@@ -109,7 +109,7 @@ export class MainPusherSource implements PusherSource {
         this.unregisterClient();
         this.pusher.disconnect();
         listeners.forEach(listener => listener.complete());
-        sendErrors.forEach(errors => errors.shamefullySendComplete());
+        sendErrors.forEach(({stream}) => stream.shamefullySendComplete());
     }
 
     public selectChannelResets(): Stream<void> {
@@ -154,17 +154,24 @@ export class MainPusherSource implements PusherSource {
 
     public selectSendErrors(channelName: string): Stream<SendError> {
         if (this.disposed) return Stream.empty();
-        const existing = this.sendErrors.get(channelName);
-        if (existing) return existing;
-
-        const errors = Stream.createWithMemory<SendError>({
+        let detach: (() => void) | undefined;
+        return Stream.createWithMemory<SendError>({
             start: listener => {
-                if (this.disposed) listener.complete();
+                if (this.disposed) return listener.complete();
+                const errors = this.channelSendErrors(channelName);
+                errors.selectors++;
+                detach = () => {
+                    if (--errors.selectors === 0) this.sendErrors.delete(channelName);
+                    errors.stream.removeListener(listener);
+                };
+                errors.stream.addListener(listener);
             },
-            stop() {}
+            stop: () => {
+                const remove = detach;
+                detach = undefined;
+                remove?.();
+            }
         });
-        this.sendErrors.set(channelName, errors);
-        return errors;
     }
 
     public send(input: PayloadInput): void {
@@ -303,10 +310,18 @@ export class MainPusherSource implements PusherSource {
 
     private emitSendError(error: SendError): void {
         try {
-            this.selectSendErrors(error.payload.channelName).shamefullySendNext(error);
+            this.sendErrors.get(error.payload.channelName)?.stream.shamefullySendNext(error);
         } catch (cause) {
             console.error("Pusher send error listener threw", cause);
         }
+    }
+
+    private channelSendErrors(channelName: string): SendErrorStream {
+        const existing = this.sendErrors.get(channelName);
+        if (existing) return existing;
+        const errors = {stream: Stream.createWithMemory<SendError>(), selectors: 0};
+        this.sendErrors.set(channelName, errors);
+        return errors;
     }
 
     private connectionUnavailable(): boolean {
@@ -794,6 +809,11 @@ interface ChannelState {
     memberStreams: Map<string, MemberStream>;
     outboundChannels: Set<string>;
     cancelledChannels: WeakMap<Channel, () => void>;
+}
+
+interface SendErrorStream {
+    stream: MemoryStream<SendError>;
+    selectors: number;
 }
 
 interface MemberStream {
