@@ -1,4 +1,4 @@
-import {Members} from "pusher-js";
+import {Members, PresenceChannel} from "pusher-js";
 import {Member} from "./interfaces";
 
 export const SUBSCRIPTION_SUCCEEDED = "pusher:subscription_succeeded";
@@ -7,6 +7,25 @@ export const MEMBER_REMOVED = "pusher:member_removed";
 
 export const isMemberEvent = (eventName: string): boolean =>
     eventName === MEMBER_ADDED || eventName === MEMBER_REMOVED;
+
+export const protectMemberRoster = ({members}: PresenceChannel): void => {
+    if (typeof members?.addMember !== "function") return;
+    // The SDK replaces the backing roster on subscription and reset. Guard each write.
+    members.addMember = ({user_id: id, user_info: info}) => {
+        const isNew = members.get(id) === null;
+        Object.defineProperty(members.members, id, {
+            value: info,
+            enumerable: true,
+            configurable: true,
+            writable: true
+        });
+        if (isNew) members.count++;
+        return members.get(id);
+    };
+};
+
+export const isMember = (data: unknown): data is Member =>
+    data !== null && typeof data === "object" && "id" in data && typeof data.id === "string";
 
 export const toMember = ({id, info}: Member): Member => ({id, info: cloneInfo(info)});
 
