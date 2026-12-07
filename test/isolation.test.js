@@ -189,9 +189,8 @@ test("sink isolation rejects a literal dotted scope before consuming the stream"
     assert.deepEqual(sent, [{...payload, channelName: "private-team.chat.messages"}]);
 });
 
-test("the driver sends a scoped payload after nullish sink emissions", (t) => {
+test("the driver sends getter-backed payloads through root and isolated sinks", (t) => {
     const trigger = t.mock.fn();
-    const channel = {subscribed: true, bind_global() {}, unbind_global() {}, bind() {}, trigger};
     t.mock.module("pusher-js", {
         defaultExport: class {
             config = {};
@@ -200,6 +199,13 @@ test("the driver sends a scoped payload after nullish sink emissions", (t) => {
 
             channels = {
                 add: name => {
+                    const channel = {
+                        subscribed: true,
+                        bind_global() {},
+                        unbind_global() {},
+                        bind() {},
+                        trigger: (eventName, data) => trigger(name, eventName, data)
+                    };
                     this.channelMap.set(name, channel);
                     return channel;
                 }
@@ -207,6 +213,10 @@ test("the driver sends a scoped payload after nullish sink emissions", (t) => {
 
             subscribe(name) {
                 return this.channels.add(name);
+            }
+
+            unsubscribe(name) {
+                this.channelMap.delete(name);
             }
 
             channel(name) {
@@ -219,14 +229,24 @@ test("the driver sends a scoped payload after nullish sink emissions", (t) => {
     const driver = makePusherDriver("test-key", {cluster: "test"});
     const outgoing$ = Stream.create();
     const source = driver(outgoing$);
+    const data = {text: "hello"};
+    class Payload {
+        get channelName() { return "private-messages"; }
+        get eventName() { return "client-new"; }
+        get data() { return data; }
+    }
+    const root = source.select("private-messages", "client-new").subscribe({});
+    t.after(() => root.unsubscribe());
+    outgoing$.shamefullySendNext(new Payload());
     const receive = source.select("private-room1.messages", "client-new").subscribe({});
     t.after(() => receive.unsubscribe());
-
-    const data = {text: "hello"};
-    const sink = Stream.of(null, undefined, {channelName: "private-messages", eventName: "client-new", data});
+    const sink = Stream.of(null, undefined, new Payload());
     source.isolateSink(sink, "room1").addListener({
         next: payload => outgoing$.shamefullySendNext(payload)
     });
 
-    assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [["client-new", data]]);
+    assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [
+        ["private-messages", "client-new", data],
+        ["private-room1.messages", "client-new", data]
+    ]);
 });

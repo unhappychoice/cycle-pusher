@@ -169,7 +169,8 @@ export class MainPusherSource implements PusherSource {
 
     public send(input: PayloadInput): void {
         if (this.disposed) return;
-        const payload = {...input};
+        const {channelName, eventName, data} = input;
+        const payload = {channelName, eventName, data};
         const channel = this.pusher.channel(payload.channelName);
         const queued = this.pending.get(payload.channelName);
         if (!channel || channel.subscriptionCancelled || typeof channel.trigger !== "function") {
