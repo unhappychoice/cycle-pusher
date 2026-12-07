@@ -380,7 +380,8 @@ Nested isolation stacks the scopes from the outside in (`outer.inner.messages`).
 must be strings without dots. A scope such as `team.chat` throws when applied to a source or sink.
 Use nested scopes `team` and `chat` to produce `team.chat.messages`.
 
-Base channel names passed to isolated selectors and sinks must also be free of dots.
+Base channel names passed to isolated selectors, sinks, and `releaseOutboundChannel`
+must also be free of dots.
 For example, under `team`, selecting `private-chat.messages` throws before subscribing,
 and sending to it errors the isolated sink before the payload is forwarded. To use
 the physical channel `private-team.chat.messages`, authorize that exact name at
