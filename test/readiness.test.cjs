@@ -79,4 +79,29 @@ test("Disposal before and during Pusher readiness preserves the active client", 
 
     disposeActive();
     assert.deepEqual(counts(), baseline);
+
+    await t.test("Disposing a driver preserves callbacks from a driver started in its options getter", t => {
+        const bindings = () => events.map(event => Array.from(network.callbacks.get(event) ?? []));
+        const original = bindings();
+        let disposeInner;
+        let innerBindings;
+        const disposeOuter = start(makePusherDriver("outer-key", {
+            get cluster() {
+                if (!disposeInner) {
+                    disposeInner = start(driver);
+                    t.after(disposeInner);
+                    innerBindings = bindings();
+                }
+                return "eu";
+            },
+        }));
+        t.after(disposeOuter);
+
+        assert.deepEqual(innerBindings.map(entries => entries.length), baseline.map(count => count + 1));
+        assert.deepEqual(counts(), baseline.map(count => count + 2));
+        disposeOuter();
+        assert.deepEqual(bindings(), innerBindings);
+        disposeInner();
+        assert.deepEqual(bindings(), original);
+    });
 });
