@@ -675,6 +675,7 @@ export class MainPusherSource implements PusherSource {
         if (channel.subscriptionCancelled) {
             channel.reinstateSubscription();
             cancelledChannels.get(channel)?.();
+            this.acknowledgements.resume(channel);
         }
         const receiver = {channel, events: new Map(), metadataEvents: new Map()};
         receivers.set(channelName, receiver);

@@ -149,6 +149,65 @@ test("a late acknowledgement from a closed socket cannot complete a retry", (t) 
     assert.deepEqual(errors, [timeout, timeout]);
 });
 
+for (const resume of [false, true]) {
+    test(`an abandoned acknowledgement timeout keeps the socket open (${resume ? "resume" : "late acknowledgement"})`, (t) => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const mockTimeout = globalThis.setTimeout;
+        // xstream omits the delay when scheduling producer teardown.
+        t.mock.method(globalThis, "setTimeout", (callback, timeout = 0, ...args) =>
+            mockTimeout(callback, timeout, ...args));
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            channelAuthorization: {customHandler: (_, callback) => callback(null, {auth: "test"})},
+        })(Stream.empty());
+        t.after(() => source.dispose());
+        const pusher = Pusher.instances.at(-1);
+        const {connection} = pusher;
+        const connect = t.mock.method(pusher, "connect", () => connection.updateState("connecting"));
+        const initial = completeHandshake(t, connection, "123.456");
+        const acknowledge = channel =>
+            initial.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+        const messages = t.mock.fn();
+        source.select("working", "message").addListener({next: messages});
+        acknowledge("working");
+
+        const channel = "private-abandoned";
+        const subscription = source.select(channel, "message").subscribe({});
+        assert.equal(initial.send_event.mock.calls[1].arguments[0], "pusher:subscribe");
+        subscription.unsubscribe();
+        t.mock.timers.tick(0);
+        const abandoned = pusher.channel(channel);
+        assert.equal(abandoned.subscriptionPending, true);
+        assert.equal(abandoned.subscriptionCancelled, true);
+
+        t.mock.timers.tick(10_000);
+        assert.equal(initial.close.mock.callCount(), 0);
+        assert.equal(connect.mock.callCount(), 0);
+        assert.equal(connection.state, "connected");
+        assert.equal(pusher.channel("working").subscribed, true);
+        initial.emit("message", {channel: "working", event: "message", data: "still connected"});
+        assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["still connected"]]);
+
+        if (resume) {
+            source.select(channel, "message").addListener({});
+            assert.equal(pusher.channel(channel), abandoned);
+            assert.equal(abandoned.subscriptionCancelled, false);
+            assert.equal(initial.send_event.mock.callCount(), 2);
+            t.mock.timers.tick(10_000);
+            assert.equal(initial.close.mock.callCount(), 1);
+            assert.equal(connect.mock.callCount(), 1);
+        } else {
+            acknowledge(channel);
+            assert.equal(pusher.channel(channel), undefined);
+            assert.deepEqual(initial.send_event.mock.calls[2].arguments, [
+                "pusher:unsubscribe", {channel}, undefined,
+            ]);
+            assert.equal(initial.close.mock.callCount(), 0);
+        }
+    });
+}
+
 function completeHandshake(t, connection, id) {
     const transport = new EventEmitter();
     Object.assign(transport, {
