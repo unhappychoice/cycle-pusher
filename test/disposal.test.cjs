@@ -90,6 +90,32 @@ require.cache[pusherModule].exports = realPusher;
 
 const payload = {channelName: "room", eventName: "client-message", data: "outbound"};
 
+test("channel reset selectors notify current listeners when subscriptions reset", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    t.after(() => source.dispose());
+    const {connectionEvents} = FakePusher.instances.at(-1);
+    const isolated = source.isolateSource(source, "room1");
+    const first = t.mock.fn();
+    const second = t.mock.fn();
+    const subscription = source.selectChannelResets().subscribe({next: first});
+
+    assert.equal(first.mock.callCount(), 0);
+    connectionEvents.emit("connecting");
+    assert.deepEqual(first.mock.calls.map(call => call.arguments), [[undefined]]);
+
+    isolated.selectChannelResets().addListener({next: second});
+    assert.equal(second.mock.callCount(), 0);
+    connectionEvents.emit("connected");
+    assert.equal(first.mock.callCount(), 1);
+    assert.equal(second.mock.callCount(), 0);
+
+    subscription.unsubscribe();
+    connectionEvents.emit("disconnected");
+    assert.equal(first.mock.callCount(), 1);
+    assert.deepEqual(second.mock.calls.map(call => call.arguments), [[undefined]]);
+});
+
 test("source disposal completes connection state and removes its binding immediately", () => {
     for (const unsubscribeFirst of [false, true]) {
         const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
