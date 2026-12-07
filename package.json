@@ -38,7 +38,7 @@
   "devDependencies": {
     "@cycle/run": "5.x",
     "oxlint": "^1.95.0",
-    "prettier": "3.10.1",
+    "prettier": "3.10.2",
     "typescript": "^7.0.2",
     "xstream": "^11.*"
   }
