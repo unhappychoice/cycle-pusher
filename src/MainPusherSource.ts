@@ -21,12 +21,13 @@ import {
 import {SUBSCRIPTION_ERROR, SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
 
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
+const SEND_BATCH_SIZE = 100;
 const SUBSCRIPTION_WAIT_MS = 20_000;
 
 export class MainPusherSource implements PusherSource {
     private connectionState$: MemoryStream<ConnectionState>;
     private failedSubscriptions = new Set<string>();
-    private pending = new Map<string, PayloadInput[]>();
+    private pending = new Map<string, SendQueue>();
     private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private draining = new Set<string>();
     private sendErrors = new Map<string, Stream<SendError>>();
@@ -185,7 +186,7 @@ export class MainPusherSource implements PusherSource {
             this.report({payload, reason: "subscription-error"});
         } else {
             if (queued) queued.push(payload);
-            else this.pending.set(payload.channelName, [payload]);
+            else this.pending.set(payload.channelName, new SendQueue(payload));
             const receiver = this.getReceiver(payload.channelName, channel);
             if (!receiver.unbindGlobal && !receiver.unbindOutbound) {
                 this.bindOutbound(payload.channelName, receiver);
@@ -355,10 +356,10 @@ export class MainPusherSource implements PusherSource {
         this.clearSubscriptionTimer(channelName);
         this.draining.add(channelName);
         try {
-            const batchSize = queued.length;
+            const batchSize = Math.min(queued.length, SEND_BATCH_SIZE);
             for (let sent = 0; sent < batchSize && this.pending.get(channelName) === queued; sent++) {
                 if (!this.canSend(channel)) break;
-                this.trigger(channel, queued.shift()!);
+                this.trigger(channel, queued.dequeue());
             }
         } finally {
             if (this.pending.get(channelName) === queued && !queued.length) {
@@ -393,9 +394,9 @@ export class MainPusherSource implements PusherSource {
 
     private failQueuedSubscription(channelName: string, cause: unknown): void {
         this.clearSubscriptionTimer(channelName);
-        const queued = this.pending.get(channelName) || [];
+        const queued = this.pending.get(channelName);
         this.pending.delete(channelName);
-        queued.forEach(payload => this.report({payload, reason: "subscription-error", cause}));
+        queued?.forEach(payload => this.report({payload, reason: "subscription-error", cause}));
         this.releaseReceiveChannel(channelName);
     }
 
@@ -786,6 +787,35 @@ export class MainPusherSource implements PusherSource {
                 this.pusher.unsubscribe(channel.name);
             }
         });
+    }
+}
+
+class SendQueue {
+    private entries = new Map<number, PayloadInput>();
+    private head = 0;
+    private tail = 0;
+
+    constructor(payload: PayloadInput) {
+        this.push(payload);
+    }
+
+    get length(): number {
+        return this.entries.size;
+    }
+
+    push(payload: PayloadInput): void {
+        this.entries.set(this.tail++, payload);
+    }
+
+    dequeue(): PayloadInput {
+        const index = this.head++;
+        const payload = this.entries.get(index)!;
+        this.entries.delete(index);
+        return payload;
+    }
+
+    forEach(report: (payload: PayloadInput) => void): void {
+        this.entries.forEach(report);
     }
 }
 
