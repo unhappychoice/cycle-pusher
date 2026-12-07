@@ -3,6 +3,8 @@ const {execFileSync} = require("node:child_process");
 const {mkdtempSync, readFileSync, rmSync, writeFileSync} = require("node:fs");
 const {join} = require("node:path");
 const {test} = require("node:test");
+const {runInNewContext} = require("node:vm");
+const Stream = require("xstream").default;
 
 const root = join(__dirname, "..");
 const readme = readFileSync(join(root, "README.md"), "utf8");
@@ -14,7 +16,7 @@ function snippet(heading) {
     return code[1];
 }
 
-test("README declarations and usage match the built package", () => {
+test("README declarations and usage match the built package", async t => {
     const directory = mkdtempSync(join(root, "node_modules", ".readme-test-"));
     try {
         writeFileSync(join(directory, "documented.ts"), snippet("### Types"));
@@ -43,9 +45,7 @@ test("README declarations and usage match the built package", () => {
         `);
         writeFileSync(join(directory, "tsconfig.json"), JSON.stringify({
             compilerOptions: {
-                module: "esnext",
-                moduleResolution: "bundler",
-                noEmit: true,
+                module: "nodenext",
                 skipLibCheck: true,
                 strict: true,
                 paths: {"cycle-pusher": ["../.."]}
@@ -55,6 +55,49 @@ test("README declarations and usage match the built package", () => {
         execFileSync(process.execPath, [
             join(root, "node_modules", "typescript", "bin", "tsc"), "-p", directory
         ], {stdio: "inherit"});
+        await t.test("Send readiness follows channel resets and subscription success", () => {
+            const button = Object.assign(new EventTarget(), {disabled: true});
+            const resets$ = Stream.create();
+            const subscribed$ = Stream.create();
+            const payloads = [];
+            const pusher = {
+                selectChannelResets: () => resets$,
+                select: (_, eventName) =>
+                    eventName === "pusher:subscription_succeeded" ? subscribed$ : Stream.never()
+            };
+            const modules = {
+                "@cycle/run": {
+                    run: main => main({pusher}).pusher.addListener({next: payload => payloads.push(payload)})
+                },
+                "cycle-pusher": {makePusherDriver: () => {}}
+            };
+            runInNewContext(readFileSync(join(directory, "usage.js"), "utf8"), {
+                document: {querySelector: () => button},
+                exports: {},
+                require: name => modules[name] ?? require(name)
+            });
+            const click = () => button.dispatchEvent(new Event("click"));
+            const payload = {channelName: "private-channel1", eventName: "client-event1", data: {key: "value"}};
+
+            assert.equal(button.disabled, true);
+            click();
+            assert.equal(payloads.length, 0);
+
+            subscribed$.shamefullySendNext(undefined);
+            assert.equal(button.disabled, false);
+            click();
+            assert.deepEqual(structuredClone(payloads), [payload]);
+
+            resets$.shamefullySendNext(undefined);
+            assert.equal(button.disabled, true);
+            click();
+            assert.equal(payloads.length, 1);
+
+            subscribed$.shamefullySendNext(undefined);
+            assert.equal(button.disabled, false);
+            click();
+            assert.deepEqual(structuredClone(payloads), [payload, payload]);
+        });
     } finally {
         rmSync(directory, {recursive: true, force: true});
     }
