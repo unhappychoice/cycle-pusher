@@ -8,7 +8,10 @@ export const MEMBER_REMOVED = "pusher:member_removed";
 export const isMemberEvent = (eventName: string): boolean =>
     eventName === MEMBER_ADDED || eventName === MEMBER_REMOVED;
 
-export const toMember = ({id, info}: Member): Member => ({id, info: cloneInfo(info)});
+export const toMember = ({id, info}: {id: string | number; info: Member["info"]}): Member => ({
+    id: String(id),
+    info: cloneInfo(info)
+});
 
 export const readMemberEntries = ({members}: Members): Member[] =>
     Object.keys(members).map(id => ({id, info: members[id]}));

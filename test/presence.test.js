@@ -601,6 +601,29 @@ test("typed and generic membership selectors detach event info and preserve rost
     assert.deepEqual(readRoster(source), []);
 });
 
+test("numeric presence IDs match across roster, membership, and client event selectors", t => {
+    const {source, channel, send} = presence(t);
+    const rosters = observe(source.selectMembers(room)).values;
+    const added = observe(source.selectMemberAdded(room)).values;
+    const removed = observe(source.selectMemberRemoved(room)).values;
+    const messages = observe(source.selectWithMetadata(room, "client-message")).values;
+
+    send("subscription_succeeded", {presence: {hash: {}, count: 0}});
+    send("member_added", {user_id: 42, user_info: "Ada"});
+    channel.handleEvent({event: "client-message", data: "Hello", user_id: 42});
+    channel.handleEvent({event: "client-message", data: "Anonymous"});
+    send("member_removed", {user_id: 42});
+
+    const member = {id: "42", info: "Ada"};
+    assert.deepEqual(rosters, [[], [member], []]);
+    assert.deepEqual(added, [member]);
+    assert.deepEqual(removed, [member]);
+    assert.deepEqual(messages, [
+        {data: "Hello", metadata: {user_id: member.id}},
+        {data: "Anonymous", metadata: {}}
+    ]);
+});
+
 test("a member-added listener can edit its payload before a later roster listener runs", t => {
     const {source, send} = presence(t);
     const rosters = [];
