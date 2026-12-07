@@ -52,6 +52,7 @@ export interface SendError {
         | "channel-not-registered"
         | "connection-unavailable"
         | "subscription-error"
+        | "queue-overflow"
         | "trigger-rejected"
         | "trigger-error";
     cause?: unknown;

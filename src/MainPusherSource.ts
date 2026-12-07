@@ -22,11 +22,13 @@ import {SUBSCRIPTION_ERROR, SubscriptionAcknowledgements} from "./subscriptionAc
 
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
 const SUBSCRIPTION_WAIT_MS = 20_000;
+const MAX_PENDING_SENDS = 1000;
 
 export class MainPusherSource implements PusherSource {
     private connectionState$: MemoryStream<ConnectionState>;
     private failedSubscriptions = new Set<string>();
     private pending = new Map<string, PayloadInput[]>();
+    private pendingSendCount = 0;
     private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private draining = new Set<string>();
     private sendErrors = new Map<string, Stream<SendError>>();
@@ -86,6 +88,7 @@ export class MainPusherSource implements PusherSource {
         this.acknowledgements.reset();
         this.clearSubscriptionTimers();
         this.pending.clear();
+        this.pendingSendCount = 0;
         this.failedSubscriptions.clear();
         const sendErrors = [...this.sendErrors.values()];
         this.sendErrors.clear();
@@ -183,9 +186,12 @@ export class MainPusherSource implements PusherSource {
             this.failedSubscriptions.has(payload.channelName)
         ) {
             this.report({payload, reason: "subscription-error"});
+        } else if (this.pendingSendCount >= MAX_PENDING_SENDS) {
+            this.report({payload, reason: "queue-overflow"});
         } else {
             if (queued) queued.push(payload);
             else this.pending.set(payload.channelName, [payload]);
+            this.pendingSendCount++;
             const receiver = this.getReceiver(payload.channelName, channel);
             if (!receiver.unbindGlobal && !receiver.unbindOutbound) {
                 this.bindOutbound(payload.channelName, receiver);
@@ -342,6 +348,7 @@ export class MainPusherSource implements PusherSource {
         this.clearSubscriptionTimers();
         const pending = this.pending;
         this.pending = new Map();
+        this.pendingSendCount = 0;
         pending.forEach((queue, channelName) => {
             queue.forEach(payload => this.report({payload, reason: "connection-unavailable", cause: state}));
             this.releaseReceiveChannel(channelName);
@@ -358,6 +365,7 @@ export class MainPusherSource implements PusherSource {
             const batchSize = queued.length;
             for (let sent = 0; sent < batchSize && this.pending.get(channelName) === queued; sent++) {
                 if (!this.canSend(channel)) break;
+                this.pendingSendCount--;
                 this.trigger(channel, queued.shift()!);
             }
         } finally {
@@ -395,6 +403,7 @@ export class MainPusherSource implements PusherSource {
         this.clearSubscriptionTimer(channelName);
         const queued = this.pending.get(channelName) || [];
         this.pending.delete(channelName);
+        this.pendingSendCount -= queued.length;
         queued.forEach(payload => this.report({payload, reason: "subscription-error", cause}));
         this.releaseReceiveChannel(channelName);
     }
