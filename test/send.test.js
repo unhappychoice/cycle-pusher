@@ -74,9 +74,9 @@ require.cache[pusherModule].exports = originalPusher;
 
 const payload = {channelName: "private-room", eventName: "client-message", data: {id: 1}};
 
-function setup() {
+function setup(onSendFailure) {
     const sink = Stream.create();
-    const source = makePusherDriver("key", {})(sink);
+    const source = makePusherDriver("key", {}, onSendFailure)(sink);
     const socket = FakePusher.instance;
     source.select(payload.channelName, "message").addListener({});
     const errors = [];
@@ -272,6 +272,75 @@ test("sends a synchronous retry after the remaining queued events", async () => 
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.deepEqual(channel.sent, [payload, second, third, payload].map(event => [event.eventName, event.data]));
     assert.deepEqual(errors, [{payload, reason: "trigger-rejected"}]);
+});
+
+test("yields during a large backlog and sends synchronous retries in FIFO order", {timeout: 5_000}, async () => {
+    const size = 1_000;
+    const sent = [];
+    const {sink, socket, channel} = setup(failure => sink.shamefullySendNext(failure.payload));
+    const backlog = Array.from({length: size}, (_, index) => index);
+    const drained = new Promise(resolve => {
+        channel.trigger = (_event, data) => {
+            sent.push(data);
+            if (sent.length === size + 2) resolve();
+            return sent.length !== 1;
+        };
+    });
+    backlog.forEach(data => sink.shamefullySendNext({...payload, data}));
+    socket.connect();
+    const betweenBatches = new Promise(resolve => setTimeout(() => resolve(sent.length), 0));
+
+    succeed(channel);
+    assert.ok(sent.length > 0 && sent.length < size);
+    sink.shamefullySendNext({...payload, data: "new send"});
+
+    assert.ok(await betweenBatches < size);
+    await drained;
+    assert.deepEqual(sent, [...backlog, 0, "new send"]);
+});
+
+test("stops a scheduled drain when the connection becomes unavailable", async () => {
+    const {sink, socket, channel, errors} = setup();
+    const backlog = Array.from({length: 1_000}, (_, data) => ({...payload, data}));
+    socket.connect();
+    backlog.forEach(event => sink.shamefullySendNext(event));
+
+    succeed(channel);
+    const sentCount = channel.sent.length;
+    assert.ok(sentCount > 0 && sentCount < backlog.length);
+    socket.changeState("unavailable");
+
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(channel.sent.length, sentCount);
+    assert.deepEqual(errors, backlog.slice(sentCount).map(payload => ({
+        payload, reason: "connection-unavailable", cause: "unavailable"
+    })));
+});
+
+test("pauses the backlog when the channel loses its subscription", {timeout: 5_000}, async () => {
+    const {sink, socket, channel, errors} = setup();
+    const backlog = Array.from({length: 1_000}, (_, data) => ({...payload, data}));
+    const drained = new Promise(resolve => {
+        channel.trigger = (event, data) => {
+            channel.sent.push([event, data]);
+            if (channel.sent.length === backlog.length) resolve();
+            return true;
+        };
+    });
+    socket.connect();
+    backlog.forEach(event => sink.shamefullySendNext(event));
+    succeed(channel);
+    const sentCount = channel.sent.length;
+    channel.subscribed = false;
+
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.ok(sentCount > 0 && sentCount < backlog.length);
+    assert.equal(channel.sent.length, sentCount);
+
+    succeed(channel);
+    await drained;
+    assert.deepEqual(channel.sent, backlog.map(event => [event.eventName, event.data]));
+    assert.deepEqual(errors, []);
 });
 
 test("yields between batches when synchronous retries keep being rejected", async () => {
