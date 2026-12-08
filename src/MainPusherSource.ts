@@ -11,10 +11,12 @@ import {
 } from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
 import {
+    isMember,
     isMemberEvent,
     MEMBER_ADDED,
     MEMBER_REMOVED,
     SUBSCRIPTION_SUCCEEDED,
+    protectMemberRoster,
     readMemberEntries,
     toMember
 } from "./members";
@@ -122,7 +124,7 @@ export class MainPusherSource implements PusherSource {
         if (this.disposed) return Stream.empty();
         this.requireChannelName(channelName);
         const events$ = this.selectEvents(channelName, [eventName]);
-        return isMemberEvent(eventName) ? events$.map(toMember) : events$;
+        return isMemberEvent(eventName) ? events$.filter(isMember).map(toMember) : events$;
     }
 
     public selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata> {
@@ -139,6 +141,7 @@ export class MainPusherSource implements PusherSource {
                 const {channel, metadataEvents} = receiver;
                 return this.addListener(metadataEvents, eventName, listener, emit => {
                     const callback = (data: any, metadata?: EventWithMetadata["metadata"]) => {
+                        if (isMemberEvent(eventName) && !isMember(data)) return;
                         const userId = metadata?.user_id;
                         emit({
                             data: isMemberEvent(eventName) ? toMember(data) : data,
@@ -678,6 +681,7 @@ export class MainPusherSource implements PusherSource {
         if (existing) return existing;
 
         const channel = registeredChannel ?? this.pusher.channels.add(channelName, this.pusher);
+        if (channelName.startsWith("presence-")) protectMemberRoster(channel as PresenceChannel);
         this.acknowledgements.watch(channel);
         if (channel.subscriptionCancelled) {
             channel.reinstateSubscription();
