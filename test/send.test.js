@@ -460,3 +460,45 @@ test("expires queued sends when no subscription lifecycle event arrives", t => {
     sink.shamefullySendNext(payload);
     assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
 });
+
+test("yields while draining a large backlog and keeps synchronous retries at the tail", async () => {
+    const {sink, source, socket, channel, errors} = setup();
+    const backlog = Array.from({length: 1_000}, (_, data) => ({...payload, data}));
+    const sent = [];
+    let finish;
+    const drained = new Promise(resolve => { finish = resolve; });
+    channel.trigger = (_event, data) => {
+        sent.push(data);
+        if (sent.length === backlog.length + 1) finish();
+        return sent.length > 1;
+    };
+    source.selectSendErrors(payload.channelName).addListener({
+        next: error => sink.shamefullySendNext(error.payload)
+    });
+    backlog.forEach(event => sink.shamefullySendNext(event));
+
+    socket.connect();
+    const betweenBatches = new Promise(resolve => setTimeout(() => resolve(sent.length), 0));
+    succeed(channel);
+
+    assert.equal(await betweenBatches, 100);
+    await drained;
+    assert.deepEqual(sent, [...backlog.map(event => event.data), 0]);
+    assert.deepEqual(errors, [{payload: backlog[0], reason: "trigger-rejected"}]);
+});
+
+test("reports only unsent events when the connection becomes unavailable between batches", async () => {
+    const {sink, socket, channel, errors} = setup();
+    const backlog = Array.from({length: 300}, (_, data) => ({...payload, data}));
+    backlog.forEach(event => sink.shamefullySendNext(event));
+
+    socket.connect();
+    setTimeout(() => socket.changeState("unavailable"), 0);
+    succeed(channel);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    assert.deepEqual(channel.sent, backlog.slice(0, 100).map(event => [event.eventName, event.data]));
+    assert.deepEqual(errors, backlog.slice(100).map(payload => ({
+        payload, reason: "connection-unavailable", cause: "unavailable"
+    })));
+});
