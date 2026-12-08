@@ -376,13 +376,51 @@ test("scopes failure selection to the isolated channel", () => {
         next: scopedPayload => sink.shamefullySendNext(scopedPayload)
     });
     const channelName = "private-component.room";
-    FakePusher.instance.channel(channelName).emit("pusher:subscription_error");
-    assert.deepEqual(errors, [{
-        payload: {...payload, channelName},
-        reason: "subscription-error",
-        cause: undefined
-    }]);
+    const cause = {status: 403};
+    FakePusher.instance.channel(channelName).emit("pusher:subscription_error", cause);
+    assert.deepEqual(errors, [{payload, reason: "subscription-error", cause}]);
+    assert.equal(errors[0].cause, cause);
 });
+
+for (const scopes of [["team"], ["team", "chat"]]) {
+    test(`retries a rejected send through the same isolated sink under ${scopes.join(".")}`, async () => {
+        const sink = Stream.create();
+        const localSink = Stream.create();
+        const failures = [];
+        const source = makePusherDriver("key", {}, failure => failures.push(failure))(sink);
+        const isolated = scopes.reduce((parent, scope) => parent.isolateSource(parent, scope), source);
+        forward(scopes.reduceRight((child, scope) => source.isolateSink(child, scope), localSink), sink);
+
+        const channelName = `private-${scopes.join(".")}.room`;
+        isolated.select(payload.channelName, "message").addListener({});
+        const rootErrors = [];
+        const localErrors = [];
+        isolated.selectSendErrors(payload.channelName).take(1).addListener({
+            next: error => {
+                localErrors.push(error);
+                localSink.shamefullySendNext(error.payload);
+            }
+        });
+        source.selectSendErrors(channelName).addListener({next: error => rootErrors.push(error)});
+
+        const socket = FakePusher.instance;
+        const channel = socket.channel(channelName);
+        channel.trigger = (event, data) => {
+            channel.sent.push([event, data]);
+            return channel.sent.length > 1;
+        };
+        socket.connect();
+        succeed(channel);
+        localSink.shamefullySendNext(payload);
+
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.deepEqual(localErrors, [{payload, reason: "trigger-rejected"}]);
+        const physicalError = {payload: {...payload, channelName}, reason: "trigger-rejected"};
+        assert.deepEqual(rootErrors, [physicalError]);
+        assert.deepEqual(failures, [physicalError]);
+        assert.deepEqual(channel.sent, Array(2).fill([payload.eventName, payload.data]));
+    });
+}
 
 test("reports a send after a subscription failed synchronously", () => {
     const sink = Stream.create();

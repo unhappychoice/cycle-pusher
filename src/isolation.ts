@@ -47,7 +47,10 @@ class ScopedPusherSource implements PusherSource {
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
-        return this.source.selectSendErrors(this.resolveChannelName(channelName));
+        return this.source.selectSendErrors(this.resolveChannelName(channelName)).map(error => ({
+            ...error,
+            payload: {...error.payload, channelName}
+        }));
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
