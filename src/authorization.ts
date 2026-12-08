@@ -2,7 +2,7 @@ import Pusher, {Options} from "pusher-js";
 
 type ChannelAuthorizer = Pusher["config"]["channelAuthorizer"];
 type AjaxTransport = ReturnType<typeof Pusher.Runtime.getAuthorizers>["ajax"];
-type AjaxOptions = Parameters<AjaxTransport>[2];
+type TransportOptions = Parameters<AjaxTransport>[2];
 type AuthorizationRequest = {abort(): void};
 type AuthorizationCallback = Parameters<ChannelAuthorizer>[1];
 type AuthorizationTransport = Pusher["connection"]["connection"];
@@ -20,28 +20,32 @@ export const resolveChannelAuthorization = (options: Options) => {
             transport: "ajax" as const,
             ...options.channelAuthorization
         };
-        const ajaxOptions =
-            channelAuthorization.transport === "ajax" &&
+        const transportOptions =
+            (channelAuthorization.transport === "ajax" || channelAuthorization.transport === "jsonp") &&
             !("customHandler" in channelAuthorization && channelAuthorization.customHandler != null)
                 ? channelAuthorization
                 : undefined;
-        return {options: withChannelAuthorization(options, channelAuthorization), ajaxOptions};
+        return {options: withChannelAuthorization(options, channelAuthorization), transportOptions};
     }
 
-    if ("authorizer" in options || (options.authTransport && options.authTransport !== "ajax")) {
+    const transport = options.authTransport || "ajax";
+    if ("authorizer" in options || (transport !== "ajax" && transport !== "jsonp")) {
         return {options};
     }
     const {params, headers} = options.auth ?? {};
-    const ajaxOptions: AjaxOptions = {
+    const transportOptions: TransportOptions = {
         endpoint: options.authEndpoint || "/pusher/auth",
-        transport: "ajax",
+        transport,
         params,
         headers
     };
-    return {options: withChannelAuthorization(options, ajaxOptions), ajaxOptions};
+    return {options: withChannelAuthorization(options, transportOptions), transportOptions};
 };
 
-export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOptions): (() => void) => {
+export const installChannelAuthorization = (
+    socket: Pusher,
+    transportOptions?: TransportOptions
+): (() => void) => {
     const {channelAuthorizer} = socket.config;
     const pending = new Map<AuthorizationTransport, PendingAuthorizations>();
     const reset = () =>
@@ -114,8 +118,9 @@ export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOp
             deliver(error, data);
         };
         try {
-            if (ajaxOptions) {
-                request = authorizeAjax(ajaxOptions, params, onResult);
+            if (transportOptions) {
+                const authorize = transportOptions.transport === "jsonp" ? authorizeJsonp : authorizeAjax;
+                request = authorize(transportOptions, params, onResult);
                 if (abortRequested) request?.abort();
             } else {
                 channelAuthorizer(params, onResult);
@@ -165,20 +170,65 @@ const isValidPresenceChannelData = (channelData: string): boolean => {
     }
 };
 
-const authorizeAjax = (
-    options: AjaxOptions,
-    params: Parameters<ChannelAuthorizer>[0],
-    callback: Parameters<ChannelAuthorizer>[1]
-): AuthorizationRequest | undefined => {
+const composeAuthorizationQuery = (
+    options: TransportOptions,
+    params: Parameters<ChannelAuthorizer>[0]
+): string => {
     const queryParams: [string, string | undefined][] = [
         ["socket_id", params.socketId],
         ["channel_name", params.channelName],
         ...paramEntries(options.params),
         ...paramEntries(options.paramsProvider?.())
     ];
-    const query = queryParams
+    return queryParams
         .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
         .join("&");
+};
+
+const authorizeJsonp = (
+    options: TransportOptions,
+    params: Parameters<ChannelAuthorizer>[0],
+    callback: AuthorizationCallback
+): AuthorizationRequest => {
+    const query = composeAuthorizationQuery(options, params);
+    // Share Pusher's browser callback IDs with its other JSONP authorizers.
+    const runtime = Pusher.Runtime as typeof Pusher.Runtime & {
+        nextAuthCallbackID: number;
+        getDocument(): Document;
+    };
+    const id = runtime.nextAuthCallbackID++;
+    const callbacks = Pusher.auth_callbacks;
+    const document = runtime.getDocument();
+    const script = document.createElement("script");
+    const abort = () => {
+        delete callbacks[id];
+        script.onerror = script.onload = null;
+        script.remove();
+    };
+    const finish: AuthorizationCallback = (error, data) => {
+        abort();
+        callback(error, data);
+    };
+    const callbackName = encodeURIComponent(`Pusher.auth_callbacks['${id}']`);
+    script.src = `${options.endpoint}?callback=${callbackName}&${query}`;
+    script.onerror = script.onload = () => finish(new Error("JSONP channel authorization failed"), null);
+    callbacks[id] = (data: Parameters<AuthorizationCallback>[1]) => finish(null, data);
+    try {
+        const head = document.head || document.documentElement;
+        head.insertBefore(script, head.firstChild);
+    } catch (error) {
+        abort();
+        throw error;
+    }
+    return {abort};
+};
+
+const authorizeAjax = (
+    options: TransportOptions,
+    params: Parameters<ChannelAuthorizer>[0],
+    callback: AuthorizationCallback
+): AuthorizationRequest | undefined => {
+    const query = composeAuthorizationQuery(options, params);
     const runtime = Pusher.Runtime;
     // Pusher 8's AJAX transport returns the XHR even though the shared transport type returns void.
     const ajax = runtime.getAuthorizers().ajax as (
