@@ -154,6 +154,7 @@ Add `<button id="send" disabled>Send message</button>` to the page and run this 
 ```typescript
 import {run} from "@cycle/run";
 import {makePusherDriver, type PusherSource} from "cycle-pusher";
+import Stream from "xstream";
 import fromEvent from "xstream/extra/fromEvent";
 
 const channelName = "private-channel1";
@@ -164,11 +165,15 @@ function main(sources: {pusher: PusherSource}) {
     sources.pusher.select(channelName, eventName)
         .addListener({next: data => console.log("Received", data)});
 
-    const payload$ = sources.pusher.select(channelName, "pusher:subscription_succeeded")
-        .take(1)
-        .map(() => {
-            sendButton.disabled = false;
-            return fromEvent(sendButton, "click");
+    const ready$ = Stream.merge(
+        sources.pusher.selectChannelResets().mapTo(false),
+        sources.pusher.select(channelName, "pusher:subscription_succeeded").mapTo(true)
+    ).startWith(false);
+
+    const payload$ = ready$
+        .map(ready => {
+            sendButton.disabled = !ready;
+            return ready ? fromEvent(sendButton, "click") : Stream.never();
         })
         .flatten()
         .mapTo({channelName, eventName, data: {key: "value"}});
@@ -189,7 +194,9 @@ run(main, {
 ```
 
 Open the page in two tabs with access to the channel. Wait for **Send message**
-to become enabled in both tabs, then click it in one tab.
+to become enabled in both tabs, then click it in one tab. If the connection resets
+its channel subscriptions, the button stays disabled and clicks are ignored until
+the channel subscribes successfully again.
 The other tab displays `{"key":"value"}` in the bundled example, or logs the payload
 to the console with the snippet above. The sending connection does not receive its own event.
 
