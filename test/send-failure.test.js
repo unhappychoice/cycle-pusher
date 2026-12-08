@@ -82,6 +82,27 @@ test("reports Pusher trigger failures and processes later payloads", ({mock}) =>
     ]);
 });
 
+test("isolates the send failure callback from stream listener mutations", t => {
+    const {failures, sink, source} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const rejected = {...valid, eventName: "client-reject"};
+    const expected = {payload: {...rejected}, reason: "trigger-rejected"};
+    const callbackCounts = [];
+    source.selectSendErrors(rejected.channelName).addListener({
+        next: error => {
+            callbackCounts.push(failures.length);
+            error.reason = "subscription-error";
+            error.payload.channelName = "private-other";
+        }
+    });
+
+    sink.shamefullySendNext(rejected);
+
+    assert.deepEqual(callbackCounts, [0]);
+    assert.deepEqual(failures, [expected]);
+    assert.equal(failures[0].payload.data, rejected.data);
+});
+
 test("unsubscribes channels whose only send failed after the last listener leaves", async t => {
     for (const eventName of ["client-reject", "client-error"]) {
         await t.test(eventName, async ({mock}) => {
@@ -258,11 +279,12 @@ test("observes subscription results for a registered channel without a receive s
     const {sink, source, sent} = setupDriver(t.mock);
     t.after(() => source.dispose());
     const socket = Pusher.instances.at(-1);
-    const channel = socket.subscribe("outbound");
+    socket.config.channelAuthorizer = (_, callback) => callback(null, {auth: "test"});
+    const channel = socket.subscribe("private-outbound");
     const payload = {...valid, channelName: channel.name};
 
     sink.shamefullySendNext(payload);
-    assert.deepEqual(sent, [["pusher:subscribe", {auth: "", channel: channel.name, channel_data: undefined}]]);
+    assert.deepEqual(sent, [["pusher:subscribe", {auth: "test", channel: channel.name, channel_data: undefined}]]);
 
     channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
     assert.deepEqual(sent.at(-1), [payload.eventName, payload.data, channel.name]);

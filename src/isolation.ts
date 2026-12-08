@@ -47,7 +47,10 @@ class ScopedPusherSource implements PusherSource {
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
-        return this.source.selectSendErrors(this.resolveChannelName(channelName));
+        return this.source.selectSendErrors(this.resolveChannelName(channelName)).map(error => ({
+            ...error,
+            payload: {...error.payload, channelName}
+        }));
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
@@ -63,7 +66,7 @@ class ScopedPusherSource implements PusherSource {
     }
 
     public releaseOutboundChannel(channelName: string): void {
-        this.source.releaseOutboundChannel(this.scoped(channelName));
+        this.source.releaseOutboundChannel(this.resolveChannelName(channelName));
     }
 
     public isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput> {
