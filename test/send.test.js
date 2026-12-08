@@ -246,11 +246,13 @@ test("reports both a rejected queued trigger and a thrown immediate trigger", ()
     ]);
 });
 
-test("reports a synchronous send to a channel that has not been registered", () => {
-    const source = makePusherDriver("key", {})(Stream.of(payload));
+test("reports a synchronous send through the callback before error observers can subscribe", () => {
+    const failures = [];
+    const source = makePusherDriver("key", {}, failure => failures.push(failure))(Stream.of(payload));
     const errors = [];
     source.selectSendErrors(payload.channelName).addListener({next: error => errors.push(error)});
-    assert.deepEqual(errors, [{payload, reason: "channel-not-registered"}]);
+    assert.deepEqual(failures, [{payload, reason: "channel-not-found"}]);
+    assert.deepEqual(errors, []);
 });
 
 test("sends a synchronous retry after the remaining queued events", async () => {
