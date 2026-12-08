@@ -696,13 +696,18 @@ export class MainPusherSource implements PusherSource {
         if (receiver.unbindGlobal) return;
         receiver.unbindOutbound?.();
         receiver.unbindOutbound = undefined;
-        const {channel, events} = receiver;
+        const {channel, events, metadataEvents} = receiver;
         const callback = (eventName: string, data: any) => {
             if (eventName === SUBSCRIPTION_SUCCEEDED) this.completeSubscription(channelName, channel);
             if (eventName === SUBSCRIPTION_ERROR) this.failSubscription(channelName, data);
 
             const listeners = events.get(eventName);
-            if (eventName === SUBSCRIPTION_ERROR && !listeners && receiver.subscribing) {
+            if (
+                eventName === SUBSCRIPTION_ERROR &&
+                !listeners &&
+                !metadataEvents.has(eventName) &&
+                receiver.subscribing
+            ) {
                 receiver.pendingError ??= {data};
                 return;
             }
