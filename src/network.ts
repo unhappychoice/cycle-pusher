@@ -10,7 +10,12 @@ export const createPusherClient = (key: string, options: Options) => {
     const socket = new Pusher(key, options);
     const release = events.map(({name, existing}) =>
         (network?.callbacks.get(name) ?? [])
-            .filter(binding => !existing.has(binding))
+            .filter(binding => {
+                // A nested constructor claims its callbacks before the outer constructor returns.
+                if (existing.has(binding) || claimedBindings.has(binding)) return false;
+                claimedBindings.add(binding);
+                return true;
+            })
             .map(
                 ({fn, context}) =>
                     () =>
@@ -22,3 +27,5 @@ export const createPusherClient = (key: string, options: Options) => {
         releaseNetworkCallbacks: () => release.forEach(bindings => bindings.forEach(unbind => unbind()))
     };
 };
+
+const claimedBindings = new WeakSet<object>();
