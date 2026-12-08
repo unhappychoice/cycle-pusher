@@ -9,6 +9,7 @@
     "prepack": "npm run build",
     "test": "npm run build && node --experimental-test-module-mocks --experimental-test-coverage \"--test-coverage-include=dist/**/*.js\" --test-coverage-lines=100 --test \"test/**/*.test.js\" \"test/**/*.test.cjs\"",
     "lint": "oxlint -c .oxlintrc.json src example",
+    "test:all": "npm test && npm --prefix example test",
     "watch": "tsc --watch",
     "format": "prettier --write \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\"",
     "format:check": "prettier --check \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\""

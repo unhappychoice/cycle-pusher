@@ -21,6 +21,13 @@ the current Pusher connection state and subsequent changes. Isolated sources
 share the same stream. See [Connection state](../README.md#connection-state)
 for the state values and channel readiness guidance.
 
+`selectChannelResets()` returns a shared `Stream<void>` that emits when Pusher
+enters `connecting` or `disconnected`. It completes when the driver is disposed.
+If your UI tracks whether a channel is ready to send, start with sending
+disabled, clear readiness on each reset, and restore it on that channel's
+next `pusher:subscription_succeeded` event. See the
+[bundled example](../example/src/index.ts) for this pattern.
+
 ## Receiving events
 
 Listening to a selector starts the channel subscription if needed. Selectors
@@ -47,7 +54,10 @@ payloads until the connection and channel subscription are ready. Use a
 `client-` event name on an authorized private or presence channel with Client
 Events enabled.
 
-Use `selectSendErrors(channelName)` to observe failures for that channel,
+Sends to registered public channels are rejected before queueing and emit a
+`public-channel` error through `selectSendErrors(channelName)`.
+
+Use that selector to observe other failures for the channel,
 including authorization failures, subscription confirmation timeouts, and connection failures. See
 [Client events](../README.md#client-events) for the error reasons and queue behavior.
 

@@ -26,12 +26,12 @@ before(t => {
     globalThis.self = globalThis.window;
     globalThis.document = document;
     Pusher = require("pusher-js/dist/web/pusher.js");
-    t.mock.module("pusher-js", {exports: {default: Pusher}});
+    t.mock.module("pusher-js", {defaultExport: Pusher});
     t.mock.method(Pusher.prototype, "connect", () => {});
     ({makePusherDriver} = require("../dist"));
 });
 
-for (const outcome of ["success", "error", "timeout", "disposal", "legacy"]) {
+for (const outcome of ["success", "error", "missing callback", "timeout", "disposal", "legacy"]) {
     test(`browser JSONP authorization cleans up after ${outcome} and allows a later request`, t => {
         t.mock.timers.enable({apis: ["setTimeout"]});
         const legacy = outcome === "legacy";
@@ -51,6 +51,10 @@ for (const outcome of ["success", "error", "timeout", "disposal", "legacy"]) {
                 first.script.onerror();
                 assertAuthError(errors, "Channel authorization script failed to load");
                 break;
+            case "missing callback":
+                first.script.onload();
+                assertAuthError(errors, "JSONP channel authorization failed");
+                break;
             case "timeout":
                 t.mock.timers.tick(10_000);
                 assertAuthError(errors, "Channel authorization timed out");
@@ -62,7 +66,7 @@ for (const outcome of ["success", "error", "timeout", "disposal", "legacy"]) {
         }
         assertClean(first);
 
-        const retry = outcome === "error" || outcome === "timeout" ? {source, sendEvent} : connect(t);
+        const retry = ["error", "missing callback", "timeout"].includes(outcome) ? {source, sendEvent} : connect(t);
         retry.source.select(channel, "message").addListener({next() {}});
         const second = currentRequest();
         assert.notEqual(second.id, first.id);
@@ -126,6 +130,8 @@ function currentRequest(legacy = false) {
 
 function assertClean({script, id}) {
     assert.equal(scripts.has(script), false);
+    assert.equal(script.onerror, null);
+    assert.equal(script.onload, null);
     assert.equal(Object.hasOwn(window.Pusher.auth_callbacks, id), false);
 }
 

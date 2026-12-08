@@ -22,15 +22,14 @@ From the repository root, run:
 ```sh
 npm run lint
 npm run format:check
-npm test
+npm run test:all
 npm --prefix example run typecheck
-npm --prefix example test
 npm --prefix example run build
 ```
 
-Lint and formatting checks cover the library and example source. `npm test`
-builds the library and runs its tests. The example test verifies Pusher
-connection setup with a mocked connection, so it needs no Pusher account.
+Lint and formatting checks cover the library and example source. `npm run test:all`
+builds the library and runs both the library and example suites. The example
+tests use a mocked Pusher connection, so they need no Pusher account.
 The example type check uses the locally built package's public declarations.
 The example build checks that the browser bundle can be generated.
 

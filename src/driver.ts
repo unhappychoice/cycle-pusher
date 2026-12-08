@@ -16,9 +16,9 @@ export const makePusherDriver = (
         : undefined;
 
     return (payload$: Stream<PayloadInput>): PusherSource => {
-        const {options, builtInAuthorization} = resolveChannelAuthorization(configuration);
+        const {options, transportOptions} = resolveChannelAuthorization(configuration);
         const {socket, releaseNetworkCallbacks} = createPusherClient(app_key, options);
-        const disposeAuthorization = installChannelAuthorization(socket, builtInAuthorization);
+        const disposeAuthorization = installChannelAuthorization(socket, transportOptions);
         const source = new MainPusherSource(
             socket,
             reportSendFailure,
