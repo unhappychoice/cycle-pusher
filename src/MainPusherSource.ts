@@ -799,23 +799,23 @@ interface ChannelState {
 interface MemberStream {
     stream: Stream<Member[]>;
     listeners: number;
-    entries?: Member[];
+    entries?: Member[] | undefined;
 }
 
 interface ChannelReceivers {
     channel: Channel;
     events: ChannelListeners;
     metadataEvents: ChannelListeners<EventWithMetadata>;
-    unbindGlobal?: () => void;
-    unbindOutbound?: () => void;
-    subscribing?: boolean;
-    pendingError?: {data: any};
+    unbindGlobal?: (() => void) | undefined;
+    unbindOutbound?: (() => void) | undefined;
+    subscribing?: boolean | undefined;
+    pendingError?: {data: any} | undefined;
 }
 
 interface EventListeners<T> {
     active: Set<Listener<T>>;
-    snapshot?: readonly Listener<T>[];
-    unbind?: () => void;
+    snapshot?: readonly Listener<T>[] | undefined;
+    unbind?: (() => void) | undefined;
 }
 
 type ChannelListeners<T = any> = Map<string, EventListeners<T>>;
