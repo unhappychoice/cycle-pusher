@@ -11,8 +11,15 @@ make sure the endpoint authorizes the actual channel name. If the component is
 isolated, that name includes its scope. For example, `private-chat` in scope
 `room` is authorized as `private-room.chat`.
 
-After fixing the authorization problem, call `select` again for the same
-channel to retry the subscription on the existing connection.
+If authorization fails synchronously before an error listener is attached, the
+first error listener can replay the buffered failure without starting another
+authorization attempt.
+
+After inspecting the error and fixing the authorization problem, call
+`sources.pusher.select(channelName, messageEventName)` to create a fresh message
+selector for the same channel. Call `.addListener({ next: handleMessage })` on
+the returned stream to retry authorization on the existing connection.
+Calling `select` alone only creates the stream.
 
 ## A presence roster has not emitted yet
 

@@ -88,7 +88,52 @@ require.cache[pusherModule].exports = FakePusher;
 const {makePusherDriver} = require("../dist");
 require.cache[pusherModule].exports = realPusher;
 
-const payload = {channelName: "room", eventName: "client-message", data: "outbound"};
+const payload = {channelName: "private-room", eventName: "client-message", data: "outbound"};
+
+test("channel reset selectors notify current listeners when subscriptions reset", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    t.after(() => source.dispose());
+    const {connectionEvents} = FakePusher.instances.at(-1);
+    const isolated = source.isolateSource(source, "room1");
+    const first = t.mock.fn();
+    const second = t.mock.fn();
+    const subscription = source.selectChannelResets().subscribe({next: first});
+
+    assert.equal(first.mock.callCount(), 0);
+    connectionEvents.emit("connecting");
+    assert.deepEqual(first.mock.calls.map(call => call.arguments), [[undefined]]);
+
+    isolated.selectChannelResets().addListener({next: second});
+    assert.equal(second.mock.callCount(), 0);
+    connectionEvents.emit("connected");
+    assert.equal(first.mock.callCount(), 1);
+    assert.equal(second.mock.callCount(), 0);
+
+    subscription.unsubscribe();
+    connectionEvents.emit("disconnected");
+    assert.equal(first.mock.callCount(), 1);
+    assert.deepEqual(second.mock.calls.map(call => call.arguments), [[undefined]]);
+});
+
+test("source disposal stops channel resets after a same-turn unsubscribe", t => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    t.after(() => source.dispose());
+    const {connectionEvents} = FakePusher.instances.at(-1);
+    const events = ["connecting", "disconnected"];
+    const initialCounts = events.map(event => connectionEvents.listenerCount(event));
+    const resets$ = source.selectChannelResets();
+    const subscription = resets$.subscribe({});
+    assert.deepEqual(events.map(event => connectionEvents.listenerCount(event)), initialCounts.map(count => count + 1));
+
+    subscription.unsubscribe();
+    source.dispose();
+
+    assert.deepEqual(events.map(event => connectionEvents.listenerCount(event)), [0, 0]);
+    const complete = t.mock.fn();
+    resets$.addListener({complete});
+    assert.equal(complete.mock.callCount(), 1);
+});
 
 test("source disposal completes connection state and removes its binding immediately", () => {
     for (const unsubscribeFirst of [false, true]) {
@@ -114,8 +159,8 @@ test("source disposal completes connection state and removes its binding immedia
 
 test("Cycle run disposes each Pusher client and its channel handlers", async () => {
     const makeMain = received => ({pusher}) => {
-        pusher.select("room", "message").addListener({next: data => received.push(data)});
-        pusher.select("room", "other");
+        pusher.select(payload.channelName, "message").addListener({next: data => received.push(data)});
+        pusher.select(payload.channelName, "other");
         pusher.select("second-room", "message");
         return {pusher: Stream.of(payload)};
     };
@@ -127,7 +172,7 @@ test("Cycle run disposes each Pusher client and its channel handlers", async () 
         await setImmediate();
         assert.equal(FakePusher.instances.length, 1, `run ${runNumber}`);
         const socket = FakePusher.instances.at(-1);
-        const room = socket.channel("room");
+        const room = socket.channel(payload.channelName);
         assert.deepEqual(room.triggered, [["client-message", "outbound"]]);
         assert.equal(room.handlers.size, 1);
         room.emit("message", "before disposal");
@@ -149,14 +194,14 @@ test("source disposal unsubscribes from the sink and is idempotent", async () =>
     const source = makePusherDriver("test-key", {cluster: "test"})(sink);
     const socket = FakePusher.instances.at(-1);
     const completed = [];
-    const messages = source.select("room", "message");
+    const messages = source.select(payload.channelName, "message");
     messages.addListener({complete: () => completed.push("message")});
-    source.select("room", "other").addListener({complete: () => completed.push("other")});
-    const delayed = source.select("room", "delayed");
+    source.select(payload.channelName, "other").addListener({complete: () => completed.push("other")});
+    const delayed = source.select(payload.channelName, "delayed");
     const delayedMembers = source.selectMembers("presence-room");
     const resets = source.isolateSource(source, "room1").selectChannelResets();
     resets.addListener({complete: () => completed.push("resets")});
-    const room = socket.channel("room");
+    const room = socket.channel(payload.channelName);
     const externalHandler = () => {};
     room.bind_global(externalHandler);
     sink.shamefullySendNext(payload);
@@ -262,10 +307,10 @@ test("disposal drops queued sends and completes send error selectors", t => {
     const sink = Stream.create();
     const source = makePusherDriver("test-key", {cluster: "test"})(sink);
     const socket = FakePusher.instances.at(-1);
-    source.select("room", "message").addListener({});
-    const room = socket.channel("room");
+    source.select(payload.channelName, "message").addListener({});
+    const room = socket.channel(payload.channelName);
     room.subscribed = false;
-    const errors = source.selectSendErrors("room");
+    const errors = source.selectSendErrors(payload.channelName);
     const completed = [];
     const failures = [];
     const observe = name => ({
@@ -277,7 +322,7 @@ test("disposal drops queued sends and completes send error selectors", t => {
     sink.shamefullySendNext(payload);
     source.dispose();
     errors.addListener(observe("restarted"));
-    source.selectSendErrors("room").addListener(observe("late"));
+    source.selectSendErrors(payload.channelName).addListener(observe("late"));
 
     room.subscribed = true;
     room.emit("pusher:subscription_succeeded");
