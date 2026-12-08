@@ -149,6 +149,65 @@ test("a late acknowledgement from a closed socket cannot complete a retry", (t) 
     assert.deepEqual(errors, [timeout, timeout]);
 });
 
+for (const resume of [false, true]) {
+    test(`an abandoned acknowledgement timeout keeps the socket open (${resume ? "resume" : "late acknowledgement"})`, (t) => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const mockTimeout = globalThis.setTimeout;
+        // xstream omits the delay when scheduling producer teardown.
+        t.mock.method(globalThis, "setTimeout", (callback, timeout = 0, ...args) =>
+            mockTimeout(callback, timeout, ...args));
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            channelAuthorization: {customHandler: (_, callback) => callback(null, {auth: "test"})},
+        })(Stream.empty());
+        t.after(() => source.dispose());
+        const pusher = Pusher.instances.at(-1);
+        const {connection} = pusher;
+        const connect = t.mock.method(pusher, "connect", () => connection.updateState("connecting"));
+        const initial = completeHandshake(t, connection, "123.456");
+        const acknowledge = channel =>
+            initial.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+        const messages = t.mock.fn();
+        source.select("working", "message").addListener({next: messages});
+        acknowledge("working");
+
+        const channel = "private-abandoned";
+        const subscription = source.select(channel, "message").subscribe({});
+        assert.equal(initial.send_event.mock.calls[1].arguments[0], "pusher:subscribe");
+        subscription.unsubscribe();
+        t.mock.timers.tick(0);
+        const abandoned = pusher.channel(channel);
+        assert.equal(abandoned.subscriptionPending, true);
+        assert.equal(abandoned.subscriptionCancelled, true);
+
+        t.mock.timers.tick(10_000);
+        assert.equal(initial.close.mock.callCount(), 0);
+        assert.equal(connect.mock.callCount(), 0);
+        assert.equal(connection.state, "connected");
+        assert.equal(pusher.channel("working").subscribed, true);
+        initial.emit("message", {channel: "working", event: "message", data: "still connected"});
+        assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["still connected"]]);
+
+        if (resume) {
+            source.select(channel, "message").addListener({});
+            assert.equal(pusher.channel(channel), abandoned);
+            assert.equal(abandoned.subscriptionCancelled, false);
+            assert.equal(initial.send_event.mock.callCount(), 2);
+            t.mock.timers.tick(10_000);
+            assert.equal(initial.close.mock.callCount(), 1);
+            assert.equal(connect.mock.callCount(), 1);
+        } else {
+            acknowledge(channel);
+            assert.equal(pusher.channel(channel), undefined);
+            assert.deepEqual(initial.send_event.mock.calls[2].arguments, [
+                "pusher:unsubscribe", {channel}, undefined,
+            ]);
+            assert.equal(initial.close.mock.callCount(), 0);
+        }
+    });
+}
+
 function completeHandshake(t, connection, id) {
     const transport = new EventEmitter();
     Object.assign(transport, {
@@ -161,6 +220,56 @@ function completeHandshake(t, connection, id) {
     });
     connection.handshakeCallbacks.connected({connection: transport, activityTimeout: 120_000});
     return transport;
+}
+
+for (const outcome of ["success", "close"]) {
+    test(`concurrent authorizations share one transport listener through ${outcome}`, (t) => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const requests = mockAuthorizationRequests(t);
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const source = makePusherDriver("test-key", {cluster: "test"})(Stream.empty());
+        t.after(() => source.dispose());
+        const pusher = Pusher.instances.at(-1);
+        const {connection} = pusher;
+        const transport = new EventEmitter();
+        transport.bind = t.mock.fn(transport.on);
+        transport.unbind = t.mock.fn(transport.off);
+        transport.close = () => transport.emit("closed");
+        connection.state = "connected";
+        connection.socket_id = "123.456";
+        connection.connection = transport;
+        const sendEvent = t.mock.method(pusher, "send_event", () => true);
+        const channels = ["private-first", "private-second", "private-third"];
+        channels.forEach(channel =>
+            source.select(channel, "pusher:subscription_error").addListener({next: assert.fail})
+        );
+
+        assert.equal(requests.length, channels.length);
+        assert.equal(transport.bind.mock.callCount(), 1);
+        assert.equal(transport.listenerCount("closed"), 1);
+        const finish = xhr => finishAuthorization(xhr, {auth: "test-key:signature"});
+        if (outcome === "success") {
+            requests.slice(0, -1).forEach(finish);
+            assert.equal(transport.unbind.mock.callCount(), 0);
+            assert.equal(transport.listenerCount("closed"), 1);
+            finish(requests.at(-1));
+            channels.forEach(channel =>
+                connection.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}})
+            );
+        } else {
+            transport.close();
+            transport.close();
+            requests.forEach(finish);
+        }
+
+        assert.equal(transport.listenerCount("closed"), 0);
+        assert.equal(transport.unbind.mock.callCount(), 1);
+        assert.deepEqual(transport.unbind.mock.calls[0].arguments, transport.bind.mock.calls[0].arguments);
+        t.mock.timers.tick(10_000);
+        requests.forEach(xhr => assert.equal(xhr.abort.mock.callCount(), outcome === "close" ? 1 : 0));
+        assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments[1].channel),
+            outcome === "success" ? channels : []);
+    });
 }
 
 for (const event of ["dispose", "connecting", "disconnected", "closed"]) {
@@ -428,6 +537,11 @@ test("legacy AJAX authorization forwards the endpoint, parameters, and headers",
 });
 
 const authorizationCanary = "test-key:authorization-response-canary";
+const endpointCanary = "authorization-endpoint-canary";
+
+test("failed AJAX authorization hides the endpoint URL from subscription errors and SDK logs", t => {
+    assertAjaxAuthorizationRetry(t, "", /^Channel authorization request failed with HTTP status 403$/, 403);
+});
 
 test("malformed AJAX authorization hides the response body and allows a retry on the same connection", t => {
     assertAjaxAuthorizationRetry(
@@ -446,7 +560,7 @@ test("malformed AJAX authorization hides the response body and allows a retry on
 
 function assertAjaxAuthorizationRetry(t, responseText, message, status) {
     const channel = "private-chat";
-    const endpoint = "/test/channel-auth";
+    const endpoint = `/test/channel-auth?signature=${endpointCanary}`;
     const logs = [];
     const requests = [];
     const previousLog = Pusher.log;
@@ -474,13 +588,14 @@ function assertAjaxAuthorizationRetry(t, responseText, message, status) {
 
     assert.equal(requests.length, 1);
     assert.deepEqual(requests[0].open.mock.calls[0].arguments, ["POST", endpoint, true]);
-    Object.assign(requests[0], {readyState: 4, status: 200, responseText});
+    Object.assign(requests[0], {readyState: 4, status: status ?? 200, responseText});
     requests[0].onreadystatechange();
     assert.equal(errors.length, 1);
     assert.equal(errors[0].type, "AuthError");
     assert.equal(errors[0].status, status);
     assert.match(errors[0].error, message);
     assert.equal(JSON.stringify(errors).includes(authorizationCanary), false);
+    assert.equal(JSON.stringify(errors).includes(endpointCanary), false);
     assert.ok(logs.some(message => message.includes(errors[0].error)));
     assert.equal(sendEvent.mock.callCount(), 0);
 
@@ -501,6 +616,7 @@ function assertAjaxAuthorizationRetry(t, responseText, message, status) {
     assert.deepEqual(messages, [data]);
     assert.equal(errors.length, 1);
     assert.equal(logs.some(message => message.includes(authorizationCanary)), false);
+    assert.equal(logs.some(message => message.includes(endpointCanary)), false);
 }
 
 test("invalid encrypted AJAX authorization reports one subscription error and allows a retry", async (t) => {

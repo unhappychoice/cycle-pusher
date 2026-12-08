@@ -381,6 +381,46 @@ test("outbound use retains the channel after receive teardown", async () => {
     await flushStops();
 });
 
+test("rejects public client events without retaining the channel and sends on authorized channels", async t => {
+    const connect = t.mock.method(Pusher.prototype, "connect", () => {});
+    const outgoing$ = Stream.create();
+    const source = makePusherDriver("test", {
+        cluster: "mt1",
+        channelAuthorization: {
+            customHandler: (_, callback) => callback(null, {auth: "test", channel_data: JSON.stringify({user_id: "alice"})})
+        }
+    })(outgoing$);
+    t.after(() => source.dispose());
+    const pusher = connect.mock.calls[0].this;
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    pusher.connection.state = "connected";
+
+    for (const channelName of ["room", "cache-room", "private-room", "presence-room"]) {
+        const receiver = listen(source.select(channelName, "message"));
+        const errors = listen(source.selectSendErrors(channelName));
+        const channel = pusher.channel(channelName);
+        channel.handleEvent({
+            event: "pusher_internal:subscription_succeeded",
+            data: {presence: {hash: {}, count: 0}}
+        });
+        assert.equal(channel.subscribed, true);
+
+        const payload = {channelName, eventName: "client-message", data: {}};
+        const callsBeforeSend = sendEvent.mock.callCount();
+        outgoing$.shamefullySendNext(payload);
+
+        const isPublic = channelName === "room" || channelName === "cache-room";
+        assert.deepEqual(errors.values, isPublic ? [{payload, reason: "public-channel"}] : []);
+        assert.deepEqual(sendEvent.mock.calls.slice(callsBeforeSend).map(call => call.arguments),
+            isPublic ? [] : [[payload.eventName, payload.data, channelName]]);
+
+        receiver.stop();
+        await flushStops();
+        assert.equal(pusher.channel(channelName), isPublic ? undefined : channel);
+        errors.stop();
+    }
+});
+
 test("releasing visited rooms removes their subscriptions without disconnecting the driver", async t => {
     const connect = t.mock.method(Pusher.prototype, "connect", () => {});
     const outgoing$ = Stream.create();
@@ -438,6 +478,39 @@ test("releasing an isolated channel keeps its active selector receiving until te
     await flushStops();
     assert.equal(pusher.channel(channelName), undefined);
     source.dispose();
+});
+
+test("a dotted release name cannot remove nested outbound retention", async t => {
+    const connect = t.mock.method(Pusher.prototype, "connect", () => {});
+    const outgoing$ = Stream.create();
+    const source = makePusherDriver("test", {
+        cluster: "mt1",
+        channelAuthorization: {customHandler: (_, callback) => callback(null, {auth: "test"})}
+    })(outgoing$);
+    t.after(() => source.dispose());
+    const pusher = connect.mock.calls[0].this;
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    pusher.connection.state = "connected";
+
+    const team = source.isolateSource(source, "team");
+    const chat = team.isolateSource(team, "chat");
+    const channelName = "private-team.chat.messages";
+    const receiver = listen(chat.select("private-messages", "pusher:subscription_succeeded"));
+    const channel = pusher.channel(channelName);
+    channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+    outgoing$.shamefullySendNext({channelName, eventName: "client-message", data: "hello"});
+    assert.deepEqual(sendEvent.mock.calls.at(-1).arguments, ["client-message", "hello", channelName]);
+
+    receiver.stop();
+    await flushStops();
+    assert.equal(pusher.channel(channelName), channel);
+    assert.throws(() => team.releaseOutboundChannel("private-chat.messages"),
+        /Pusher isolation base channel names must not contain dots/);
+    assert.equal(pusher.channel(channelName), channel);
+
+    chat.releaseOutboundChannel("private-messages");
+    assert.equal(pusher.channel(channelName), undefined);
+    assert.deepEqual(sendEvent.mock.calls.at(-1).arguments, ["pusher:unsubscribe", {channel: channelName}]);
 });
 
 test("outbound-only channels have no receive binding and presence listeners get the current snapshot", {timeout: 1000}, async t => {

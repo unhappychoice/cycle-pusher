@@ -80,6 +80,7 @@ export interface SendError {
     payload: PayloadInput;
     reason:
         | "channel-not-registered"
+        | "public-channel"
         | "connection-unavailable"
         | "subscription-error"
         | "queue-overflow"
@@ -154,6 +155,7 @@ Add `<button id="send" disabled>Send message</button>` to the page and run this 
 ```typescript
 import {run} from "@cycle/run";
 import {makePusherDriver, type PusherSource} from "cycle-pusher";
+import Stream from "xstream";
 import fromEvent from "xstream/extra/fromEvent";
 
 const channelName = "private-channel1";
@@ -164,11 +166,15 @@ function main(sources: {pusher: PusherSource}) {
     sources.pusher.select(channelName, eventName)
         .addListener({next: data => console.log("Received", data)});
 
-    const payload$ = sources.pusher.select(channelName, "pusher:subscription_succeeded")
-        .take(1)
-        .map(() => {
-            sendButton.disabled = false;
-            return fromEvent(sendButton, "click");
+    const ready$ = Stream.merge(
+        sources.pusher.selectChannelResets().mapTo(false),
+        sources.pusher.select(channelName, "pusher:subscription_succeeded").mapTo(true)
+    ).startWith(false);
+
+    const payload$ = ready$
+        .map(ready => {
+            sendButton.disabled = !ready;
+            return ready ? fromEvent(sendButton, "click") : Stream.never();
         })
         .flatten()
         .mapTo({channelName, eventName, data: {key: "value"}});
@@ -189,7 +195,9 @@ run(main, {
 ```
 
 Open the page in two tabs with access to the channel. Wait for **Send message**
-to become enabled in both tabs, then click it in one tab.
+to become enabled in both tabs, then click it in one tab. If the connection resets
+its channel subscriptions, the button stays disabled and clicks are ignored until
+the channel subscribes successfully again.
 The other tab displays `{"key":"value"}` in the bundled example, or logs the payload
 to the console with the snippet above. The sending connection does not receive its own event.
 
@@ -228,6 +236,7 @@ Invalid event names are reported through the optional `onSendFailure` callback.
 | Reason | When it occurs |
 | --- | --- |
 | `channel-not-registered` | The target channel has not been registered. |
+| `public-channel` | The target is a registered public channel. The driver rejects the send before queueing it. |
 | `subscription-error` | The channel subscription failed or confirmation did not arrive before the queued sends timed out. Each queued send for that channel emits a failure. |
 | `queue-overflow` | The driver already holds 1,000 pending sends across all channels. |
 | `connection-unavailable` | Pusher entered or is in the `unavailable`, `failed`, or `disconnected` state. Each queued send emits a failure. |
@@ -387,7 +396,8 @@ Nested isolation stacks the scopes from the outside in (`outer.inner.messages`).
 must be strings without dots. A scope such as `team.chat` throws when applied to a source or sink.
 Use nested scopes `team` and `chat` to produce `team.chat.messages`.
 
-Base channel names passed to isolated selectors and sinks must also be free of dots.
+Base channel names passed to isolated selectors, sinks, and `releaseOutboundChannel`
+must also be free of dots.
 For example, under `team`, selecting `private-chat.messages` throws before subscribing,
 and sending to it errors the isolated sink before the payload is forwarded. To use
 the physical channel `private-team.chat.messages`, authorize that exact name at
@@ -446,9 +456,17 @@ the development server, run `npm run build` from `example` after completing the 
 
 ### Tests
 
-With Node.js 24 and dependencies installed via `npm ci`, run `npm test` to build the library,
-run the test suite, and print coverage. The suite requires 100% line coverage
-for the compiled library.
+From the repository root, use Node.js 24 to install both sets of dependencies and run the full suite:
+
+```sh
+npm ci
+npm --prefix example ci
+npm run test:all
+```
+
+`npm run test:all` builds the library, runs its tests with coverage, and runs the
+bundled example tests. Run `npm test` for the library suite alone. It requires
+100% line coverage for the compiled library.
 
 See the [architecture guide](./docs/architecture.md) for an overview of the driver
 and where to start reading the source.

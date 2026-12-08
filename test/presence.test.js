@@ -631,3 +631,37 @@ test("editing member info from a metadata selector leaves the later roster intac
     assert.deepEqual(events, [{data: {id: "ada", info: {profile: {name: "Edited"}}}, metadata: {}}]);
     assert.deepEqual(readRoster(source), [{id: "ada", info: {profile: {name: "Ada"}}}]);
 });
+
+test("incremental presence updates preserve the roster prototype and selector subscriptions", t => {
+    const {source, channel, send} = presence(t);
+    t.after(() => source.dispose());
+    const roster = observe(source.selectMembers(room));
+    const added = observe(source.selectMemberAdded(room));
+    const removed = observe(source.selectMemberRemoved(room));
+    const withMetadata = observe(source.selectWithMetadata(room, MEMBER_ADDED));
+
+    const hash = {};
+    send("subscription_succeeded", {presence: {hash, count: 0}});
+    const prototype = Object.getPrototypeOf(hash);
+    channel.emit(MEMBER_ADDED, null);
+    channel.emit(MEMBER_REMOVED, {info: "Missing ID"});
+    assert.deepEqual(added.values, []);
+    assert.deepEqual(removed.values, []);
+    assert.deepEqual(withMetadata.values, []);
+
+    const member = {id: "__proto__", info: {name: "Ada"}};
+    send("member_added", {user_id: member.id, user_info: member.info});
+    assert.equal(Object.getPrototypeOf(channel.members.members), prototype);
+    assert.equal(Object.hasOwn(channel.members.members, member.id), true);
+    assert.equal(channel.members.count, 1);
+    assert.deepEqual(roster.values.at(-1), [member]);
+    assert.deepEqual(added.values, [member]);
+    assert.deepEqual(withMetadata.values, [{data: member, metadata: {}}]);
+
+    send("member_removed", {user_id: member.id});
+    assert.equal(Object.getPrototypeOf(channel.members.members), prototype);
+    assert.equal(Object.hasOwn(channel.members.members, member.id), false);
+    assert.equal(channel.members.count, 0);
+    assert.deepEqual(roster.values.at(-1), []);
+    assert.deepEqual(removed.values, [member]);
+});

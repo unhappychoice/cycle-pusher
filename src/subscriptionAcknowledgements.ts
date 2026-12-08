@@ -6,6 +6,7 @@ export const SUBSCRIPTION_ERROR = "pusher:subscription_error";
 export class SubscriptionAcknowledgements {
     private watched = new WeakSet<Channel>();
     private timers = new Map<Channel, ReturnType<typeof setTimeout>>();
+    private expiredWhileCancelled = new WeakSet<Channel>();
 
     constructor(private expire: (channel: Channel) => void) {}
 
@@ -28,9 +29,14 @@ export class SubscriptionAcknowledgements {
         };
     }
 
+    public resume(channel: Channel): void {
+        if (this.expiredWhileCancelled.delete(channel) && channel.subscriptionPending) this.start(channel);
+    }
+
     public reset(): void {
         this.timers.forEach(timer => clearTimeout(timer));
         this.timers.clear();
+        this.expiredWhileCancelled = new WeakSet<Channel>();
     }
 
     private start(channel: Channel): void {
@@ -40,6 +46,11 @@ export class SubscriptionAcknowledgements {
             const {pusher} = channel;
             if (!channel.subscriptionPending || pusher.channel(channel.name) !== channel) return;
 
+            if (channel.subscriptionCancelled) {
+                // Keep the pending channel registered so Pusher can handle a late acknowledgement.
+                this.expiredWhileCancelled.add(channel);
+                return;
+            }
             this.expire(channel);
         }, ACKNOWLEDGEMENT_TIMEOUT_MS);
         this.timers.set(channel, timer);
@@ -48,5 +59,6 @@ export class SubscriptionAcknowledgements {
     private stop(channel: Channel): void {
         clearTimeout(this.timers.get(channel));
         this.timers.delete(channel);
+        this.expiredWhileCancelled.delete(channel);
     }
 }
