@@ -82,6 +82,27 @@ test("reports Pusher trigger failures and processes later payloads", ({mock}) =>
     ]);
 });
 
+test("isolates the send failure callback from stream listener mutations", t => {
+    const {failures, sink, source} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const rejected = {...valid, eventName: "client-reject"};
+    const expected = {payload: {...rejected}, reason: "trigger-rejected"};
+    const callbackCounts = [];
+    source.selectSendErrors(rejected.channelName).addListener({
+        next: error => {
+            callbackCounts.push(failures.length);
+            error.reason = "subscription-error";
+            error.payload.channelName = "private-other";
+        }
+    });
+
+    sink.shamefullySendNext(rejected);
+
+    assert.deepEqual(callbackCounts, [0]);
+    assert.deepEqual(failures, [expected]);
+    assert.equal(failures[0].payload.data, rejected.data);
+});
+
 test("unsubscribes channels whose only send failed after the last listener leaves", async t => {
     for (const eventName of ["client-reject", "client-error"]) {
         await t.test(eventName, async ({mock}) => {

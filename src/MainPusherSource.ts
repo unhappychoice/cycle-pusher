@@ -294,8 +294,9 @@ export class MainPusherSource implements PusherSource {
 
         this.reportingSendError = true;
         try {
+            const failure = this.createSendFailure(error);
             this.emitSendError(error);
-            this.reportSendFailure(error);
+            if (failure) this.onSendFailure?.(failure);
         } finally {
             this.reportingSendError = false;
         }
@@ -399,17 +400,16 @@ export class MainPusherSource implements PusherSource {
         this.releaseReceiveChannel(channelName);
     }
 
-    private reportSendFailure({payload, reason, cause}: SendError): void {
+    private createSendFailure({payload, reason, cause}: SendError): SendFailure | undefined {
         switch (reason) {
             case "channel-not-registered":
-                this.onSendFailure?.({payload, reason: "channel-not-found"});
-                break;
+                return {payload: {...payload}, reason: "channel-not-found"};
             case "trigger-rejected":
-                this.onSendFailure?.({payload, reason});
-                break;
+                return {payload: {...payload}, reason};
             case "trigger-error":
-                this.onSendFailure?.({payload, reason, error: cause});
-                break;
+                return {payload: {...payload}, reason, error: cause};
+            default:
+                return undefined;
         }
     }
 
