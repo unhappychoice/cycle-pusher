@@ -239,11 +239,15 @@ const authorizeAjax = (
 };
 
 const sanitizeAjaxError = (error: Parameters<AuthorizationCallback>[0]): typeof error => {
-    // Pusher's AJAX authorizer only reports an error with status 200 when JSON parsing fails.
-    if (!error || !("status" in error) || error.status !== 200) return error;
+    if (!error || !("status" in error) || typeof error.status !== "number") return error;
+    const {status} = error;
+    const message =
+        status === 200
+            ? "JSON returned from channel-authorization endpoint was invalid"
+            : `Channel authorization request failed with HTTP status ${status}`;
     // Pusher checks its internal HTTPAuthError class before including the status in the event.
     const HTTPAuthError = error.constructor as new (status: number, message: string) => Error;
-    return new HTTPAuthError(error.status, "JSON returned from channel-authorization endpoint was invalid");
+    return new HTTPAuthError(status, message);
 };
 
 const paramEntries = (params?: Record<string, string>): [string, string | undefined][] => {
