@@ -47,7 +47,10 @@ payloads until the connection and channel subscription are ready. Use a
 `client-` event name on an authorized private or presence channel with Client
 Events enabled.
 
-Use `selectSendErrors(channelName)` to observe failures for that channel,
+Sends to registered public channels are rejected before queueing and emit a
+`public-channel` error through `selectSendErrors(channelName)`.
+
+Use that selector to observe other failures for the channel,
 including authorization failures, subscription confirmation timeouts, and connection failures. See
 [Client events](../README.md#client-events) for the error reasons and queue behavior.
 

@@ -258,11 +258,12 @@ test("observes subscription results for a registered channel without a receive s
     const {sink, source, sent} = setupDriver(t.mock);
     t.after(() => source.dispose());
     const socket = Pusher.instances.at(-1);
-    const channel = socket.subscribe("outbound");
+    socket.config.channelAuthorizer = (_, callback) => callback(null, {auth: "test"});
+    const channel = socket.subscribe("private-outbound");
     const payload = {...valid, channelName: channel.name};
 
     sink.shamefullySendNext(payload);
-    assert.deepEqual(sent, [["pusher:subscribe", {auth: "", channel: channel.name, channel_data: undefined}]]);
+    assert.deepEqual(sent, [["pusher:subscribe", {auth: "test", channel: channel.name, channel_data: undefined}]]);
 
     channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
     assert.deepEqual(sent.at(-1), [payload.eventName, payload.data, channel.name]);

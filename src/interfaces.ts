@@ -50,6 +50,7 @@ export interface SendError {
     payload: PayloadInput;
     reason:
         | "channel-not-registered"
+        | "public-channel"
         | "connection-unavailable"
         | "subscription-error"
         | "trigger-rejected"
