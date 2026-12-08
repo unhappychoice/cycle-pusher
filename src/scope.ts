@@ -36,7 +36,7 @@ export const scopePayload = (scope: string) => {
         if (scopedPayloadNames.get(payload) !== channelName) {
             validateBaseChannelName(channelName);
         }
-        const result = {...payload, channelName: scoped(channelName)};
+        const result = {channelName: scoped(channelName), eventName: payload.eventName, data: payload.data};
         scopedPayloadNames.set(result, result.channelName);
         return result;
     };

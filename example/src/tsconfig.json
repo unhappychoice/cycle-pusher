@@ -2,6 +2,8 @@
   "compilerOptions": {
     "module": "commonjs",
     "target": "ES6",
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
     "noUncheckedIndexedAccess": true,
     "jsx": "react",
     "importHelpers": true,

@@ -28,5 +28,7 @@ jobs:
         working-directory: example
       - run: npm run typecheck
         working-directory: example
+      - run: npm run build
+        working-directory: example
       - run: npm test
         working-directory: example
