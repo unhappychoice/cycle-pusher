@@ -80,6 +80,7 @@ export interface SendError {
     payload: PayloadInput;
     reason:
         | "channel-not-registered"
+        | "public-channel"
         | "connection-unavailable"
         | "subscription-error"
         | "trigger-rejected"
@@ -222,6 +223,7 @@ Invalid event names are reported through the optional `onSendFailure` callback.
 | Reason | When it occurs |
 | --- | --- |
 | `channel-not-registered` | The target channel has not been registered. |
+| `public-channel` | The target is a registered public channel. The driver rejects the send before queueing it. |
 | `subscription-error` | The channel subscription failed or confirmation did not arrive before the queued sends timed out. Each queued send for that channel emits a failure. |
 | `connection-unavailable` | Pusher entered or is in the `unavailable`, `failed`, or `disconnected` state. Each queued send emits a failure. |
 | `trigger-rejected` | Pusher returned `false` when the driver attempted the send. |

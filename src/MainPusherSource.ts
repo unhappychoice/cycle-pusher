@@ -171,9 +171,13 @@ export class MainPusherSource implements PusherSource {
         if (this.disposed) return;
         const payload = {...input};
         const channel = this.pusher.channel(payload.channelName);
-        const queued = this.pending.get(payload.channelName);
         if (!channel || channel.subscriptionCancelled || typeof channel.trigger !== "function") {
             this.report({payload, reason: "channel-not-registered"});
+        } else if (
+            !payload.channelName.startsWith("private-") &&
+            !payload.channelName.startsWith("presence-")
+        ) {
+            this.report({payload, reason: "public-channel"});
         } else if (this.connectionUnavailable()) {
             this.report({payload, reason: "connection-unavailable", cause: this.pusher.connection.state});
         } else if (
@@ -184,6 +188,7 @@ export class MainPusherSource implements PusherSource {
         ) {
             this.report({payload, reason: "subscription-error"});
         } else {
+            const queued = this.pending.get(payload.channelName);
             if (queued) queued.push(payload);
             else this.pending.set(payload.channelName, [payload]);
             const receiver = this.getReceiver(payload.channelName, channel);
