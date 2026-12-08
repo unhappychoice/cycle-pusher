@@ -116,6 +116,25 @@ test("channel reset selectors notify current listeners when subscriptions reset"
     assert.deepEqual(second.mock.calls.map(call => call.arguments), [[undefined]]);
 });
 
+test("source disposal stops channel resets after a same-turn unsubscribe", t => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    t.after(() => source.dispose());
+    const {connectionEvents} = FakePusher.instances.at(-1);
+    const events = ["connecting", "disconnected"];
+    const initialCounts = events.map(event => connectionEvents.listenerCount(event));
+    const resets$ = source.selectChannelResets();
+    const subscription = resets$.subscribe({});
+    assert.deepEqual(events.map(event => connectionEvents.listenerCount(event)), initialCounts.map(count => count + 1));
+
+    subscription.unsubscribe();
+    source.dispose();
+
+    assert.deepEqual(events.map(event => connectionEvents.listenerCount(event)), [0, 0]);
+    const complete = t.mock.fn();
+    resets$.addListener({complete});
+    assert.equal(complete.mock.callCount(), 1);
+});
+
 test("source disposal completes connection state and removes its binding immediately", () => {
     for (const unsubscribeFirst of [false, true]) {
         const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
