@@ -5,6 +5,8 @@ type AjaxTransport = ReturnType<typeof Pusher.Runtime.getAuthorizers>["ajax"];
 type AjaxOptions = Parameters<AjaxTransport>[2];
 type AuthorizationRequest = {abort(): void};
 type AuthorizationCallback = Parameters<ChannelAuthorizer>[1];
+type AuthorizationTransport = Pusher["connection"]["connection"];
+type PendingAuthorizations = {cancellations: Set<() => void>; close: () => void};
 
 const AUTHORIZATION_TIMEOUT_MS = 10_000;
 const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
@@ -41,20 +43,28 @@ export const resolveChannelAuthorization = (options: Options) => {
 
 export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOptions): (() => void) => {
     const {channelAuthorizer} = socket.config;
-    const pending = new Set<() => void>();
-    const reset = () => [...pending].forEach(cancel => cancel());
+    const pending = new Map<AuthorizationTransport, PendingAuthorizations>();
+    const reset = () =>
+        Array.from(pending.values(), ({cancellations}) => [...cancellations]).forEach(cancellations =>
+            cancellations.forEach(cancel => cancel())
+        );
     const {connection} = socket;
     connection.bind("connecting", reset);
     connection.bind("disconnected", reset);
 
     socket.config.channelAuthorizer = (params, callback) => {
         const transport = connection.connection;
+        const group = pending.get(transport) ?? createPendingAuthorizations();
+        const {cancellations, close} = group;
         let abortRequested = false;
         let request: AuthorizationRequest | undefined;
         const settle = () => {
-            if (!pending.delete(cancel)) return false;
+            if (!cancellations.delete(cancel)) return false;
             clearTimeout(timer);
-            transport?.unbind("closed", cancel);
+            if (cancellations.size === 0) {
+                pending.delete(transport);
+                transport?.unbind("closed", close);
+            }
             return true;
         };
         const abort = () => {
@@ -78,8 +88,11 @@ export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOp
             }
         }, AUTHORIZATION_TIMEOUT_MS);
 
-        pending.add(cancel);
-        transport?.bind("closed", cancel);
+        cancellations.add(cancel);
+        if (cancellations.size === 1) {
+            pending.set(transport, group);
+            transport?.bind("closed", close);
+        }
         const onResult: AuthorizationCallback = (error, data) => {
             if (!settle()) return;
             if (!error && params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)) {
@@ -118,6 +131,11 @@ export const installChannelAuthorization = (socket: Pusher, ajaxOptions?: AjaxOp
         connection.unbind("disconnected", reset);
         reset();
     };
+};
+
+const createPendingAuthorizations = (): PendingAuthorizations => {
+    const cancellations = new Set<() => void>();
+    return {cancellations, close: () => [...cancellations].forEach(cancel => cancel())};
 };
 
 const toAuthorizationError = (error: unknown): Error => {
