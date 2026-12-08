@@ -480,6 +480,39 @@ test("releasing an isolated channel keeps its active selector receiving until te
     source.dispose();
 });
 
+test("a dotted release name cannot remove nested outbound retention", async t => {
+    const connect = t.mock.method(Pusher.prototype, "connect", () => {});
+    const outgoing$ = Stream.create();
+    const source = makePusherDriver("test", {
+        cluster: "mt1",
+        channelAuthorization: {customHandler: (_, callback) => callback(null, {auth: "test"})}
+    })(outgoing$);
+    t.after(() => source.dispose());
+    const pusher = connect.mock.calls[0].this;
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    pusher.connection.state = "connected";
+
+    const team = source.isolateSource(source, "team");
+    const chat = team.isolateSource(team, "chat");
+    const channelName = "private-team.chat.messages";
+    const receiver = listen(chat.select("private-messages", "pusher:subscription_succeeded"));
+    const channel = pusher.channel(channelName);
+    channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+    outgoing$.shamefullySendNext({channelName, eventName: "client-message", data: "hello"});
+    assert.deepEqual(sendEvent.mock.calls.at(-1).arguments, ["client-message", "hello", channelName]);
+
+    receiver.stop();
+    await flushStops();
+    assert.equal(pusher.channel(channelName), channel);
+    assert.throws(() => team.releaseOutboundChannel("private-chat.messages"),
+        /Pusher isolation base channel names must not contain dots/);
+    assert.equal(pusher.channel(channelName), channel);
+
+    chat.releaseOutboundChannel("private-messages");
+    assert.equal(pusher.channel(channelName), undefined);
+    assert.deepEqual(sendEvent.mock.calls.at(-1).arguments, ["pusher:unsubscribe", {channel: channelName}]);
+});
+
 test("outbound-only channels have no receive binding and presence listeners get the current snapshot", {timeout: 1000}, async t => {
     const pusher = createPusher();
     const source = new MainPusherSource(pusher);

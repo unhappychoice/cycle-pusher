@@ -66,7 +66,7 @@ class ScopedPusherSource implements PusherSource {
     }
 
     public releaseOutboundChannel(channelName: string): void {
-        this.source.releaseOutboundChannel(this.scoped(channelName));
+        this.source.releaseOutboundChannel(this.resolveChannelName(channelName));
     }
 
     public isolateSink(sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput> {
