@@ -17,8 +17,14 @@ npm --prefix example ci
 ```
 
 In [`example/src/index.ts`](../example/src/index.ts), replace `YOUR_APP_KEY`
-and `YOUR_APP_CLUSTER` with the values from your app's **App Keys** tab, and
-set `channelAuthorization.endpoint` to your authorization endpoint.
+and `YOUR_APP_CLUSTER` with the values from your app's **App Keys** tab. The
+example development server serves the page and bundle only. The placeholder
+`/pusher/auth` resolves against that server, so set `channelAuthorization.endpoint`
+to the full URL of your running authorization endpoint, such as
+`http://127.0.0.1:3000/pusher/auth`. For a cross-origin endpoint, configure CORS
+on the authorization server to allow POST requests from the example page's
+origin (`http://127.0.0.1:4444` by default).
+
 Start the development server from the repository root:
 
 ```sh
