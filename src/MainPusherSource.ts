@@ -101,8 +101,9 @@ export class MainPusherSource implements PusherSource {
         memberStreams.clear();
         outboundChannels.clear();
         this.pusher.allChannels().forEach(channel => cancelledChannels.get(channel)?.());
-        this.channelResets$.shamefullySendComplete();
         // Cancel xstream's deferred stop if the last listener just unsubscribed.
+        this.channelResets$.addListener({});
+        this.channelResets$.shamefullySendComplete();
         this.connectionState$.addListener({});
         this.connectionState$.shamefullySendComplete();
         this.releaseNetworkCallbacks?.();
