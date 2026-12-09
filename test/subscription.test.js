@@ -149,8 +149,8 @@ test("a late acknowledgement from a closed socket cannot complete a retry", (t) 
     assert.deepEqual(errors, [timeout, timeout]);
 });
 
-for (const resume of [false, true]) {
-    test(`an abandoned acknowledgement timeout keeps the socket open (${resume ? "resume" : "late acknowledgement"})`, (t) => {
+for (const outcome of ["resume", "late acknowledgement", "churn"]) {
+    test(`an abandoned acknowledgement timeout keeps the socket open (${outcome})`, (t) => {
         t.mock.timers.enable({apis: ["setTimeout"]});
         const mockTimeout = globalThis.setTimeout;
         // xstream omits the delay when scheduling producer teardown.
@@ -189,7 +189,7 @@ for (const resume of [false, true]) {
         initial.emit("message", {channel: "working", event: "message", data: "still connected"});
         assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["still connected"]]);
 
-        if (resume) {
+        if (outcome === "resume") {
             source.select(channel, "message").addListener({});
             assert.equal(pusher.channel(channel), abandoned);
             assert.equal(abandoned.subscriptionCancelled, false);
@@ -197,13 +197,48 @@ for (const resume of [false, true]) {
             t.mock.timers.tick(10_000);
             assert.equal(initial.close.mock.callCount(), 1);
             assert.equal(connect.mock.callCount(), 1);
-        } else {
+        } else if (outcome === "late acknowledgement") {
             acknowledge(channel);
             assert.equal(pusher.channel(channel), undefined);
             assert.deepEqual(initial.send_event.mock.calls[2].arguments, [
                 "pusher:unsubscribe", {channel}, undefined,
             ]);
             assert.equal(initial.close.mock.callCount(), 0);
+        } else {
+            const abandon = name => {
+                const subscription = source.select(name, "message").subscribe({});
+                subscription.unsubscribe();
+                t.mock.timers.tick(0);
+            };
+            abandon("private-acknowledged");
+            acknowledge("private-acknowledged");
+            assert.equal(pusher.channel("private-acknowledged"), undefined);
+
+            // Include the first expired channel in the batch that fills the socket's budget.
+            Array.from({length: 30}, (_, index) => abandon(`private-room-${index}`));
+            t.mock.timers.tick(10_000);
+            assert.equal(initial.close.mock.callCount(), 0);
+            assert.equal(pusher.allChannels().length, 32);
+
+            abandon("private-room-30");
+            t.mock.timers.tick(10_000);
+            assert.deepEqual(pusher.allChannels().map(({name}) => name), ["working"]);
+            assert.equal(initial.close.mock.callCount(), 1);
+            assert.equal(connect.mock.callCount(), 1);
+
+            const successes = t.mock.fn();
+            source.select(channel, "pusher:subscription_succeeded").addListener({next: successes});
+            const replacement = completeHandshake(t, connection, "789.012");
+            const acknowledgement = {channel, event: "pusher_internal:subscription_succeeded", data: {}};
+            initial.emit("message", acknowledgement);
+            assert.equal(successes.mock.callCount(), 0);
+            assert.equal(pusher.channel(channel).subscriptionPending, true);
+            replacement.emit("message", acknowledgement);
+            replacement.emit("message", {...acknowledgement, channel: "working"});
+            replacement.emit("message", {channel: "working", event: "message", data: "reconnected"});
+            assert.equal(successes.mock.callCount(), 1);
+            assert.equal(pusher.channel(channel).subscribed, true);
+            assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["still connected"], ["reconnected"]]);
         }
     });
 }
