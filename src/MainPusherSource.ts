@@ -725,7 +725,7 @@ export class MainPusherSource implements PusherSource {
                 !metadataEvents.has(eventName) &&
                 receiver.subscribing
             ) {
-                receiver.pendingError ??= {data};
+                receiver.pendingError = {data};
                 return;
             }
             if (eventName === SUBSCRIPTION_ERROR || eventName === SUBSCRIPTION_SUCCEEDED) {

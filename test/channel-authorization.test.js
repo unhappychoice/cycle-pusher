@@ -80,6 +80,51 @@ test('replays a buffered failure and retries when a fresh message selector start
     assert.equal(failures.length, 1);
 });
 
+[
+    ['select', 'selectWithMetadata', { type: 'AuthError', error: 'Room access denied' }],
+    ['selectWithMetadata', 'select', {
+        data: { type: 'AuthError', error: 'Room access denied' },
+        metadata: {},
+    }],
+].forEach(([firstSelector, secondSelector, expected]) => {
+    test(`replays only the latest buffered authorization failure once through ${firstSelector}`, (t) => {
+        t.mock.method(Pusher.prototype, 'connect', () => {});
+        const failures = ['Session expired', 'Room access denied'];
+        const authorize = t.mock.fn((_params, callback) => {
+            const failure = failures[authorize.mock.callCount()];
+            if (failure) {
+                callback(new Error(failure), null);
+            } else {
+                callback(null, { auth: 'test-app-key:test-signature' });
+            }
+        });
+        const pusher = new Pusher('test-app-key', {
+            cluster: 'eu',
+            channelAuthorization: { customHandler: authorize },
+        });
+        pusher.connection.state = 'connected';
+        pusher.connection.socket_id = '1.2';
+        t.mock.method(pusher, 'send_event', () => true);
+        const source = new MainPusherSource(pusher);
+        t.after(() => source.dispose());
+        const channel = 'private-room';
+        const errorEvent = 'pusher:subscription_error';
+        const received = [];
+
+        source.select(channel, 'message').addListener({ next: assert.fail });
+        source.select(channel, 'announcement').addListener({ next: assert.fail });
+        assert.equal(authorize.mock.callCount(), 2);
+
+        source[firstSelector](channel, errorEvent).addListener({ next: (failure) => received.push(failure) });
+        assert.deepEqual(received, [expected]);
+        assert.equal(authorize.mock.callCount(), 2);
+
+        source[secondSelector](channel, errorEvent).addListener({ next: assert.fail });
+        assert.equal(authorize.mock.callCount(), 3);
+        assert.deepEqual(received, [expected]);
+    });
+});
+
 test('delivers a synchronous channel authorization failure exactly once', (t) => {
     t.mock.method(Pusher.prototype, 'connect', () => {});
     const payload = { channelName: 'private-room', eventName: 'client-message', data: {} };
