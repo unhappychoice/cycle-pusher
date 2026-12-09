@@ -539,6 +539,59 @@ test("legacy AJAX authorization forwards the endpoint, parameters, and headers",
 const authorizationCanary = "test-key:authorization-response-canary";
 const endpointCanary = "authorization-endpoint-canary";
 
+test("AJAX header setup failures hide credentials and allow a retry", t => {
+    const channel = "private-chat";
+    const credentialCanary = "synthetic-credential-canary";
+    const validHeader = "Bearer valid-test-token";
+    let header = `Bearer ${credentialCanary}\ninvalid`;
+    const setRequestHeader = t.mock.fn((_name, value) => {
+        if (value.includes("\n")) throw new Error(`Invalid header value: ${value}`);
+    });
+    const xhr = {open() {}, setRequestHeader, send: t.mock.fn()};
+    const logs = [];
+    const previousLog = Pusher.log;
+    Pusher.log = message => logs.push(message);
+    t.after(() => { Pusher.log = previousLog; });
+    t.mock.method(Pusher.Runtime, "createXHR", () => xhr);
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {
+            endpoint: "/pusher/auth",
+            transport: "ajax",
+            headersProvider: () => ({Authorization: header}),
+        },
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const errors = [];
+
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+
+    const message = "AJAX channel authorization setup failed";
+    assert.deepEqual(errors, [{type: "AuthError", error: message}]);
+    assert.ok(logs.some(log => log.includes(message)));
+    assert.ok(logs.every(log => !log.includes(credentialCanary)));
+    assert.equal(xhr.send.mock.callCount(), 0);
+    assert.equal(sendEvent.mock.callCount(), 0);
+
+    header = validHeader;
+    const subscribed = t.mock.fn();
+    source.select(channel, "pusher:subscription_succeeded").addListener({next: subscribed});
+    assert.deepEqual(setRequestHeader.mock.calls.at(-1).arguments, ["Authorization", validHeader]);
+    assert.equal(xhr.send.mock.callCount(), 1);
+    finishAuthorization(xhr, {auth: "test-key:retry"});
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth: "test-key:retry", channel, channel_data: undefined}],
+    ]);
+    pusher.connection.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.equal(subscribed.mock.callCount(), 1);
+    assert.equal(errors.length, 1);
+});
+
 test("failed AJAX authorization hides the endpoint URL from subscription errors and SDK logs", t => {
     assertAjaxAuthorizationRetry(t, "", /^Channel authorization request failed with HTTP status 403$/, 403);
 });
