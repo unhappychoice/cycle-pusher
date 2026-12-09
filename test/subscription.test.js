@@ -390,6 +390,8 @@ function mockAuthorizationRequests(t) {
 
 [
     ["malformed channel_data", {auth: "test-key:test-signature", channel_data: "{"}, "Invalid presence authorization channel_data"],
+    ["a missing user_id", {auth: "test-key:test-signature", channel_data: "{}"}, "Invalid presence authorization channel_data"],
+    ["a boolean user_id", {auth: "test-key:test-signature", channel_data: '{"user_id":true}'}, "Invalid presence authorization channel_data"],
     ["a null response", null, "Invalid presence authorization response"],
 ].forEach(([scenario, response, message]) => {
     test(`presence authorization with ${scenario} emits one error and allows a retry on the same socket`, t =>
