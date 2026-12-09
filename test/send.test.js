@@ -123,6 +123,24 @@ test("drains sends for a channel registered only through the metadata selector",
     assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
 });
 
+test("reads the root sink event name once and triggers with the validated value", () => {
+    const {sink, socket, channel, errors} = setup();
+    socket.connect();
+    succeed(channel);
+    let eventNameReads = 0;
+
+    sink.shamefullySendNext({
+        ...payload,
+        get eventName() {
+            return ++eventNameReads === 1 ? "client-first" : "message";
+        }
+    });
+
+    assert.equal(eventNameReads, 1);
+    assert.deepEqual(channel.sent, [["client-first", payload.data]]);
+    assert.deepEqual(errors, []);
+});
+
 test("preserves queued payload fields when the input object is reused", () => {
     const {sink, socket, channel, errors} = setup();
     const input = {...payload};
