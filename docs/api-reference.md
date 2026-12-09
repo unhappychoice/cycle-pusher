@@ -33,6 +33,12 @@ next `pusher:subscription_succeeded` event. See the
 Listening to a selector starts the channel subscription if needed. Selectors
 for the same channel share that subscription.
 
+If a subscription acknowledgement times out, the driver reconnects automatically
+once for that channel. If the retry also times out, the connection stays open and
+the expired acknowledgement is ignored. Start listening to a new selector for the
+affected channel to retry on a fresh connection. A successful acknowledgement
+restores the channel's automatic recovery.
+
 | Method | Stream emits |
 | --- | --- |
 | `select(channelName, eventName)` | Data for the requested event. Presence member events are converted to `{id, info}`. |

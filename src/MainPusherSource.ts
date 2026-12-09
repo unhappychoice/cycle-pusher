@@ -44,7 +44,9 @@ export class MainPusherSource implements PusherSource {
     };
     private channelResets$: Stream<void>;
     private disposed = false;
-    private acknowledgements = new SubscriptionAcknowledgements(channel => this.recoverSubscription(channel));
+    private acknowledgements = new SubscriptionAcknowledgements((channel, reconnect) =>
+        this.recoverSubscription(channel, reconnect)
+    );
 
     constructor(
         private pusher: Pusher,
@@ -196,7 +198,7 @@ export class MainPusherSource implements PusherSource {
         } else if (
             this.pusher.connection.state === "connected" &&
             !channel.subscribed &&
-            !channel.subscriptionPending &&
+            (!channel.subscriptionPending || this.acknowledgements.isExpired(channel)) &&
             this.failedSubscriptions.has(payload.channelName)
         ) {
             this.report({payload, reason: "subscription-error"});
@@ -439,19 +441,18 @@ export class MainPusherSource implements PusherSource {
         }
     }
 
-    private recoverSubscription(channel: Channel): void {
-        // An acknowledgement identifies the channel only, so retries need a new socket.
+    private recoverSubscription(channel: Channel, reconnect: boolean): void {
         const error = {
             type: "SubscriptionError",
             error: "Channel subscription acknowledgement timed out"
         };
         this.failQueuedSubscription(channel.name, error);
         if (this.disposed) return;
-        this.pusher.disconnect();
+        if (reconnect) this.pusher.disconnect();
         try {
             channel.emit(SUBSCRIPTION_ERROR, error);
         } finally {
-            if (!this.disposed) this.pusher.connect();
+            if (reconnect && !this.disposed) this.pusher.connect();
         }
     }
 
@@ -649,7 +650,13 @@ export class MainPusherSource implements PusherSource {
         const alreadySubscribing = receiver.subscribing;
         receiver.subscribing = true;
         try {
-            this.pusher.subscribe(channelName);
+            if (this.acknowledgements.isExpired(receiver.channel)) {
+                // Acknowledgements identify only the channel, so an explicit retry needs a fresh socket.
+                this.pusher.disconnect();
+                if (!this.disposed) this.pusher.connect();
+            } else {
+                this.pusher.subscribe(channelName);
+            }
             return true;
         } catch (error) {
             // A synchronous authorization throw bypasses Pusher's pending-state reset.

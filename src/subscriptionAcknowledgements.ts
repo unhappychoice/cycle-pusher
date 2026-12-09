@@ -7,8 +7,10 @@ export class SubscriptionAcknowledgements {
     private watched = new WeakSet<Channel>();
     private timers = new Map<Channel, ReturnType<typeof setTimeout>>();
     private expiredWhileCancelled = new WeakSet<Channel>();
+    private recovered = new WeakSet<Channel>();
+    private expired = new WeakSet<Channel>();
 
-    constructor(private expire: (channel: Channel) => void) {}
+    constructor(private expire: (channel: Channel, reconnect: boolean) => void) {}
 
     public watch(channel: Channel): void {
         if (this.watched.has(channel) || typeof channel.authorize !== "function") return;
@@ -24,9 +26,15 @@ export class SubscriptionAcknowledgements {
 
         const acknowledge = channel.handleSubscriptionSucceededEvent.bind(channel);
         channel.handleSubscriptionSucceededEvent = event => {
+            if (this.isExpired(channel)) return;
             this.stop(channel);
+            this.recovered.delete(channel);
             acknowledge(event);
         };
+    }
+
+    public isExpired(channel: Channel): boolean {
+        return this.expired.has(channel);
     }
 
     public resume(channel: Channel): void {
@@ -37,6 +45,7 @@ export class SubscriptionAcknowledgements {
         this.timers.forEach(timer => clearTimeout(timer));
         this.timers.clear();
         this.expiredWhileCancelled = new WeakSet<Channel>();
+        this.expired = new WeakSet<Channel>();
     }
 
     private start(channel: Channel): void {
@@ -51,7 +60,11 @@ export class SubscriptionAcknowledgements {
                 this.expiredWhileCancelled.add(channel);
                 return;
             }
-            this.expire(channel);
+            const reconnect = !this.recovered.has(channel);
+            if (reconnect) this.recovered.add(channel);
+            // Keep Pusher's pending attempt in place until the socket changes.
+            else this.expired.add(channel);
+            this.expire(channel, reconnect);
         }, ACKNOWLEDGEMENT_TIMEOUT_MS);
         this.timers.set(channel, timer);
     }
