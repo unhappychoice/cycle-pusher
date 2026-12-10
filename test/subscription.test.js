@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const {EventEmitter} = require("node:events");
+const attachMockTransport = require("./mock-transport.cjs");
 const {test} = require("node:test");
 const {setImmediate: nextTurn} = require("node:timers/promises");
 const Pusher = require("pusher-js");
@@ -147,6 +148,60 @@ test("a late acknowledgement from a closed socket cannot complete a retry", (t) 
     assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["hello"]]);
     assert.equal(pusher.channel(channel).subscribed, true);
     assert.deepEqual(errors, [timeout, timeout]);
+});
+
+test("queues client events after the transport closes until the channel resubscribes", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const sink = Stream.create();
+    const failures = t.mock.fn();
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: (_, callback) => callback(null, {auth: "test"})},
+    }, failures)(sink);
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const {connection} = pusher;
+    t.mock.method(connection, "connect", () => connection.updateState("connecting"));
+    const initial = completeHandshake(t, connection, "123.456");
+    const channelName = "private-chat";
+    const acknowledgement = {channel: channelName, event: "pusher_internal:subscription_succeeded", data: {}};
+    const payload = {channelName, eventName: "client-message", data: "queued"};
+    const errors = t.mock.fn();
+    source.select(channelName, "message").addListener({});
+    source.selectSendErrors(channelName).addListener({next: errors});
+    initial.emit("message", acknowledgement);
+    const channel = pusher.channel(channelName);
+    const trigger = t.mock.method(channel, "trigger");
+
+    initial.emit("closed");
+    assert.equal(connection.connection, null);
+    assert.equal(connection.state, "connected");
+    assert.equal(channel.subscribed, true);
+    sink.shamefullySendNext(payload);
+    assert.equal(trigger.mock.callCount(), 0);
+    assert.equal(errors.mock.callCount(), 0);
+    assert.equal(failures.mock.callCount(), 0);
+
+    t.mock.timers.tick(1_000);
+    assert.equal(connection.state, "connecting");
+    const replacement = completeHandshake(t, connection, "789.012");
+    assert.equal(trigger.mock.callCount(), 0);
+    replacement.emit("message", acknowledgement);
+    replacement.emit("message", acknowledgement);
+    assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [[payload.eventName, payload.data]]);
+    assert.deepEqual(replacement.send_event.mock.calls.slice(1).map(call => call.arguments), [
+        [payload.eventName, payload.data, channelName],
+    ]);
+    assert.equal(errors.mock.callCount(), 0);
+    assert.equal(failures.mock.callCount(), 0);
+
+    replacement.send_event.mock.mockImplementation(() => false);
+    const rejected = {...payload, data: "rejected"};
+    sink.shamefullySendNext(rejected);
+    const failure = {payload: rejected, reason: "trigger-rejected"};
+    assert.deepEqual(errors.mock.calls.map(call => call.arguments), [[failure]]);
+    assert.deepEqual(failures.mock.calls.map(call => call.arguments), [[failure]]);
 });
 
 for (const outcome of ["resume", "late acknowledgement", "churn"]) {
@@ -925,6 +980,7 @@ test("a synchronous authorization throw during connection fails queued sends bef
 
     pusher.connection.socket_id = "123.456";
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
     pusher.connection.emit("connected");
     const cause = {type: "AuthError", error: failure.message};
     assert.deepEqual(subscriptionErrors, [cause]);
@@ -978,6 +1034,7 @@ test("a selector started by a subscription error listener retries authorization"
         channelAuthorization: {customHandler: authorize},
     });
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
     pusher.connection.socket_id = socketId;
     const sendEvent = t.mock.method(pusher, "send_event", () => true);
     const source = new MainPusherSource(pusher);

@@ -4,7 +4,7 @@ const Stream = require("xstream").default;
 
 test("receives matching events and sends only valid client events to the selected channel", (t) => {
     const receive = new Map();
-    const connection = {state: "connecting", bind() {}};
+    const connection = {state: "connecting", connection: {}, bind() {}};
     const trigger = t.mock.fn(() => true);
     const channels = new Map(["private-chat", "private-other"].map(name => [name, {
         subscribed: false,

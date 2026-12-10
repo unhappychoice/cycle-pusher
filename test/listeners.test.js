@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const {test} = require("node:test");
+const attachMockTransport = require("./mock-transport.cjs");
 const {setTimeout: delay} = require("node:timers/promises");
 const Pusher = require("pusher-js");
 const Stream = require("xstream").default;
@@ -80,6 +81,7 @@ test("driver invocations keep receive bindings and outbound retention independen
     assert.deepEqual(second.values, ["only the second client"]);
 
     secondPusher.connection.state = "connected";
+    attachMockTransport(secondPusher.connection);
     secondChannel.subscribed = true;
     const trigger = t.mock.method(secondChannel, "trigger", () => {});
     outgoing$.shamefullySendNext({
@@ -112,6 +114,7 @@ test("a queued send survives receive teardown and drains on subscription success
     assert.equal(trigger.mock.callCount(), 0);
 
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
     channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
     assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [["client-message", "queued"]]);
 });
@@ -128,6 +131,7 @@ test("an outbound-only channel drains new sends after resubscribing", async t =>
     const trigger = t.mock.method(channel, "trigger", () => true);
     const succeed = () => channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
     succeed();
     sink.shamefullySendNext({channelName, eventName: "client-message", data: "first"});
 
@@ -394,6 +398,7 @@ test("rejects public client events without retaining the channel and sends on au
     const pusher = connect.mock.calls[0].this;
     const sendEvent = t.mock.method(pusher, "send_event", () => true);
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
 
     for (const channelName of ["room", "cache-room", "private-room", "presence-room"]) {
         const receiver = listen(source.select(channelName, "message"));
@@ -433,6 +438,7 @@ test("releasing visited rooms removes their subscriptions without disconnecting 
     const pusher = connect.mock.calls[0].this;
     const sendEvent = t.mock.method(pusher, "send_event", () => true);
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
 
     for (const channelName of ["private-first", "private-second", "private-third"]) {
         const receiver = listen(source.select(channelName, "pusher:subscription_succeeded"));
@@ -491,6 +497,7 @@ test("a dotted release name cannot remove nested outbound retention", async t =>
     const pusher = connect.mock.calls[0].this;
     const sendEvent = t.mock.method(pusher, "send_event", () => true);
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
 
     const team = source.isolateSource(source, "team");
     const chat = team.isolateSource(team, "chat");
@@ -572,6 +579,7 @@ test("an authorization error listener can start a fresh subscription and send af
     }, onSendFailure)(outgoing$);
     const pusher = connect.mock.calls[0].this;
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
     const sendEvent = t.mock.method(pusher, "send_event", () => true);
     const channelName = "private-room";
     const payload = {channelName, eventName: "client-message", data: "retried"};

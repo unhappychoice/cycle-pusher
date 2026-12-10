@@ -45,6 +45,7 @@ class FakePusher {
     connectionEvents = new EventEmitter();
     connection = {
         state: "connected",
+        connection: {bind() {}, unbind() {}, close() {}},
         bind: this.connectionEvents.on.bind(this.connectionEvents),
         unbind: this.connectionEvents.off.bind(this.connectionEvents),
     };

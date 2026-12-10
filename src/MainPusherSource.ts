@@ -406,7 +406,8 @@ export class MainPusherSource implements PusherSource {
     }
 
     private canSend(channel: Channel): boolean {
-        return this.pusher.connection.state === "connected" && channel.subscribed;
+        const {state, connection} = this.pusher.connection;
+        return state === "connected" && channel.subscribed && Boolean(connection);
     }
 
     private continueDrain(channel: Channel, channelName: string): void {

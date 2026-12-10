@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const {test} = require("node:test");
+const attachMockTransport = require("./mock-transport.cjs");
 const {setTimeout: delay} = require("node:timers/promises");
 const Pusher = require("pusher-js");
 const Stream = require("xstream").default;
@@ -201,6 +202,7 @@ function setupDriver(mock, options) {
     const subscription = source.select(valid.channelName, valid.eventName).subscribe({});
     const socket = Pusher.instances.at(-1);
     socket.connection.state = "connected";
+    attachMockTransport(socket.connection);
     socket.channel(valid.channelName).subscribed = true;
     return {failures, sent, sink, source, subscription, channel: socket.channel(valid.channelName)};
 }
