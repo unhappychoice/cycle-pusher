@@ -60,6 +60,62 @@ async function flushStops() {
     for (let layer = 0; layer < 5; layer++) await delay(0);
 }
 
+test("the presence roster updates after an earlier member-added selector throws", t => {
+    const pusher = createPusher();
+    const source = new MainPusherSource(pusher);
+    const failure = new Error("Member-added listener failed");
+    const report = t.mock.method(console, "error", () => {});
+    const joined = source.selectMemberAdded("presence-room").subscribe({
+        next: () => { throw failure; }
+    });
+    const members = listen(source.selectMembers("presence-room"));
+    t.after(() => {
+        joined.unsubscribe();
+        members.stop();
+    });
+
+    const channel = pusher.channel("presence-room");
+    const alice = {id: "alice", info: {name: "Alice"}};
+    const bob = {id: "bob", info: {name: "Bob"}};
+    assert.deepEqual(members.values, [[alice]]);
+    channel.members.members.bob = bob.info;
+    channel.emit("pusher:member_added", bob);
+
+    assert.deepEqual(members.values, [[alice], [alice, bob]]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", failure]
+    ]);
+});
+
+test("ordinary event selectors receive the payload in registration order after a selector throws", t => {
+    const pusher = createPusher();
+    const source = new MainPusherSource(pusher);
+    const failure = new Error("Message listener failed");
+    const deliveries = [];
+    const report = t.mock.method(console, "error", () => {});
+    const first = source.select("room", "message").subscribe({
+        next: data => {
+            deliveries.push(["first", data]);
+            throw failure;
+        }
+    });
+    const second = source.select("room", "message").subscribe({
+        next: data => deliveries.push(["second", data])
+    });
+    t.after(() => {
+        first.unsubscribe();
+        second.unsubscribe();
+    });
+
+    const payload = {message: "hello"};
+    pusher.channel("room").emit("message", payload);
+
+    assert.deepEqual(deliveries, [["first", payload], ["second", payload]]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", failure]
+    ]);
+});
+
 test("driver invocations keep receive bindings and outbound retention independent", async t => {
     const connect = t.mock.method(Pusher.prototype, "connect", () => {});
     const driver = makePusherDriver("test", { cluster: "mt1" });

@@ -38,6 +38,14 @@ export const toMember = ({id, info}: IncomingMember): Member => ({
 export const readMemberEntries = ({members}: Members): Member[] =>
     Object.keys(members).map(id => ({id, info: members[id]}));
 
+export const snapshotMembers = (roster: Members): Members =>
+    Object.assign(Object.create(Object.getPrototypeOf(roster)), {
+        members: cloneInfo(roster.members),
+        count: roster.count,
+        myID: roster.myID,
+        me: cloneInfo(roster.me)
+    });
+
 // Pusher sends member info as JSON values and may omit it.
 const cloneInfo = (info: any): any => {
     if (info === null || typeof info !== "object") return info;

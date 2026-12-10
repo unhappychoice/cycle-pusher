@@ -105,11 +105,13 @@ export const installChannelAuthorization = (
         const onResult: AuthorizationCallback = (error, data) => {
             if (responseReceived || !cancellations.has(cancel)) return;
             responseReceived = true;
+            let sharedSecret: string | undefined;
             if (!error && params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)) {
                 const secret = data?.shared_secret;
                 if (typeof secret !== "string" || !ENCRYPTED_CHANNEL_SECRET.test(secret)) {
                     return finish(new Error("Invalid shared_secret for encrypted channel"), null);
                 }
+                sharedSecret = secret;
             }
             if (!error && params.channelName.startsWith("presence-")) {
                 if (data == null) return finish(new Error("Invalid presence authorization response"), null);
@@ -120,6 +122,15 @@ export const installChannelAuthorization = (
             }
             if (!error && typeof data?.auth !== "string") {
                 return finish(new Error("Channel authorization response must contain an auth string"), null);
+            }
+            if (data && sharedSecret !== undefined) {
+                // Pusher deletes shared_secret from the response it receives.
+                const {auth, channel_data} = data;
+                return finish(null, {
+                    auth,
+                    ...(channel_data === undefined ? {} : {channel_data}),
+                    shared_secret: sharedSecret
+                });
             }
             // Keep the deadline active until Pusher can process an auth-only presence response.
             if (!error && params.channelName.startsWith("presence-") && data?.channel_data == null) {
@@ -245,7 +256,8 @@ const authorizeJsonp = (
     };
     const callbackName = encodeURIComponent(`Pusher.auth_callbacks['${id}']`);
     script.src = appendQuery(options.endpoint, `callback=${callbackName}&${query}`);
-    script.onerror = script.onload = () => finish(new Error("JSONP channel authorization failed"), null);
+    script.onerror = () => finish(new Error("Channel authorization script failed to load"), null);
+    script.onload = () => finish(new Error("JSONP channel authorization failed"), null);
     callbacks[id] = (data: Parameters<AuthorizationCallback>[1]) => finish(null, data);
     try {
         const head = document.head || document.documentElement;
