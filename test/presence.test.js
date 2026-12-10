@@ -540,6 +540,46 @@ function readRoster(source) {
     return roster;
 }
 
+const successSelectors = {
+    select: source => source.select(room, SUBSCRIPTION_SUCCEEDED),
+    selectWithMetadata: source =>
+        source.selectWithMetadata(room, SUBSCRIPTION_SUCCEEDED).map(event => {
+            assert.deepEqual(event.metadata, {});
+            return event.data;
+        })
+};
+
+Object.entries(successSelectors).forEach(([name, select]) => {
+    test(`${name} detaches the subscription payload from the SDK roster`, t => {
+        const {source, channel, send} = presence(t);
+        t.after(() => source.dispose());
+        const {values} = observe(select(source));
+        const alice = {id: "alice", info: {profile: {name: "Alice"}}};
+        channel.members.setMyID(alice.id);
+        send("subscription_succeeded", {presence: {hash: {alice: alice.info}, count: 1}});
+
+        assert.equal(values.length, 1);
+        const [snapshot] = values;
+        const bob = {id: "bob", info: {profile: {name: "Bob"}}};
+        send("member_added", {user_id: bob.id, user_info: bob.info});
+        assert.equal(channel.members.count, 2);
+        assert.equal(snapshot.count, 1);
+        assert.equal(snapshot.myID, alice.id);
+        assert.deepEqual(snapshot.me, alice);
+        assert.deepEqual(snapshot.get(alice.id), alice);
+        assert.equal(snapshot.get(bob.id), null);
+        const members = [];
+        snapshot.each(member => members.push(member));
+        assert.deepEqual(members, [alice]);
+
+        snapshot.me.info.profile.name = "Edited self";
+        snapshot.members.alice.profile.name = "Edited roster";
+        assert.equal(channel.members.get(alice.id).info.profile.name, "Alice");
+        delete snapshot.members.alice;
+        assert.deepEqual(readRoster(source), [alice, bob]);
+    });
+});
+
 test("roster emissions detach nested member info from the SDK", t => {
     const {source, channel, send} = presence(t);
     const info = JSON.parse('{"profile":{"name":"Ada","tags":["admin"],"__proto__":{"active":true}}}');
