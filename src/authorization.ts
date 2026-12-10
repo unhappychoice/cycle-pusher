@@ -237,7 +237,8 @@ const authorizeJsonp = (
     };
     const callbackName = encodeURIComponent(`Pusher.auth_callbacks['${id}']`);
     script.src = appendQuery(options.endpoint, `callback=${callbackName}&${query}`);
-    script.onerror = script.onload = () => finish(new Error("JSONP channel authorization failed"), null);
+    script.onerror = () => finish(new Error("Channel authorization script failed to load"), null);
+    script.onload = () => finish(new Error("JSONP channel authorization failed"), null);
     callbacks[id] = (data: Parameters<AuthorizationCallback>[1]) => finish(null, data);
     try {
         const head = document.head || document.documentElement;
