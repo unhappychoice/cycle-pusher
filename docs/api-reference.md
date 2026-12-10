@@ -23,10 +23,30 @@ for the state values and channel readiness guidance.
 
 `selectChannelResets()` returns a shared `Stream<void>` that emits when Pusher
 enters `connecting` or `disconnected`. It completes when the driver is disposed.
-If your UI tracks whether a channel is ready to send, start with sending
-disabled, clear readiness on each reset, and restore it on that channel's
-next `pusher:subscription_succeeded` event. See the
-[bundled example](../example/src/index.ts) for this pattern.
+
+## Subscription state
+
+`selectSubscriptionState(channelName)` returns a `MemoryStream<SubscriptionState>`.
+Each listener immediately receives the current snapshot, even if the channel
+subscribed before the listener started. Selectors for the same channel share
+the subscription and its state. Isolated sources apply the same namespace as
+`select`.
+
+| Status | When it occurs |
+| --- | --- |
+| `joining` | The driver is waiting for channel subscription confirmation, including after a connection reset or when a subscription attempt starts. |
+| `ready` | Pusher has confirmed the channel subscription. |
+| `failed` | The subscription attempt failed. The snapshot carries the original failure value in `cause`. |
+
+Listening starts the subscription if needed and keeps the channel registered
+while the listener is active. A late listener on an active failed channel receives
+the failure snapshot. Reconnection or a retry initiated by a new receive selector
+can move the state back to `joining`. The channel is released when its last
+selector stops and no queued sends or outbound retention hold it. A later
+listener then starts with a fresh snapshot. The stream completes when the driver
+is disposed.
+
+Use `ready` to enable sending, as shown in the [bundled example](../example/src/index.ts).
 
 ## Receiving events
 
@@ -35,8 +55,8 @@ for the same channel share that subscription.
 
 If a subscription acknowledgement times out, the driver reconnects automatically
 once for that channel. If the retry also times out, the connection stays open and
-the expired acknowledgement is ignored. Start listening to a new selector for the
-affected channel to retry on a fresh connection. A successful acknowledgement
+the expired acknowledgement is ignored. Start listening to a new receive selector for
+the affected channel to retry on a fresh connection. A successful acknowledgement
 restores the channel's automatic recovery.
 
 | Method | Stream emits |

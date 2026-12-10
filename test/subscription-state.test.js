@@ -1,0 +1,151 @@
+const assert = require("node:assert/strict");
+const {mock, test} = require("node:test");
+const {setTimeout: delay} = require("node:timers/promises");
+const Pusher = require("pusher-js");
+const {MainPusherSource} = require("../dist/MainPusherSource");
+
+const joining = {status: "joining"};
+const ready = {status: "ready"};
+
+function setup(t, options) {
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const pusher = new Pusher("test-key", {cluster: "test", ...options});
+    const source = new MainPusherSource(pusher);
+    t.after(() => source.dispose());
+    t.mock.method(pusher, "send_event", () => true);
+    return {pusher, source};
+}
+
+function confirm(pusher, channel) {
+    pusher.connection.emit("message", {
+        channel,
+        event: "pusher_internal:subscription_succeeded",
+        data: {}
+    });
+}
+
+function observe(stream) {
+    const values = [];
+    const complete = mock.fn();
+    const subscription = stream.subscribe({next: value => values.push(value), complete});
+    return {values, complete, subscription};
+}
+
+test("late listeners receive the current channel state and reconnect independently", t => {
+    const {pusher, source} = setup(t);
+    const connection = pusher.connection;
+    connection.updateState("connected", {socket_id: "123.456"});
+    const room = source.selectSubscriptionState("room");
+    const first = observe(room);
+    const other = observe(source.selectSubscriptionState("other"));
+    assert.deepEqual(first.values, [joining]);
+    confirm(pusher, "room");
+
+    const sameSelector = observe(room);
+    const late = observe(source.selectSubscriptionState("room"));
+    assert.deepEqual(sameSelector.values, [ready]);
+    assert.deepEqual(late.values, [ready]);
+
+    connection.updateState("connecting");
+    connection.updateState("disconnected");
+    connection.updateState("connected", {socket_id: "789.012"});
+    assert.deepEqual(first.values, [joining, ready, joining]);
+    assert.deepEqual(other.values, [joining]);
+    confirm(pusher, "other");
+    assert.deepEqual(other.values, [joining, ready]);
+    assert.deepEqual(late.values, [ready, joining]);
+    confirm(pusher, "room");
+    assert.deepEqual(first.values, [joining, ready, joining, ready]);
+    assert.deepEqual(late.values, [ready, joining, ready]);
+
+    source.dispose();
+    [first, late, other, sameSelector].forEach(({complete}) => assert.equal(complete.mock.callCount(), 1));
+    assert.equal(observe(room).complete.mock.callCount(), 1);
+});
+
+test("authorization failure is replayed with its original cause and a receive selector can retry", t => {
+    const authorize = t.mock.fn((_, callback) => callback(new Error("Denied"), null));
+    const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
+    const name = "private-room";
+    pusher.connection.state = "connected";
+    const errors = [];
+    const first = observe(source.selectSubscriptionState(name));
+    source.select(name, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+
+    const failed = {status: "failed", cause: {type: "AuthError", error: "Denied"}};
+    assert.deepEqual(first.values, [joining, failed]);
+    assert.equal(first.values[1].cause, errors[0]);
+    const late = observe(source.selectSubscriptionState(name));
+    assert.deepEqual(late.values, [failed]);
+    assert.equal(authorize.mock.callCount(), 1);
+
+    authorize.mock.mockImplementation((_, callback) => callback(null, {auth: "test:signature"}));
+    source.select(name, "message").addListener({});
+    confirm(pusher, name);
+    assert.deepEqual(late.values, [failed, joining, ready]);
+});
+
+test("a scoped state listener retains the shared channel until its last selector stops", async t => {
+    const {pusher, source} = setup(t);
+    const scoped = source.isolateSource(source, "outer");
+    const nested = scoped.isolateSource(scoped, "inner");
+    const stream = nested.selectSubscriptionState("private-cache-room");
+    const name = "private-cache-outer.inner.room";
+    const receive = source.select(name, "message").subscribe({});
+    confirm(pusher, name);
+    const state = observe(stream);
+    assert.deepEqual(state.values, [ready]);
+
+    receive.unsubscribe();
+    await delay(0);
+    assert.ok(pusher.channel(name));
+    state.subscription.unsubscribe();
+    await delay(0);
+    assert.equal(pusher.channel(name), undefined);
+    assert.deepEqual(observe(stream).values, [joining]);
+});
+
+test("a state selector reports a synchronous subscription throw as a failed snapshot", t => {
+    const {pusher, source} = setup(t);
+    const cause = new Error("Subscription failed");
+    t.mock.method(pusher, "subscribe", () => { throw cause; });
+    assert.deepEqual(observe(source.selectSubscriptionState("room")).values, [
+        joining, {status: "failed", cause}
+    ]);
+});
+
+test("a channel construction error reaches the state selector error handler", t => {
+    const {pusher, source} = setup(t);
+    const cause = new Error("Channel creation failed");
+    t.mock.method(pusher.channels, "add", () => { throw cause; });
+    const error = t.mock.fn();
+    source.selectSubscriptionState("room").addListener({error});
+    assert.deepEqual(error.mock.calls.map(call => call.arguments), [[cause]]);
+});
+
+test("a reset during a ready notification prevents replay of the superseded snapshot", t => {
+    const {pusher, source} = setup(t);
+    const name = "room";
+    const {connection} = pusher;
+    connection.updateState("connected", {socket_id: "123.456"});
+    source.selectSubscriptionState(name).addListener({
+        next: state => {
+            if (state.status === "ready") connection.updateState("connecting");
+        }
+    });
+    const stream = source.selectSubscriptionState(name);
+    const later = observe(stream);
+    confirm(pusher, name);
+    assert.deepEqual(later.values, [joining, joining]);
+    assert.deepEqual(observe(stream).values, [joining]);
+});
+
+test("disposal completes a state selector after a same-turn unsubscribe", t => {
+    const {source} = setup(t);
+    const stream = source.selectSubscriptionState("room");
+    observe(stream).subscription.unsubscribe();
+    source.dispose();
+    const late = observe(stream);
+    assert.deepEqual(late.values, []);
+    assert.equal(late.complete.mock.callCount(), 1);
+});

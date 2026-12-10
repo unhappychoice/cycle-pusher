@@ -12,7 +12,8 @@ export class SubscriptionAcknowledgements {
 
     constructor(
         private expire: (channel: Channel, reconnect: boolean) => void,
-        private onAcknowledged: (channel: Channel) => void
+        private onAcknowledged: (channel: Channel) => void,
+        private onAttempt: (channel: Channel) => void
     ) {}
 
     public watch(channel: Channel): void {
@@ -20,12 +21,14 @@ export class SubscriptionAcknowledgements {
         this.watched.add(channel);
 
         const authorize = channel.authorize.bind(channel);
-        channel.authorize = (socketId, callback) =>
+        channel.authorize = (socketId, callback) => {
+            if (channel.subscriptionPending) this.onAttempt(channel);
             authorize(socketId, (error, data) => {
                 // Encrypted channels also authorize when refreshing their decryption key.
                 if (!error && channel.subscriptionPending) this.start(channel);
                 callback(error, data);
             });
+        };
 
         const acknowledge = channel.handleSubscriptionSucceededEvent.bind(channel);
         channel.handleSubscriptionSucceededEvent = event => {

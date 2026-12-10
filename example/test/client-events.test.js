@@ -120,6 +120,7 @@ test('sends to another client only after authorization and while subscribed', as
             disabled: () => view.children[0].data.props.disabled,
             message: () => view.children[1].text,
             status: () => view.children[2].text,
+            subscriptionStatus: () => view.children[3].text,
             dispose
         };
     };
@@ -131,6 +132,7 @@ test('sends to another client only after authorization and while subscribed', as
         const [receivingClient, sendingClient] = clients;
         await flushStreams();
         assert.equal(sender.status(), 'Connection: connecting');
+        assert.equal(sender.subscriptionStatus(), 'Subscription: joining');
         receivingClient.setConnectionState('connected');
         sendingClient.setConnectionState('connected');
         receivingClient.confirmSubscription();
@@ -139,6 +141,7 @@ test('sends to another client only after authorization and while subscribed', as
         assert.equal(sender.disabled(), true);
         sendingClient.receive('pusher:subscription_error', {type: 'AuthError', status: 403});
         await flushStreams();
+        assert.equal(sender.subscriptionStatus(), 'Subscription: failed');
         assert.equal(sender.disabled(), true);
         sender.click();
         await flushStreams();
@@ -148,6 +151,7 @@ test('sends to another client only after authorization and while subscribed', as
         sendingClient.confirmSubscription();
         await flushStreams();
         assert.equal(sender.disabled(), false);
+        assert.equal(sender.subscriptionStatus(), 'Subscription: ready');
         assert.equal(receiver.disabled(), false);
         assert.equal(receiver.message(), waiting);
 
@@ -162,6 +166,7 @@ test('sends to another client only after authorization and while subscribed', as
         await flushStreams();
         assert.equal(sender.disabled(), true);
         assert.equal(sender.status(), 'Connection: connecting');
+        assert.equal(sender.subscriptionStatus(), 'Subscription: joining');
         assert.equal(receiver.disabled(), false);
         assert.equal(sendingClient.sendAttempts, 1);
 
@@ -177,6 +182,7 @@ test('sends to another client only after authorization and while subscribed', as
         sendingClient.confirmSubscription();
         await flushStreams();
         assert.equal(sender.disabled(), false);
+        assert.equal(sender.subscriptionStatus(), 'Subscription: ready');
         assert.equal(sendingClient.sendAttempts, 1);
         sender.click();
         await flushStreams();
