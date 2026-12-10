@@ -37,7 +37,7 @@ export class MainPusherSource implements PusherSource {
     private draining = new Set<string>();
     private sendErrors = new Map<string, SendErrorStream>();
     private reportingSendError = false;
-    private connectionUnbind: Array<() => void> = [];
+    private connectionUnbind = new Set<() => void>();
     private sinkSubscription?: Subscription;
     private channelState: ChannelState = {
         receivers: new Map(),
@@ -91,16 +91,15 @@ export class MainPusherSource implements PusherSource {
         this.sinkSubscription?.unsubscribe();
         this.disposeAuthorization?.();
         this.connectionUnbind.forEach(unbind => unbind());
-        this.connectionUnbind.length = 0;
+        this.connectionUnbind.clear();
         this.acknowledgements.reset();
         this.clearSubscriptionTimers();
         this.pending.clear();
         this.pendingSendCount = 0;
         this.failedSubscriptions.clear();
-        const sendErrors = [...this.sendErrors.values()];
-        this.sendErrors.clear();
         const {receivers, memberStreams, outboundChannels, cancelledChannels} = this.channelState;
         const listeners = new Set<Listener<any>>();
+        memberStreams.forEach(roster => roster.selectors.forEach(listener => listeners.add(listener)));
         receivers.forEach(receiver => {
             receiver.unbindGlobal?.();
             receiver.unbindOutbound?.();
@@ -111,16 +110,12 @@ export class MainPusherSource implements PusherSource {
         memberStreams.clear();
         outboundChannels.clear();
         cancelledChannels.forEach(cleanup => cleanup());
-        // Cancel xstream's deferred stop if the last listener just unsubscribed.
-        this.channelResets$.addListener({});
-        this.channelResets$.shamefullySendComplete();
-        this.connectionState$.addListener({});
-        this.connectionState$.shamefullySendComplete();
+        this.sendErrors.forEach(({selectors}) => selectors.forEach(listener => listeners.add(listener)));
+        this.sendErrors.clear();
         this.releaseNetworkCallbacks?.();
         this.unregisterClient();
         this.pusher.disconnect();
-        listeners.forEach(listener => listener.complete());
-        sendErrors.forEach(({stream}) => stream.shamefullySendComplete());
+        this.completeStreams(listeners);
     }
 
     public selectChannelResets(): Stream<void> {
@@ -171,9 +166,10 @@ export class MainPusherSource implements PusherSource {
             start: listener => {
                 if (this.disposed) return listener.complete();
                 const errors = this.channelSendErrors(channelName);
-                errors.selectors++;
+                errors.selectors.add(listener);
                 detach = () => {
-                    if (--errors.selectors === 0) this.sendErrors.delete(channelName);
+                    errors.selectors.delete(listener);
+                    if (errors.selectors.size === 0) this.sendErrors.delete(channelName);
                     errors.stream.removeListener(listener);
                 };
                 errors.stream.addListener(listener);
@@ -252,9 +248,10 @@ export class MainPusherSource implements PusherSource {
                     },
                     complete: () => listener.complete()
                 };
-                roster.listeners++;
+                roster.selectors.add(listener);
                 detach = () => {
-                    if (--roster.listeners === 0) this.channelState.memberStreams.delete(channelName);
+                    roster.selectors.delete(listener);
+                    if (roster.selectors.size === 0) this.channelState.memberStreams.delete(channelName);
                     roster.stream.removeListener(rosterListener);
                 };
                 roster.stream.addListener(rosterListener);
@@ -300,10 +297,34 @@ export class MainPusherSource implements PusherSource {
         }
     }
 
-    private bindConnection(state: string, handler: () => void): void {
+    private completeStreams(listeners: Set<Listener<any>>): void {
+        const errors: unknown[] = [];
+        const complete = (notify: () => void) => {
+            try {
+                notify();
+            } catch (error) {
+                errors.push(error);
+            }
+        };
+        [this.channelResets$, this.connectionState$].forEach(stream =>
+            complete(() => {
+                // Cancel xstream's deferred stop if the last listener just unsubscribed.
+                stream.addListener({});
+                stream.shamefullySendComplete();
+            })
+        );
+        listeners.forEach(listener => complete(() => listener.complete()));
+        if (errors.length) throw errors[0];
+    }
+
+    private bindConnection<T>(state: string, handler: (change: T) => void): () => void {
         const connection = this.pusher.connection;
         connection.bind(state, handler);
-        this.connectionUnbind.push(() => connection.unbind(state, handler));
+        const unbind = () => connection.unbind(state, handler);
+        this.connectionUnbind.add(unbind);
+        return () => {
+            if (this.connectionUnbind.delete(unbind)) unbind();
+        };
     }
 
     private trigger(channel: Channel, payload: PayloadInput): void {
@@ -346,7 +367,10 @@ export class MainPusherSource implements PusherSource {
     private channelSendErrors(channelName: string): SendErrorStream {
         const existing = this.sendErrors.get(channelName);
         if (existing) return existing;
-        const errors = {stream: Stream.createWithMemory<SendError>(), selectors: 0};
+        const errors = {
+            stream: Stream.createWithMemory<SendError>(),
+            selectors: new Set<Listener<SendError>>()
+        };
         this.sendErrors.set(channelName, errors);
         return errors;
     }
@@ -475,18 +499,19 @@ export class MainPusherSource implements PusherSource {
 
     private observeConnection(): MemoryStream<ConnectionState> {
         const connection = this.pusher.connection;
-        let onStateChange: ((change: {current: ConnectionState}) => void) | undefined;
+        let unbind: (() => void) | undefined;
 
         return Stream.createWithMemory<ConnectionState>({
             start: listener => {
                 if (this.disposed) return listener.complete();
-                onStateChange = ({current}) => listener.next(current);
-                connection.bind("state_change", onStateChange);
+                unbind = this.bindConnection("state_change", ({current}: {current: ConnectionState}) =>
+                    listener.next(current)
+                );
                 listener.next(connection.state as ConnectionState);
             },
             stop: () => {
-                if (onStateChange) connection.unbind("state_change", onStateChange);
-                onStateChange = undefined;
+                unbind?.();
+                unbind = undefined;
             }
         });
     }
@@ -502,19 +527,17 @@ export class MainPusherSource implements PusherSource {
 
     private observeChannelResets(): Stream<void> {
         const resetEvents = ["connecting", "disconnected"];
-        let reset: (() => void) | undefined;
+        let unbind: Array<() => void> = [];
 
         return Stream.create<void>({
             start: listener => {
                 if (this.disposed) return listener.complete();
                 const callback = () => listener.next(undefined);
-                reset = callback;
-                resetEvents.forEach(event => this.pusher.connection.bind(event, callback));
+                unbind = resetEvents.map(event => this.bindConnection(event, callback));
             },
             stop: () => {
-                const callback = reset;
-                reset = undefined;
-                if (callback) resetEvents.forEach(event => this.pusher.connection.unbind(event, callback));
+                unbind.forEach(remove => remove());
+                unbind = [];
             }
         });
     }
@@ -555,7 +578,7 @@ export class MainPusherSource implements PusherSource {
                 }),
                 changes$
             ),
-            listeners: 0
+            selectors: new Set()
         };
         memberStreams.set(channelName, roster);
         return roster;
@@ -882,12 +905,12 @@ interface ChannelState {
 
 interface SendErrorStream {
     stream: MemoryStream<SendError>;
-    selectors: number;
+    selectors: Set<Listener<SendError>>;
 }
 
 interface MemberStream {
     stream: Stream<Member[]>;
-    listeners: number;
+    selectors: Set<Listener<Member[]>>;
     entries?: Member[] | undefined;
 }
 
