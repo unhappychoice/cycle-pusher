@@ -140,6 +140,27 @@ test("a reset during a ready notification prevents replay of the superseded snap
     assert.deepEqual(observe(stream).values, [joining]);
 });
 
+test("listeners sharing a state stream receive a reentrant reset in order", t => {
+    const {pusher, source} = setup(t);
+    const {connection} = pusher;
+    connection.updateState("connected", {socket_id: "123.456"});
+    const stream = source.selectSubscriptionState("room");
+    const first = [];
+    stream.addListener({
+        next: state => {
+            first.push(state);
+            if (state.status === "ready") connection.updateState("connecting");
+        }
+    });
+    const later = observe(stream);
+
+    confirm(pusher, "room");
+
+    assert.deepEqual(first, [joining, ready, joining]);
+    assert.deepEqual(later.values, [joining, ready, joining]);
+    assert.deepEqual(observe(stream).values, [joining]);
+});
+
 test("disposal completes a state selector after a same-turn unsubscribe", t => {
     const {source} = setup(t);
     const stream = source.selectSubscriptionState("room");

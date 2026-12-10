@@ -146,8 +146,21 @@ export class MainPusherSource implements PusherSource {
                 this.bindGlobal(channelName, receiver);
                 const observers = receiver.subscriptionListeners;
                 const firstObserver = observers.active.size === 0;
+                let pending: SubscriptionState[] | undefined;
                 const observer: Listener<SubscriptionState> = {
-                    next: state => listener.next(state),
+                    next: state => {
+                        if (pending) {
+                            pending.push(state);
+                            return;
+                        }
+                        // Finish notifying all xstream listeners before delivering a reentrant update.
+                        pending = [state];
+                        try {
+                            for (const update of pending) listener.next(update);
+                        } finally {
+                            pending = undefined;
+                        }
+                    },
                     error: error => listener.error(error),
                     complete: () => {
                         // Cancel xstream's deferred stop before completing a detached stream.
@@ -158,11 +171,12 @@ export class MainPusherSource implements PusherSource {
                 observers.active.add(observer);
                 observers.snapshot = undefined;
                 detach = () => {
+                    if (pending) pending.length = 0;
                     observers.active.delete(observer);
                     observers.snapshot = undefined;
                     this.releaseReceiveChannel(channelName);
                 };
-                listener.next(receiver.subscriptionState);
+                observer.next(receiver.subscriptionState);
                 if (firstObserver && !this.disposed && receiver.subscriptionState.status === "joining") {
                     this.subscribe(channelName);
                 }
