@@ -189,6 +189,14 @@ const composeAuthorizationQuery = (
         .join("&");
 };
 
+const appendQuery = (endpoint: string, query: string): string => {
+    const fragmentIndex = endpoint.indexOf("#");
+    const queryEnd = fragmentIndex === -1 ? endpoint.length : fragmentIndex;
+    const endpointWithoutFragment = endpoint.slice(0, queryEnd);
+    const separator = endpointWithoutFragment.includes("?") ? "&" : "?";
+    return `${endpointWithoutFragment}${separator}${query}${endpoint.slice(queryEnd)}`;
+};
+
 const authorizeJsonp = (
     options: TransportOptions,
     params: Parameters<ChannelAuthorizer>[0],
@@ -214,7 +222,7 @@ const authorizeJsonp = (
         callback(error, data);
     };
     const callbackName = encodeURIComponent(`Pusher.auth_callbacks['${id}']`);
-    script.src = `${options.endpoint}?callback=${callbackName}&${query}`;
+    script.src = appendQuery(options.endpoint, `callback=${callbackName}&${query}`);
     script.onerror = script.onload = () => finish(new Error("JSONP channel authorization failed"), null);
     callbacks[id] = (data: Parameters<AuthorizationCallback>[1]) => finish(null, data);
     try {
