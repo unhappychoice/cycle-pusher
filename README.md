@@ -28,6 +28,37 @@ that release. Event-name filtering, presence selectors, and channel
 namespace isolation require [building the current source](#build-from-source),
 which targets `@cycle/run` 5.x.
 
+### Quick start
+
+After installing from npm, add this to your browser app's entry point. Replace
+the placeholders with the key and cluster from your Pusher Channels app.
+
+```javascript
+import {run} from "@cycle/run";
+import {makePusherDriver} from "cycle-pusher";
+import Stream from "xstream";
+
+run(({pusher}) => {
+    pusher.select("quick-start", "hello").addListener({
+        next: data => console.log("Received", data)
+    });
+    return {pusher: Stream.never()};
+}, {
+    pusher: makePusherDriver("YOUR_APP_KEY", {
+        cluster: "YOUR_APP_CLUSTER",
+        encrypted: true
+    })
+});
+```
+
+Open the app in your browser. Once the `quick-start` subscription appears in
+the Pusher Debug Console, use the
+[Event Creator](https://pusher.com/docs/channels/getting_started/debugging/#sending-test-events-using-the-event-creator)
+in the same Pusher app to publish `hello` on `quick-start` with
+`{"message":"Hello!"}` as the data. The browser console logs the received
+payload. This example uses a public channel, which requires no authorization endpoint.
+See [Usage with npm 2.0.9](#usage-with-npm-209) for this release's selector behavior.
+
 ### Types
 
 See the [API reference](./docs/api-reference.md) for driver configuration,
