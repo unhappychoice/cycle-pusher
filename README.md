@@ -114,6 +114,7 @@ export interface SendError {
         | "public-channel"
         | "connection-unavailable"
         | "subscription-error"
+        | "queue-overflow"
         | "trigger-rejected"
         | "trigger-error";
     cause?: unknown;
@@ -253,6 +254,11 @@ Once the channel is subscribed, new events can be sent. The queue copies the cha
 name, event name, and data reference when the sink emits. Keep referenced data unchanged
 until the event is sent.
 
+Each driver instance can hold up to 1,000 pending sends across all channels,
+including while connecting. At capacity, the driver drops the incoming event
+and reports `queue-overflow` on the target channel's send-error stream.
+Accepted events stay in FIFO order within each channel.
+
 Observe failures with `sources.pusher.selectSendErrors("private-channel1")`. The stream
 emits `SendError` values with the outgoing `payload`, a `reason`, and a `cause` when
 available. Attach a listener before sending to observe the failures listed below.
@@ -263,6 +269,7 @@ Invalid event names are reported through the optional `onSendFailure` callback.
 | `channel-not-registered` | The target channel has not been registered. |
 | `public-channel` | The target is a registered public channel. The driver rejects the send before queueing it. |
 | `subscription-error` | The channel subscription failed or confirmation did not arrive before the queued sends timed out. Each queued send for that channel emits a failure. |
+| `queue-overflow` | The driver already holds 1,000 pending sends across all channels. |
 | `connection-unavailable` | Pusher entered or is in the `unavailable`, `failed`, or `disconnected` state. Each queued send emits a failure. |
 | `trigger-rejected` | Pusher returned `false` when the driver attempted the send. |
 | `trigger-error` | Pusher threw while attempting the send. |

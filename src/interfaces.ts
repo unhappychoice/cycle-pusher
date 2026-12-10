@@ -53,6 +53,7 @@ export interface SendError {
         | "public-channel"
         | "connection-unavailable"
         | "subscription-error"
+        | "queue-overflow"
         | "trigger-rejected"
         | "trigger-error";
     cause?: unknown;

@@ -33,6 +33,12 @@ next `pusher:subscription_succeeded` event. See the
 Listening to a selector starts the channel subscription if needed. Selectors
 for the same channel share that subscription.
 
+If a subscription acknowledgement times out, the driver reconnects automatically
+once for that channel. If the retry also times out, the connection stays open and
+the expired acknowledgement is ignored. Start listening to a new selector for the
+affected channel to retry on a fresh connection. A successful acknowledgement
+restores the channel's automatic recovery.
+
 | Method | Stream emits |
 | --- | --- |
 | `select(channelName, eventName)` | Data for the requested event. Presence member events are converted to `{id, info}`. |
@@ -57,8 +63,9 @@ Events enabled.
 Sends to registered public channels are rejected before queueing and emit a
 `public-channel` error through `selectSendErrors(channelName)`.
 
-Use that selector to observe other failures for the channel,
-including authorization failures, subscription confirmation timeouts, and connection failures. See
+Use that selector to observe other failures for the channel, including authorization
+failures, subscription confirmation timeouts, connection failures, and overflow of
+the 1,000-event pending queue shared across channels. See
 [Client events](../README.md#client-events) for the error reasons and queue behavior.
 
 The optional `onSendFailure` callback receives the payload and a `reason` of
