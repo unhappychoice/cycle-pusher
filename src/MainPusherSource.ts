@@ -18,6 +18,7 @@ import {
     SUBSCRIPTION_SUCCEEDED,
     protectMemberRoster,
     readMemberEntries,
+    snapshotMembers,
     toMember
 } from "./members";
 import {SUBSCRIPTION_ERROR, SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
@@ -128,7 +129,11 @@ export class MainPusherSource implements PusherSource {
         if (this.disposed) return Stream.empty();
         this.requireChannelName(channelName);
         const events$ = this.selectEvents(channelName, [eventName]);
-        return isMemberEvent(eventName) ? events$.filter(isMember).map(toMember) : events$;
+        if (isMemberEvent(eventName)) return events$.filter(isMember).map(toMember);
+        if (eventName === SUBSCRIPTION_SUCCEEDED) {
+            return events$.map(data => this.snapshotSubscriptionData(channelName, data));
+        }
+        return events$;
     }
 
     public selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata> {
@@ -148,7 +153,11 @@ export class MainPusherSource implements PusherSource {
                         if (isMemberEvent(eventName) && !isMember(data)) return;
                         const userId = metadata?.user_id;
                         emit({
-                            data: isMemberEvent(eventName) ? toMember(data) : data,
+                            data: isMemberEvent(eventName)
+                                ? toMember(data)
+                                : eventName === SUBSCRIPTION_SUCCEEDED
+                                  ? this.snapshotSubscriptionData(channelName, data)
+                                  : data,
                             metadata: userId === undefined ? {} : {user_id: String(userId)}
                         });
                     };
@@ -564,6 +573,12 @@ export class MainPusherSource implements PusherSource {
         if (!channelName.startsWith("presence-")) {
             throw new Error(`Cannot select members of "${channelName}". A presence channel is required.`);
         }
+    }
+
+    private snapshotSubscriptionData(channelName: string, data: any): any {
+        if (!data || !channelName.startsWith("presence-")) return data;
+        const channel = this.pusher.channel(channelName) as PresenceChannel | undefined;
+        return data === channel?.members ? snapshotMembers(data) : data;
     }
 
     private selectEvents(
