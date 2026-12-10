@@ -185,7 +185,12 @@ export class MainPusherSource implements PusherSource {
 
     public send(input: PayloadInput): void {
         if (this.disposed) return;
-        const {channelName, eventName, data} = input;
+        const {eventName} = input;
+        if (typeof eventName !== "string" || !eventName.startsWith("client-")) {
+            this.onSendFailure?.({payload: input, reason: "invalid-event-name"});
+            return;
+        }
+        const {channelName, data} = input;
         const payload = {channelName, eventName, data};
         const channel = this.pusher.channel(payload.channelName);
         if (!channel || channel.subscriptionCancelled || typeof channel.trigger !== "function") {
