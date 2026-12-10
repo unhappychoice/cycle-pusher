@@ -649,7 +649,12 @@ export class MainPusherSource implements PusherSource {
     private dispatch<T>(listeners: EventListeners<T>, data: T): void {
         const snapshot = (listeners.snapshot ??= [...listeners.active]);
         snapshot.forEach(listener => {
-            if (!this.disposed) listener.next(data);
+            if (this.disposed) return;
+            try {
+                listener.next(data);
+            } catch (error) {
+                console.error("Pusher receive selector threw", error);
+            }
         });
     }
 
