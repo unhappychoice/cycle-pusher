@@ -28,6 +28,37 @@ that release. Event-name filtering, presence selectors, and channel
 namespace isolation require [building the current source](#build-from-source),
 which targets `@cycle/run` 5.x.
 
+### Quick start
+
+After installing from npm, add this to your browser app's entry point. Replace
+the placeholders with the key and cluster from your Pusher Channels app.
+
+```javascript
+import {run} from "@cycle/run";
+import {makePusherDriver} from "cycle-pusher";
+import Stream from "xstream";
+
+run(({pusher}) => {
+    pusher.select("quick-start", "hello").addListener({
+        next: data => console.log("Received", data)
+    });
+    return {pusher: Stream.never()};
+}, {
+    pusher: makePusherDriver("YOUR_APP_KEY", {
+        cluster: "YOUR_APP_CLUSTER",
+        encrypted: true
+    })
+});
+```
+
+Open the app in your browser. Once the `quick-start` subscription appears in
+the Pusher Debug Console, use the
+[Event Creator](https://pusher.com/docs/channels/getting_started/debugging/#sending-test-events-using-the-event-creator)
+in the same Pusher app to publish `hello` on `quick-start` with
+`{"message":"Hello!"}` as the data. The browser console logs the received
+payload. This example uses a public channel, which requires no authorization endpoint.
+See [Usage with npm 2.0.9](#usage-with-npm-209) for this release's selector behavior.
+
 ### Types
 
 See the [API reference](./docs/api-reference.md) for driver configuration,
@@ -310,8 +341,10 @@ function main(sources) {
 Subscribing to a presence channel requires an authorization endpoint (see `channelAuthorization` in the pusher options).
 
 In the source build, private and presence channel authorization times out after
-10 seconds and emits `pusher:subscription_error`. The built-in AJAX authorizer
-aborts the expired request. Once Pusher sends the subscription request, the server
+10 seconds and emits `pusher:subscription_error`. This deadline includes any
+sign-in wait after a presence authorization response without `channel_data`.
+The built-in AJAX authorizer aborts an expired request that is still in flight.
+Once Pusher sends the subscription request, the server
 has 10 seconds to acknowledge it before the driver emits `pusher:subscription_error`
 with type `SubscriptionError`. The driver reconnects and Pusher resubscribes to
 registered channels on the new connection. A fresh selector can retry an
@@ -466,7 +499,7 @@ and where to start reading the source.
 
 ### Lint and formatting
 
-After `npm ci`, run `npm run lint` to check the library and example source files.
+After `npm ci`, run `npm run lint` to check the library, example, and test files.
 Run `npm run format:check` to check formatting or `npm run format` to apply it.
 
 ### License

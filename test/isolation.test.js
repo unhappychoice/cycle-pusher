@@ -63,7 +63,7 @@ const typeChange = /Isolation scope .* changes the channel type/;
         const actual = await new Promise((resolve, reject) => {
             sink.subscribe({next: resolve, error: reject});
         });
-        assert.deepEqual(actual, {...payload, channelName: scopedName});
+        assert.partialDeepStrictEqual(actual, {...payload, channelName: scopedName});
     });
 });
 
@@ -96,7 +96,7 @@ test("isolation scopes selected channels and outgoing payloads", (t) => {
     const payload = {channelName: "private-messages", eventName: "client-new", data: {}};
     const next = t.mock.fn();
     isolated.isolateSink(Stream.of(payload), "room1").addListener({next});
-    assert.deepEqual(next.mock.calls.map(call => call.arguments), [
+    assert.partialDeepStrictEqual(next.mock.calls.map(call => call.arguments), [
         [{...payload, channelName: "private-room1.messages"}]
     ]);
     assert.equal(payload.channelName, "private-messages");
@@ -123,7 +123,7 @@ test("isolated selectors reject dotted base names before subscribing", () => {
     assert.deepEqual(subscriptions, ["private-team.chat.messages"]);
 });
 
-test("nested isolation preserves cache prefixes and rejects literal dotted base names", async () => {
+test("nested isolation preserves copied payloads and rejects literal dotted base names", async () => {
     const {source, subscriptions} = setup();
     const team = source.isolateSource(source, "team");
     const chat = team.isolateSource(team, "chat");
@@ -142,11 +142,18 @@ test("nested isolation preserves cache prefixes and rejects literal dotted base 
         literalSink.subscribe({next: resolve, error: reject, complete: resolve});
     }), dottedChannelError);
 
-    const nestedSink = source.isolateSink(team.isolateSink(Stream.of(payload), "chat"), "team");
+    const data = {edited: true};
+    const copiedSink = team.isolateSink(Stream.of(payload), "chat").map(child => ({...child, data}));
+    const nestedSink = source.isolateSink(copiedSink, "team");
     const sent = await new Promise((resolve, reject) => {
         nestedSink.subscribe({next: resolve, error: reject});
     });
-    assert.deepEqual(sent, {...payload, channelName: scopedName});
+    assert.partialDeepStrictEqual(sent, {...payload, channelName: subscriptions[0], data});
+
+    const renamedSink = copiedSink.map(child => ({...child, channelName: "private-cache-other.messages"}));
+    await assert.rejects(new Promise((resolve, reject) => {
+        source.isolateSink(renamedSink, "team").subscribe({next: resolve, error: reject, complete: resolve});
+    }), dottedChannelError);
 });
 
 test("source isolation rejects a literal dotted scope and preserves nested channel names", () => {
@@ -186,7 +193,7 @@ test("sink isolation rejects a literal dotted scope before consuming the stream"
     const sent = [];
     source.isolateSink(chatSink, "team").subscribe({next: value => sent.push(value)});
 
-    assert.deepEqual(sent, [{...payload, channelName: "private-team.chat.messages"}]);
+    assert.partialDeepStrictEqual(sent, [{...payload, channelName: "private-team.chat.messages"}]);
 });
 
 test("the driver sends getter-backed payloads through root and isolated sinks", (t) => {

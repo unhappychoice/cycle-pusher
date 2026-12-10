@@ -97,6 +97,25 @@ function succeed(channel) {
     channel.emit("pusher:subscription_succeeded");
 }
 
+test("sends a copied child payload to the nested source channel", () => {
+    const sink = Stream.create();
+    const source = makePusherDriver("key", {})(sink);
+    const team = source.isolateSource(source, "team");
+    const chat = team.isolateSource(team, "chat");
+    const outgoing = {...payload, channelName: "private-cache-room"};
+    chat.select(outgoing.channelName, "message").addListener({});
+
+    const socket = FakePusher.instance;
+    const channel = socket.channel("private-cache-team.chat.room");
+    socket.connect();
+    succeed(channel);
+
+    const data = {edited: true};
+    const copied = team.isolateSink(Stream.of(outgoing), "chat").map(child => ({...child, data}));
+    forward(source.isolateSink(copied, "team"), sink);
+    assert.deepEqual(channel.sent, [[outgoing.eventName, data]]);
+});
+
 test("sends a completed one-shot sink after subscription succeeds", () => {
     const {sink, socket, channel, errors} = setup();
     forward(Stream.of(payload), sink);
@@ -121,6 +140,24 @@ test("drains sends for a channel registered only through the metadata selector",
     socket.connect();
     succeed(channel);
     assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
+});
+
+test("reads the root sink event name once and triggers with the validated value", () => {
+    const {sink, socket, channel, errors} = setup();
+    socket.connect();
+    succeed(channel);
+    let eventNameReads = 0;
+
+    sink.shamefullySendNext({
+        ...payload,
+        get eventName() {
+            return ++eventNameReads === 1 ? "client-first" : "message";
+        }
+    });
+
+    assert.equal(eventNameReads, 1);
+    assert.deepEqual(channel.sent, [["client-first", payload.data]]);
+    assert.deepEqual(errors, []);
 });
 
 test("preserves queued payload fields when the input object is reused", () => {

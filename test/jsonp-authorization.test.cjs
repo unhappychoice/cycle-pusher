@@ -39,9 +39,12 @@ test("removes browser JSONP authorization artifacts and allows another request",
         await t.test(outcome, (t) => {
             t.mock.timers.enable({apis: ["setTimeout"]});
             const params = {marker: "test marker & token"};
+            const tenant = outcome === "success" || outcome === "error" ? "blue" : null;
+            const fragment = outcome === "error" ? "#details?tab=auth" : "";
+            const endpoint = `/auth${tenant ? `?tenant=${tenant}` : ""}${fragment}`;
             const options = outcome === "disposal"
                 ? {authTransport: "jsonp", authEndpoint: "/auth", auth: {params}}
-                : {channelAuthorization: {transport: "jsonp", endpoint: "/auth", params, paramsProvider: () => ({dynamic: "value"})}};
+                : {channelAuthorization: {transport: "jsonp", endpoint, params, paramsProvider: () => ({dynamic: "value"})}};
             const driver = makePusherDriver("test-key", {cluster: "eu", ...options});
             const start = () => {
                 const source = driver(Stream.never());
@@ -57,6 +60,8 @@ test("removes browser JSONP authorization artifacts and allows another request",
                 const script = scripts[0];
                 const url = new URL(script.src, "https://example.test");
                 assert.equal(url.pathname, "/auth");
+                assert.equal(url.searchParams.get("tenant"), tenant);
+                assert.equal(url.hash, fragment);
                 assert.equal(url.searchParams.get("marker"), params.marker);
                 assert.equal(url.searchParams.get("channel_name"), channel);
                 assert.equal(url.searchParams.get("socket_id"), "1.2");
@@ -80,7 +85,12 @@ test("removes browser JSONP authorization artifacts and allows another request",
                 insert.mock.restore();
             } else {
                 const {script, callback} = request(source, "private-room");
-                if (outcome === "success") callback(auth);
+                if (outcome === "success") {
+                    callback(auth);
+                    assert.deepEqual(send.mock.calls.at(-1).arguments, [
+                        "pusher:subscribe", {auth: auth.auth, channel_data: undefined, channel: "private-room"}
+                    ]);
+                }
                 if (outcome === "error") script.onerror();
                 if (outcome === "missing callback") script.onload();
                 if (outcome === "timeout") t.mock.timers.tick(10_000);

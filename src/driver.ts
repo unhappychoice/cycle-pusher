@@ -29,11 +29,6 @@ export const makePusherDriver = (
             payload$.subscribe({
                 next: payload => {
                     if (!payload) return;
-                    const {eventName} = payload;
-                    if (typeof eventName !== "string" || !eventName.startsWith("client-")) {
-                        reportSendFailure?.({payload, reason: "invalid-event-name"});
-                        return;
-                    }
                     source.send(payload);
                 },
                 error: () => {},
