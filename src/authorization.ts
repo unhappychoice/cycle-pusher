@@ -61,6 +61,7 @@ export const installChannelAuthorization = (
         const group = pending.get(transport) ?? createPendingAuthorizations();
         const {cancellations, close} = group;
         let abortRequested = false;
+        let responseReceived = false;
         let request: AuthorizationRequest | undefined;
         const settle = () => {
             if (!cancellations.delete(cancel)) return false;
@@ -72,6 +73,7 @@ export const installChannelAuthorization = (
             return true;
         };
         const abort = () => {
+            if (responseReceived) return;
             abortRequested = true;
             request?.abort();
         };
@@ -97,25 +99,37 @@ export const installChannelAuthorization = (
             pending.set(transport, group);
             transport?.bind("closed", close);
         }
+        const finish: AuthorizationCallback = (error, data) => {
+            if (settle()) deliver(error, data);
+        };
         const onResult: AuthorizationCallback = (error, data) => {
-            if (!settle()) return;
+            if (responseReceived || !cancellations.has(cancel)) return;
+            responseReceived = true;
             if (!error && params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)) {
                 const secret = data?.shared_secret;
                 if (typeof secret !== "string" || !ENCRYPTED_CHANNEL_SECRET.test(secret)) {
-                    return deliver(new Error("Invalid shared_secret for encrypted channel"), null);
+                    return finish(new Error("Invalid shared_secret for encrypted channel"), null);
                 }
             }
             if (!error && params.channelName.startsWith("presence-")) {
-                if (data == null) return deliver(new Error("Invalid presence authorization response"), null);
+                if (data == null) return finish(new Error("Invalid presence authorization response"), null);
                 const {channel_data} = data;
                 if (channel_data != null && !isValidPresenceChannelData(channel_data)) {
-                    return deliver(new Error("Invalid presence authorization channel_data"), null);
+                    return finish(new Error("Invalid presence authorization channel_data"), null);
                 }
             }
             if (!error && typeof data?.auth !== "string") {
-                return deliver(new Error("Channel authorization response must contain an auth string"), null);
+                return finish(new Error("Channel authorization response must contain an auth string"), null);
             }
-            deliver(error, data);
+            // Keep the deadline active until Pusher can process an auth-only presence response.
+            if (!error && params.channelName.startsWith("presence-") && data?.channel_data == null) {
+                const signIn = socket.user.signinDonePromise;
+                if (signIn) {
+                    void signIn.then(() => finish(null, data));
+                    return;
+                }
+            }
+            finish(error, data);
         };
         try {
             if (transportOptions) {

@@ -434,6 +434,60 @@ function mockAuthorizationRequests(t) {
     );
 });
 
+test("presence authorization times out while waiting for sign-in and only the retry subscribes", async t => {
+    const channel = "presence-room";
+    const user_data = JSON.stringify({id: "alice"});
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const requests = mockAuthorizationRequests(t);
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        userAuthentication: {customHandler: (_params, callback) => callback(null, {auth: "signin", user_data})},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const presenceRequests = () => sendEvent.mock.calls.map(call => call.arguments)
+        .filter(([event, data]) => event === "pusher:subscribe" && data.channel === channel);
+    pusher.signin();
+    assert.deepEqual(sendEvent.mock.calls[0].arguments, ["pusher:signin", {auth: "signin", user_data}]);
+
+    const errors = [];
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+    t.mock.timers.tick(9_000);
+    finishAuthorization(requests[0], {auth: "test-key:expired"});
+    t.mock.timers.tick(999);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(presenceRequests(), []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(errors, [{type: "AuthError", error: "Channel authorization timed out"}]);
+    assert.equal(pusher.channel(channel).subscriptionPending, false);
+    assert.equal(requests[0].abort.mock.callCount(), 0);
+
+    const rosters = [];
+    source.selectMembers(channel).addListener({next: members => rosters.push(members)});
+    assert.equal(requests.length, 2);
+    finishAuthorization(requests[1], {auth: "test-key:retry"});
+    assert.deepEqual(presenceRequests(), []);
+    pusher.connection.emit("message", {event: "pusher:signin_success", data: {user_data}});
+    await nextTurn();
+    assert.deepEqual(presenceRequests(), [
+        ["pusher:subscribe", {auth: "test-key:retry", channel, channel_data: undefined}],
+    ]);
+    pusher.connection.emit("message", {
+        channel,
+        event: "pusher_internal:subscription_succeeded",
+        data: {presence: {hash: {alice: {name: "Alice"}}, count: 1}},
+    });
+    t.mock.timers.tick(10_000);
+    assert.deepEqual(rosters, [[{id: "alice", info: {name: "Alice"}}]]);
+    assert.equal(pusher.channel(channel).members.me.id, "alice");
+    assert.equal(errors.length, 1);
+    assert.equal(pusher.connection.state, "connected");
+});
+
 async function assertPresenceAuthorizationRetry(t, response, message) {
     const channel = "presence-room";
     const socketId = "123.456";
