@@ -3,7 +3,8 @@
 ## Set up the repository
 
 Fork and clone the repository, then create a branch for your change. Use Node.js
-24 and npm. From the repository root, install the locked dependencies
+24 and npm, and have `tar` on your PATH for the package smoke test. From the
+repository root, install the locked dependencies
 and build the library before setting up the example:
 
 ```sh

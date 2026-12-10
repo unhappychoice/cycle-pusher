@@ -98,6 +98,67 @@ function succeed(channel) {
     channel.emit("pusher:subscription_succeeded");
 }
 
+const pendingCapacity = 1000;
+
+[1, 2].forEach(channelCount => {
+    test(`bounds a stalled send burst across ${channelCount} registered channel(s)`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const {sink, source, socket, errors} = setup();
+        const channelNames = [payload.channelName, "private-other"].slice(0, channelCount);
+        const errorsByChannel = [errors, []];
+        channelNames.slice(1).forEach(name => {
+            source.select(name, "message").addListener({});
+            source.selectSendErrors(name).addListener({next: error => errorsByChannel[1].push(error)});
+        });
+
+        const events = Array.from({length: pendingCapacity + 4}, (_, id) => ({
+            ...payload, channelName: channelNames[id % channelCount], data: {id}
+        }));
+        events.forEach((event, index) => {
+            if (index === pendingCapacity + 2) socket.connect();
+            sink.shamefullySendNext(event);
+        });
+
+        channelNames.forEach((name, index) => {
+            const channel = socket.channel(name);
+            const overflow = events.slice(pendingCapacity).filter(event => event.channelName === name);
+            assert.deepEqual(errorsByChannel[index], overflow.map(payload => ({payload, reason: "queue-overflow"})));
+            assert.deepEqual(channel.sent, []);
+            succeed(channel);
+            const accepted = events.slice(0, pendingCapacity).filter(event => event.channelName === name);
+            const next = {...payload, channelName: name, data: {id: events.length}};
+            sink.shamefullySendNext(next);
+            t.mock.timers.tick(0);
+            assert.deepEqual(channel.sent, [...accepted, next].map(event => [event.eventName, event.data]));
+        });
+    });
+});
+
+["subscription-error", "connection-unavailable"].forEach(reason => {
+    test(`reclaims pending capacity after ${reason}`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const {sink, socket, channel, errors} = setup();
+        socket.connect();
+        for (let index = 0; index < pendingCapacity; index++) sink.shamefullySendNext(payload);
+
+        if (reason === "subscription-error") {
+            channel.subscriptionPending = false;
+            channel.emit("pusher:subscription_error");
+        } else {
+            socket.changeState("unavailable");
+        }
+        assert.deepEqual(errors.map(error => error.reason), Array(pendingCapacity).fill(reason));
+
+        socket.changeState("connecting");
+        for (let index = 0; index <= pendingCapacity; index++) sink.shamefullySendNext(payload);
+        assert.deepEqual(errors.slice(pendingCapacity), [{payload, reason: "queue-overflow"}]);
+        socket.connect();
+        succeed(channel);
+        t.mock.timers.runAll();
+        assert.equal(channel.sent.length, pendingCapacity);
+    });
+});
+
 test("sends a copied child payload to the nested source channel", () => {
     const sink = Stream.create();
     const source = makePusherDriver("key", {})(sink);

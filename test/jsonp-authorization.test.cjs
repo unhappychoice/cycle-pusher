@@ -1,112 +1,150 @@
 const assert = require("node:assert/strict");
-const {test} = require("node:test");
+const {before, test} = require("node:test");
 const Stream = require("xstream").default;
 
-test("removes browser JSONP authorization artifacts and allows another request", async (t) => {
-    const scripts = [];
-    const head = {
-        insertBefore(script) {
-            scripts.unshift(script);
-        }
-    };
-    globalThis.window = {JSON, crypto: globalThis.crypto};
-    globalThis.self = window;
-    globalThis.document = {
+const endpoint = "/test/channel-auth";
+const fragment = "#details?tab=auth";
+const modernEndpoint = `${endpoint}?tenant=blue${fragment}`;
+const channel = "private-chat";
+const socketId = "123.456";
+const scripts = new Set();
+const head = {
+    insertBefore: script => scripts.add(script),
+};
+let Pusher;
+let makePusherDriver;
+
+before(t => {
+    const document = {
         body: {},
         head,
-        documentElement: head,
         location: {protocol: "https:"},
-        getElementsByTagName: () => [head],
-        createElement: () => ({
-            remove() {
-                const index = scripts.indexOf(this);
-                if (index >= 0) scripts.splice(index, 1);
-            }
-        })
+        createElement(type) {
+            assert.equal(type, "script");
+            return {remove() { scripts.delete(this); }};
+        },
     };
-    t.after(() => {
-        delete globalThis.window;
-        delete globalThis.self;
-        delete globalThis.document;
-    });
-    const Pusher = require("pusher-js/dist/web/pusher.js");
+    globalThis.window = {JSON, crypto: globalThis.crypto, navigator: {}};
+    globalThis.self = globalThis.window;
+    globalThis.document = document;
+    Pusher = require("pusher-js/dist/web/pusher.js");
     t.mock.module("pusher-js", {defaultExport: Pusher});
     t.mock.method(Pusher.prototype, "connect", () => {});
-    const send = t.mock.method(Pusher.prototype, "send_event", () => true);
-    const {makePusherDriver} = require("../dist");
-
-    for (const outcome of ["success", "error", "missing callback", "timeout", "disposal", "insertion failure"]) {
-        await t.test(outcome, (t) => {
-            t.mock.timers.enable({apis: ["setTimeout"]});
-            const params = {marker: "test marker & token"};
-            const tenant = outcome === "success" || outcome === "error" ? "blue" : null;
-            const fragment = outcome === "error" ? "#details?tab=auth" : "";
-            const endpoint = `/auth${tenant ? `?tenant=${tenant}` : ""}${fragment}`;
-            const options = outcome === "disposal"
-                ? {authTransport: "jsonp", authEndpoint: "/auth", auth: {params}}
-                : {channelAuthorization: {transport: "jsonp", endpoint, params, paramsProvider: () => ({dynamic: "value"})}};
-            const driver = makePusherDriver("test-key", {cluster: "eu", ...options});
-            const start = () => {
-                const source = driver(Stream.never());
-                t.after(() => source.dispose());
-                const {connection} = Pusher.instances.at(-1);
-                connection.state = "connected";
-                connection.socket_id = "1.2";
-                return source;
-            };
-            const request = (source, channel) => {
-                source.select(channel, "message").addListener({next: assert.fail});
-                assert.equal(scripts.length, 1);
-                const script = scripts[0];
-                const url = new URL(script.src, "https://example.test");
-                assert.equal(url.pathname, "/auth");
-                assert.equal(url.searchParams.get("tenant"), tenant);
-                assert.equal(url.hash, fragment);
-                assert.equal(url.searchParams.get("marker"), params.marker);
-                assert.equal(url.searchParams.get("channel_name"), channel);
-                assert.equal(url.searchParams.get("socket_id"), "1.2");
-                if (options.channelAuthorization) assert.equal(url.searchParams.get("dynamic"), "value");
-                const callback = url.searchParams.get("callback");
-                const [, id] = /^Pusher\.auth_callbacks\['(\d+)'\]$/.exec(callback);
-                assert.deepEqual(Object.keys(window.Pusher.auth_callbacks), [id]);
-                return {script, callback: window.Pusher.auth_callbacks[id]};
-            };
-            const assertClean = () => {
-                assert.deepEqual(scripts, []);
-                assert.deepEqual(Object.keys(window.Pusher.auth_callbacks), []);
-            };
-            const auth = {auth: "test-key:signature"};
-            let source = start();
-            const sentBefore = send.mock.callCount();
-
-            if (outcome === "insertion failure") {
-                const insert = t.mock.method(head, "insertBefore", () => { throw new Error("Insertion failed"); });
-                source.select("private-room", "message").addListener({next: assert.fail});
-                insert.mock.restore();
-            } else {
-                const {script, callback} = request(source, "private-room");
-                if (outcome === "success") {
-                    callback(auth);
-                    assert.deepEqual(send.mock.calls.at(-1).arguments, [
-                        "pusher:subscribe", {auth: auth.auth, channel_data: undefined, channel: "private-room"}
-                    ]);
-                }
-                if (outcome === "error") script.onerror();
-                if (outcome === "missing callback") script.onload();
-                if (outcome === "timeout") t.mock.timers.tick(10_000);
-                if (outcome === "disposal") source.dispose();
-                assert.equal(script.onerror, null);
-                assert.equal(script.onload, null);
-            }
-            assertClean();
-            assert.equal(send.mock.callCount(), sentBefore + Number(outcome === "success"));
-
-            if (outcome === "disposal") source = start();
-            request(source, "private-retry").callback(auth);
-            assertClean();
-            assert.deepEqual(send.mock.calls.at(-1).arguments, [
-                "pusher:subscribe", {auth: auth.auth, channel_data: undefined, channel: "private-retry"}
-            ]);
-        });
-    }
+    ({makePusherDriver} = require("../dist"));
 });
+
+for (const outcome of ["success", "error", "missing callback", "timeout", "disposal", "legacy"]) {
+    test(`browser JSONP authorization cleans up after ${outcome} and allows a later request`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const legacy = outcome === "legacy";
+        const {source, sendEvent} = connect(t, legacy);
+        const errors = t.mock.fn();
+        source.select(channel, "pusher:subscription_error").addListener({next: errors});
+        const first = currentRequest(legacy);
+        const lateCallback = window.Pusher.auth_callbacks[first.id];
+
+        switch (outcome) {
+            case "success":
+            case "legacy":
+                lateCallback({auth: "test-key:first"});
+                assertSubscription(sendEvent, "test-key:first");
+                break;
+            case "error":
+                first.script.onerror();
+                assertAuthError(errors, "Channel authorization script failed to load");
+                break;
+            case "missing callback":
+                first.script.onload();
+                assertAuthError(errors, "JSONP channel authorization failed");
+                break;
+            case "timeout":
+                t.mock.timers.tick(10_000);
+                assertAuthError(errors, "Channel authorization timed out");
+                break;
+            case "disposal":
+                source.dispose();
+                assert.equal(errors.mock.callCount(), 0);
+                break;
+        }
+        assertClean(first);
+
+        const retry = ["error", "missing callback", "timeout"].includes(outcome) ? {source, sendEvent} : connect(t);
+        retry.source.select(channel, "message").addListener({next() {}});
+        const second = currentRequest();
+        assert.notEqual(second.id, first.id);
+        lateCallback({auth: "test-key:stale"});
+        assert.equal(retry.sendEvent.mock.callCount(), 0);
+        window.Pusher.auth_callbacks[second.id]({auth: "test-key:retry"});
+        assertSubscription(retry.sendEvent, "test-key:retry");
+        assertClean(second);
+        retry.source.dispose();
+    });
+}
+
+test("browser JSONP authorization cleans up when script insertion throws", t => {
+    const {source, sendEvent} = connect(t);
+    const errors = t.mock.fn();
+    let first;
+    const insert = t.mock.method(head, "insertBefore", script => {
+        scripts.add(script);
+        first = currentRequest();
+        throw new Error("Script insertion failed");
+    });
+    source.select(channel, "pusher:subscription_error").addListener({next: errors});
+    assertAuthError(errors, "Script insertion failed");
+    assertClean(first);
+
+    insert.mock.restore();
+    source.select(channel, "message").addListener({next() {}});
+    const retry = currentRequest();
+    window.Pusher.auth_callbacks[retry.id]({auth: "test-key:retry"});
+    assertSubscription(sendEvent, "test-key:retry");
+    assertClean(retry);
+});
+
+function connect(t, legacy = false) {
+    const params = {marker: "test marker & value"};
+    const options = legacy
+        ? {authEndpoint: endpoint, authTransport: "jsonp", auth: {params}}
+        : {channelAuthorization: {endpoint: modernEndpoint, transport: "jsonp", params, paramsProvider: () => ({dynamic: "a+b"})}};
+    const source = makePusherDriver("test-key", {cluster: "test", ...options})(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = socketId;
+    return {source, sendEvent: t.mock.method(pusher, "send_event", () => true)};
+}
+
+function currentRequest(legacy = false) {
+    assert.equal(scripts.size, 1);
+    const [script] = scripts;
+    const url = new URL(script.src, "https://example.test");
+    assert.equal(url.pathname, endpoint);
+    assert.equal(url.searchParams.get("tenant"), legacy ? null : "blue");
+    assert.equal(url.hash, legacy ? "" : fragment);
+    assert.equal(url.searchParams.get("socket_id"), socketId);
+    assert.equal(url.searchParams.get("channel_name"), channel);
+    assert.equal(url.searchParams.get("marker"), "test marker & value");
+    assert.equal(url.searchParams.get("dynamic"), legacy ? null : "a+b");
+    const callback = url.searchParams.get("callback");
+    const [, id] = /^Pusher\.auth_callbacks\['(\d+)'\]$/.exec(callback);
+    assert.equal(typeof window.Pusher.auth_callbacks[id], "function");
+    return {script, id};
+}
+
+function assertClean({script, id}) {
+    assert.equal(scripts.has(script), false);
+    assert.equal(script.onerror, null);
+    assert.equal(script.onload, null);
+    assert.equal(Object.hasOwn(window.Pusher.auth_callbacks, id), false);
+}
+
+function assertSubscription(sendEvent, auth) {
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth, channel, channel_data: undefined}],
+    ]);
+}
+
+function assertAuthError(errors, error) {
+    assert.deepEqual(errors.mock.calls.map(call => call.arguments), [[{type: "AuthError", error}]]);
+}

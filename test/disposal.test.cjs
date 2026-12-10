@@ -55,6 +55,9 @@ class FakePusher {
 
     constructor() {
         FakePusher.instances.push(this);
+        const network = FakePusher.Runtime.getNetwork();
+        network.bind("online", () => {}, this);
+        network.bind("offline", () => {}, this);
     }
 
     subscribe(name) {
@@ -85,6 +88,7 @@ class FakePusher {
 
 const pusherModule = require.resolve("pusher-js");
 const realPusher = require(pusherModule);
+FakePusher.Runtime = realPusher.Runtime;
 require.cache[pusherModule].exports = FakePusher;
 const {makePusherDriver} = require("../dist");
 require.cache[pusherModule].exports = realPusher;
@@ -156,6 +160,46 @@ test("source disposal completes connection state and removes its binding immedia
         assert.equal(completions, unsubscribeFirst ? 1 : 2);
         assert.equal(socket.connectionEvents.listenerCount("state_change"), 0);
     }
+});
+
+test("source disposal finishes cleanup and completes other streams when a listener throws", async t => {
+    const network = FakePusher.Runtime.getNetwork();
+    const networkCounts = () => ["online", "offline"].map(event => network.callbacks.get(event)?.length ?? 0);
+    const baseline = networkCounts();
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    const socket = FakePusher.instances.at(-1);
+    const error = new Error("Reset completion failed");
+    const stateComplete = t.mock.fn();
+    const rosterComplete = t.mock.fn();
+    const receiveComplete = t.mock.fn();
+    const sendErrorComplete = t.mock.fn();
+    const reset = t.mock.fn();
+    source.selectChannelResets().addListener({next: reset, complete: () => { throw error; }});
+    source.connectionState().addListener({complete: stateComplete});
+    source.selectMembers("presence-room").addListener({complete: rosterComplete});
+    source.select(payload.channelName, "message").addListener({
+        complete: () => { throw new Error("Receive completion failed"); },
+    });
+    source.select(payload.channelName, "other").addListener({complete: receiveComplete});
+    source.selectSendErrors(payload.channelName).addListener({
+        complete: () => { throw new Error("Send error completion failed"); },
+    });
+    source.selectSendErrors(payload.channelName).addListener({complete: sendErrorComplete});
+    assert.deepEqual(networkCounts(), baseline.map(count => count + 1));
+
+    assert.throws(() => source.dispose(), cause => cause === error);
+    assert.doesNotThrow(() => source.dispose());
+    assert.equal(socket.disconnectCount, 1);
+    assert.deepEqual(socket.connectionEvents.eventNames(), []);
+    assert.equal(socket.channel(payload.channelName).handlers.size, 0);
+    assert.deepEqual(networkCounts(), baseline);
+    assert.equal(reset.mock.callCount(), 0);
+    assert.equal(stateComplete.mock.callCount(), 1);
+    assert.equal(rosterComplete.mock.callCount(), 1);
+    assert.equal(receiveComplete.mock.callCount(), 1);
+    assert.equal(sendErrorComplete.mock.callCount(), 1);
+    await Promise.resolve();
+    assert.equal(FakePusher.instances.includes(socket), false);
 });
 
 test("Cycle run disposes each Pusher client and its channel handlers", async () => {

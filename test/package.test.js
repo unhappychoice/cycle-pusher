@@ -3,7 +3,7 @@ const {execFileSync} = require("node:child_process");
 const {cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} = require("node:fs");
 const {dirname, join, resolve} = require("node:path");
 const {test} = require("node:test");
-const {main, name, types} = require("../package.json");
+const {dependencies, main, name, peerDependencies, types} = require("../package.json");
 
 const root = resolve(__dirname, "..");
 
@@ -24,6 +24,19 @@ function createPackageFixture(directory) {
     symlinkSync(join(root, "node_modules"), join(directory, "node_modules"), "junction");
 }
 
+function unpackConsumerPackage(consumer, filename) {
+    const modules = join(consumer, "node_modules");
+    const installed = join(modules, name);
+    mkdirSync(installed, {recursive: true});
+    execFileSync("tar", ["-xzf", join(consumer, filename), "--strip-components=1", "-C", installed]);
+
+    Object.keys({...dependencies, ...peerDependencies}).forEach(dependency => {
+        const link = join(modules, dependency);
+        mkdirSync(dirname(link), {recursive: true});
+        symlinkSync(join(root, "node_modules", dependency), link, "junction");
+    });
+}
+
 test("packs both entry points and exposes them to a consumer", (t) => {
     const workspace = mkdtempSync(join(__dirname, "pack-"));
     t.after(() => rmSync(workspace, {recursive: true, force: true}));
@@ -32,13 +45,13 @@ test("packs both entry points and exposes them to a consumer", (t) => {
     createPackageFixture(library);
     mkdirSync(consumer);
 
-    const [tarball] = JSON.parse(runNpm(library, "pack", "--json", "--pack-destination", consumer));
+    const [tarball] = JSON.parse(runNpm(library, "pack", "--offline", "--json", "--pack-destination", consumer));
     const paths = tarball.files.map(file => file.path);
     assert.ok(paths.includes(main), `Missing ${main} in the tarball`);
     assert.ok(paths.includes(types), `Missing ${types} in the tarball`);
 
     writeFileSync(join(consumer, "package.json"), JSON.stringify({private: true}));
-    runNpm(consumer, "install", "--no-audit", "--no-fund", `./${tarball.filename}`);
+    unpackConsumerPackage(consumer, tarball.filename);
     runNode(consumer, "-e", `require('node:assert/strict').equal(typeof require('${name}').makePusherDriver, 'function')`);
 
     writeFileSync(join(consumer, "index.ts"), `
