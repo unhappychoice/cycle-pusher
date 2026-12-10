@@ -836,6 +836,38 @@ function assertAjaxAuthorizationRetry(t, responseText, message, status) {
     assert.equal(logs.some(message => message.includes(endpointCanary)), false);
 }
 
+test("asynchronous encrypted authorization preserves a frozen response and sends the subscription", async (t) => {
+    const channel = "private-encrypted-room";
+    const auth = "test-key:signature";
+    const sharedSecret = Buffer.alloc(32).toString("base64");
+    const response = Object.freeze({auth, shared_secret: sharedSecret});
+    let respond;
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        nacl: require("tweetnacl"),
+        channelAuthorization: {
+            customHandler: (_, callback) => {
+                respond = () => callback(null, response);
+            },
+        },
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    source.select(channel, "message").addListener({next: assert.fail});
+
+    assert.equal(sendEvent.mock.callCount(), 0);
+    await nextTurn();
+    assert.doesNotThrow(respond);
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth, channel, channel_data: undefined}],
+    ]);
+    assert.equal(response.shared_secret, sharedSecret);
+});
+
 test("invalid encrypted AJAX authorization reports one subscription error and allows a retry", async (t) => {
     const channel = "private-encrypted-room";
     const requests = [];
