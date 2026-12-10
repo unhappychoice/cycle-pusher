@@ -35,6 +35,30 @@ test("removes browser JSONP authorization artifacts and allows another request",
     const send = t.mock.method(Pusher.prototype, "send_event", () => true);
     const {makePusherDriver} = require("../dist");
 
+    for (const option of ["params", "paramsProvider"]) {
+        for (const key of ["socket_id", "channel_name", "callback"]) {
+            await t.test(`rejects JSONP ${option}: ${key}`, (t) => {
+                const insert = t.mock.method(head, "insertBefore", assert.fail);
+                const params = {[key]: "custom value"};
+                const source = makePusherDriver("test-key", {
+                    cluster: "eu",
+                    channelAuthorization: {transport: "jsonp", [option]: option === "params" ? params : () => params},
+                })(Stream.never());
+                t.after(() => source.dispose());
+                const {connection} = Pusher.instances.at(-1);
+                connection.state = "connected";
+                connection.socket_id = "1.2";
+                const errors = [];
+                source.select("private-room", "pusher:subscription_error")
+                    .addListener({next: error => errors.push(error)});
+
+                assert.equal(insert.mock.callCount(), 0);
+                assert.deepEqual(Object.keys(window.Pusher.auth_callbacks), []);
+                assert.deepEqual(errors, [{type: "AuthError", error: `Reserved channel authorization parameter: ${key}`}]);
+            });
+        }
+    }
+
     for (const outcome of ["success", "error", "missing callback", "timeout", "disposal", "insertion failure"]) {
         await t.test(outcome, (t) => {
             t.mock.timers.enable({apis: ["setTimeout"]});

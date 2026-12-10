@@ -7,6 +7,32 @@ const Stream = require("xstream").default;
 const {makePusherDriver} = require("../dist");
 const {MainPusherSource} = require("../dist/MainPusherSource");
 
+test("AJAX rejects reserved authorization parameters before creating an XHR", async (t) => {
+    for (const option of ["params", "paramsProvider"]) {
+        for (const key of ["socket_id", "channel_name"]) {
+            await t.test(`${option}: ${key}`, (t) => {
+                const requests = mockAuthorizationRequests(t);
+                t.mock.method(Pusher.prototype, "connect", () => {});
+                const params = {[key]: "custom value"};
+                const source = makePusherDriver("test-key", {
+                    cluster: "test",
+                    channelAuthorization: {transport: "ajax", [option]: option === "params" ? params : () => params},
+                })(Stream.never());
+                t.after(() => source.dispose());
+                const {connection} = Pusher.instances.at(-1);
+                connection.state = "connected";
+                connection.socket_id = "1.2";
+                const errors = [];
+                source.select("private-room", "pusher:subscription_error")
+                    .addListener({next: error => errors.push(error)});
+
+                assert.deepEqual(requests, []);
+                assert.deepEqual(errors, [{type: "AuthError", error: `Reserved channel authorization parameter: ${key}`}]);
+            });
+        }
+    }
+});
+
 test("a class-based AJAX authorization aborts at the deadline and can be retried", (t) => {
     const channel = "private-chat";
     const socketId = "123.456";
@@ -18,7 +44,7 @@ test("a class-based AJAX authorization aborts at the deadline and can be retried
     class ChannelAuthorization {
         endpoint = endpoint;
         transport = "ajax";
-        params = {static: "a b"};
+        params = {static: "a b", callback: "allowed"};
         paramsProvider = () => ({dynamic: "c&d"});
         headers = {"X-Static": "one"};
         headersProvider = () => ({"X-Dynamic": "two"});
@@ -64,7 +90,7 @@ test("a class-based AJAX authorization aborts at the deadline and can be retried
     requests.forEach(xhr => {
         assert.deepEqual(xhr.open.mock.calls[0].arguments, ["POST", endpoint, true]);
         assert.deepEqual(xhr.send.mock.calls[0].arguments, [
-            `socket_id=${socketId}&channel_name=${channel}&static=a%20b&dynamic=c%26d`,
+            `socket_id=${socketId}&channel_name=${channel}&static=a%20b&callback=allowed&dynamic=c%26d`,
         ]);
         assert.deepEqual(xhr.setRequestHeader.mock.calls.map(call => call.arguments), [
             ["Content-Type", "application/x-www-form-urlencoded"],
