@@ -24,10 +24,16 @@ export const protectMemberRoster = ({members}: PresenceChannel): void => {
     };
 };
 
-export const isMember = (data: unknown): data is Member =>
-    data !== null && typeof data === "object" && "id" in data && typeof data.id === "string";
+export const isMember = (data: unknown): data is IncomingMember =>
+    data !== null &&
+    typeof data === "object" &&
+    "id" in data &&
+    (typeof data.id === "string" || typeof data.id === "number");
 
-export const toMember = ({id, info}: Member): Member => ({id, info: cloneInfo(info)});
+export const toMember = ({id, info}: IncomingMember): Member => ({
+    id: String(id),
+    info: cloneInfo(info)
+});
 
 export const readMemberEntries = ({members}: Members): Member[] =>
     Object.keys(members).map(id => ({id, info: members[id]}));
@@ -48,3 +54,5 @@ const cloneInfo = (info: any): any => {
     );
     return copy;
 };
+
+type IncomingMember = {id: string | number; info?: Member["info"]};
