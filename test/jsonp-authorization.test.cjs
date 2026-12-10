@@ -3,6 +3,8 @@ const {before, test} = require("node:test");
 const Stream = require("xstream").default;
 
 const endpoint = "/test/channel-auth";
+const fragment = "#details?tab=auth";
+const modernEndpoint = `${endpoint}?tenant=blue${fragment}`;
 const channel = "private-chat";
 const socketId = "123.456";
 const scripts = new Set();
@@ -104,7 +106,7 @@ function connect(t, legacy = false) {
     const params = {marker: "test marker & value"};
     const options = legacy
         ? {authEndpoint: endpoint, authTransport: "jsonp", auth: {params}}
-        : {channelAuthorization: {endpoint, transport: "jsonp", params, paramsProvider: () => ({dynamic: "a+b"})}};
+        : {channelAuthorization: {endpoint: modernEndpoint, transport: "jsonp", params, paramsProvider: () => ({dynamic: "a+b"})}};
     const source = makePusherDriver("test-key", {cluster: "test", ...options})(Stream.empty());
     t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
@@ -118,6 +120,8 @@ function currentRequest(legacy = false) {
     const [script] = scripts;
     const url = new URL(script.src, "https://example.test");
     assert.equal(url.pathname, endpoint);
+    assert.equal(url.searchParams.get("tenant"), legacy ? null : "blue");
+    assert.equal(url.hash, legacy ? "" : fragment);
     assert.equal(url.searchParams.get("socket_id"), socketId);
     assert.equal(url.searchParams.get("channel_name"), channel);
     assert.equal(url.searchParams.get("marker"), "test marker & value");

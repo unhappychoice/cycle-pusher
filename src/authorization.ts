@@ -61,6 +61,7 @@ export const installChannelAuthorization = (
         const group = pending.get(transport) ?? createPendingAuthorizations();
         const {cancellations, close} = group;
         let abortRequested = false;
+        let responseReceived = false;
         let request: AuthorizationRequest | undefined;
         const settle = () => {
             if (!cancellations.delete(cancel)) return false;
@@ -72,6 +73,7 @@ export const installChannelAuthorization = (
             return true;
         };
         const abort = () => {
+            if (responseReceived) return;
             abortRequested = true;
             request?.abort();
         };
@@ -97,25 +99,37 @@ export const installChannelAuthorization = (
             pending.set(transport, group);
             transport?.bind("closed", close);
         }
+        const finish: AuthorizationCallback = (error, data) => {
+            if (settle()) deliver(error, data);
+        };
         const onResult: AuthorizationCallback = (error, data) => {
-            if (!settle()) return;
+            if (responseReceived || !cancellations.has(cancel)) return;
+            responseReceived = true;
             if (!error && params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)) {
                 const secret = data?.shared_secret;
                 if (typeof secret !== "string" || !ENCRYPTED_CHANNEL_SECRET.test(secret)) {
-                    return deliver(new Error("Invalid shared_secret for encrypted channel"), null);
+                    return finish(new Error("Invalid shared_secret for encrypted channel"), null);
                 }
             }
             if (!error && params.channelName.startsWith("presence-")) {
-                if (data == null) return deliver(new Error("Invalid presence authorization response"), null);
+                if (data == null) return finish(new Error("Invalid presence authorization response"), null);
                 const {channel_data} = data;
                 if (channel_data != null && !isValidPresenceChannelData(channel_data)) {
-                    return deliver(new Error("Invalid presence authorization channel_data"), null);
+                    return finish(new Error("Invalid presence authorization channel_data"), null);
                 }
             }
             if (!error && typeof data?.auth !== "string") {
-                return deliver(new Error("Channel authorization response must contain an auth string"), null);
+                return finish(new Error("Channel authorization response must contain an auth string"), null);
             }
-            deliver(error, data);
+            // Keep the deadline active until Pusher can process an auth-only presence response.
+            if (!error && params.channelName.startsWith("presence-") && data?.channel_data == null) {
+                const signIn = socket.user.signinDonePromise;
+                if (signIn) {
+                    void signIn.then(() => finish(null, data));
+                    return;
+                }
+            }
+            finish(error, data);
         };
         try {
             if (transportOptions) {
@@ -127,7 +141,11 @@ export const installChannelAuthorization = (
             }
         } catch (error) {
             if (!settle()) throw error;
-            deliver(toAuthorizationError(error), null);
+            const failure =
+                transportOptions?.transport === "ajax"
+                    ? new Error("AJAX channel authorization setup failed")
+                    : toAuthorizationError(error);
+            deliver(failure, null);
         }
     };
 
@@ -185,6 +203,14 @@ const composeAuthorizationQuery = (
         .join("&");
 };
 
+const appendQuery = (endpoint: string, query: string): string => {
+    const fragmentIndex = endpoint.indexOf("#");
+    const queryEnd = fragmentIndex === -1 ? endpoint.length : fragmentIndex;
+    const endpointWithoutFragment = endpoint.slice(0, queryEnd);
+    const separator = endpointWithoutFragment.includes("?") ? "&" : "?";
+    return `${endpointWithoutFragment}${separator}${query}${endpoint.slice(queryEnd)}`;
+};
+
 const authorizeJsonp = (
     options: TransportOptions,
     params: Parameters<ChannelAuthorizer>[0],
@@ -210,7 +236,7 @@ const authorizeJsonp = (
         callback(error, data);
     };
     const callbackName = encodeURIComponent(`Pusher.auth_callbacks['${id}']`);
-    script.src = `${options.endpoint}?callback=${callbackName}&${query}`;
+    script.src = appendQuery(options.endpoint, `callback=${callbackName}&${query}`);
     script.onerror = () => finish(new Error("Channel authorization script failed to load"), null);
     script.onload = () => finish(new Error("JSONP channel authorization failed"), null);
     callbacks[id] = (data: Parameters<AuthorizationCallback>[1]) => finish(null, data);

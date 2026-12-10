@@ -8,7 +8,10 @@ export class SubscriptionAcknowledgements {
     private timers = new Map<Channel, ReturnType<typeof setTimeout>>();
     private expiredWhileCancelled = new WeakSet<Channel>();
 
-    constructor(private expire: (channel: Channel) => void) {}
+    constructor(
+        private expire: (channel: Channel) => void,
+        private onAcknowledged: (channel: Channel) => void
+    ) {}
 
     public watch(channel: Channel): void {
         if (this.watched.has(channel) || typeof channel.authorize !== "function") return;
@@ -25,6 +28,7 @@ export class SubscriptionAcknowledgements {
         const acknowledge = channel.handleSubscriptionSucceededEvent.bind(channel);
         channel.handleSubscriptionSucceededEvent = event => {
             this.stop(channel);
+            this.onAcknowledged(channel);
             acknowledge(event);
         };
     }
