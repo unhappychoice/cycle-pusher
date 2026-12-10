@@ -127,7 +127,11 @@ export const installChannelAuthorization = (
             }
         } catch (error) {
             if (!settle()) throw error;
-            deliver(toAuthorizationError(error), null);
+            const failure =
+                transportOptions?.transport === "ajax"
+                    ? new Error("AJAX channel authorization setup failed")
+                    : toAuthorizationError(error);
+            deliver(failure, null);
         }
     };
 
