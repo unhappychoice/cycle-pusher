@@ -57,8 +57,9 @@ Events enabled.
 Sends to registered public channels are rejected before queueing and emit a
 `public-channel` error through `selectSendErrors(channelName)`.
 
-Use that selector to observe other failures for the channel,
-including authorization failures, subscription confirmation timeouts, and connection failures. See
+Use that selector to observe other failures for the channel, including authorization
+failures, subscription confirmation timeouts, connection failures, and overflow of
+the 1,000-event pending queue shared across channels. See
 [Client events](../README.md#client-events) for the error reasons and queue behavior.
 
 The optional `onSendFailure` callback receives the payload and a `reason` of
