@@ -578,6 +578,44 @@ test("presence authorization times out while waiting for sign-in and only the re
     ]);
 });
 
+test("presence authorization ignores duplicate responses while waiting for sign-in", async t => {
+    const channel = "presence-room";
+    const user_data = JSON.stringify({id: "alice"});
+    const authorize = t.mock.fn();
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: authorize},
+        userAuthentication: {customHandler: (_params, callback) => callback(null, {auth: "signin", user_data})},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    pusher.signin();
+
+    const errors = [];
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+    assert.equal(authorize.mock.callCount(), 1);
+    const [, respond] = authorize.mock.calls[0].arguments;
+    respond(null, {auth: "test-key:first"});
+    respond(null, {auth: "test-key:duplicate", channel_data: JSON.stringify({user_id: "alice"})});
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:signin", {auth: "signin", user_data}],
+    ]);
+    assert.deepEqual(errors, []);
+
+    pusher.connection.emit("message", {event: "pusher:signin_success", data: {user_data}});
+    await nextTurn();
+    const presenceRequests = sendEvent.mock.calls.map(call => call.arguments)
+        .filter(([event, data]) => event === "pusher:subscribe" && data.channel === channel);
+    assert.deepEqual(presenceRequests, [
+        ["pusher:subscribe", {auth: "test-key:first", channel, channel_data: undefined}],
+    ]);
+    assert.deepEqual(errors, []);
+});
+
 async function assertPresenceAuthorizationRetry(t, response, message) {
     const channel = "presence-room";
     const socketId = "123.456";
