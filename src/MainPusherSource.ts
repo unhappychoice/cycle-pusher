@@ -77,12 +77,7 @@ export class MainPusherSource implements PusherSource {
                 this.clearSubscriptionTimers();
                 this.removeCancelledChannels();
                 this.failedSubscriptions.clear();
-                this.channelState.receivers.forEach(receiver => {
-                    receiver.pendingError = undefined;
-                });
-                this.channelState.receivers.forEach((_receiver, channelName) =>
-                    this.updateSubscriptionState(channelName, {status: "joining"})
-                );
+                this.resetSubscriptionStates();
                 this.rosterResets$.shamefullySendNext(undefined);
             });
         });
@@ -794,8 +789,12 @@ export class MainPusherSource implements PusherSource {
         };
     }
 
-    private dispatch<T>(listeners: EventListeners<T>, data: T, isCurrent?: () => boolean): void {
-        const snapshot = (listeners.snapshot ??= [...listeners.active]);
+    private dispatch<T>(
+        listeners: EventListeners<T>,
+        data: T,
+        isCurrent?: () => boolean,
+        snapshot = (listeners.snapshot ??= [...listeners.active])
+    ): void {
         snapshot.forEach(listener => {
             if (this.disposed || isCurrent?.() === false) return;
             try {
@@ -917,6 +916,22 @@ export class MainPusherSource implements PusherSource {
         };
         channel.bind_global(callback);
         receiver.unbindGlobal = () => channel.unbind_global(callback);
+    }
+
+    private resetSubscriptionStates(): void {
+        const state: SubscriptionState = Object.freeze({status: "joining"});
+        const notifications: (() => void)[] = [];
+        this.channelState.receivers.forEach(receiver => {
+            receiver.pendingError = undefined;
+            if (receiver.subscriptionState.status === "joining") return;
+            receiver.subscriptionState = state;
+            const listeners = receiver.subscriptionListeners;
+            const snapshot = (listeners.snapshot ??= [...listeners.active]);
+            notifications.push(() =>
+                this.dispatch(listeners, state, () => receiver.subscriptionState === state, snapshot)
+            );
+        });
+        notifications.forEach(notify => notify());
     }
 
     private updateSubscriptionState(channelName: string, state: SubscriptionState): void {

@@ -63,6 +63,33 @@ test("late listeners receive the current channel state and reconnect independent
     assert.equal(observe(room).complete.mock.callCount(), 1);
 });
 
+test("a reset updates every channel before notifying any state listener", t => {
+    const {pusher, source} = setup(t);
+    const connection = pusher.connection;
+    connection.updateState("connected", {socket_id: "123.456"});
+    const room = source.selectSubscriptionState("room");
+    observe(room);
+    const other = observe(source.selectSubscriptionState("other"));
+    confirm(pusher, "room");
+    confirm(pusher, "other");
+    assert.deepEqual(other.values, [joining, ready]);
+
+    let late;
+    let replay;
+    room.addListener({
+        next: state => {
+            if (state.status !== "joining") return;
+            late = observe(source.selectSubscriptionState("other"));
+            replay = late.values.slice();
+        }
+    });
+    connection.updateState("connecting");
+
+    assert.deepEqual(replay, [joining]);
+    assert.deepEqual(late.values, [joining]);
+    assert.deepEqual(other.values, [joining, ready, joining]);
+});
+
 test("authorization failure is replayed with its original cause and a receive selector can retry", t => {
     const authorize = t.mock.fn((_, callback) => callback(new Error("Denied"), null));
     const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
