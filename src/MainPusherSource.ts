@@ -512,9 +512,13 @@ export class MainPusherSource implements PusherSource {
         return Stream.createWithMemory<ConnectionState>({
             start: listener => {
                 if (this.disposed) return listener.complete();
-                unbind = this.bindConnection("state_change", ({current}: {current: ConnectionState}) =>
-                    listener.next(current)
-                );
+                unbind = this.bindConnection("state_change", ({current}: {current: ConnectionState}) => {
+                    try {
+                        listener.next(current);
+                    } catch (error) {
+                        console.error("Pusher connection state listener threw", error);
+                    }
+                });
                 listener.next(connection.state as ConnectionState);
             },
             stop: () => {

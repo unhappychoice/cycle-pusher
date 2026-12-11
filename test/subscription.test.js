@@ -7,6 +7,35 @@ const Stream = require("xstream").default;
 const {makePusherDriver} = require("../dist");
 const {MainPusherSource} = require("../dist/MainPusherSource");
 
+test("subscribes after a connection-state listener throws during the handshake", (t) => {
+    t.mock.method(Pusher.prototype, "connect", function () {
+        this.connection.updateState("connecting");
+    });
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.empty());
+    t.after(() => source.dispose());
+    const {connection} = Pusher.instances.at(-1);
+    const channel = "chat";
+    const messages = t.mock.fn();
+    const error = new Error("Connection-state listener failed");
+    const report = t.mock.method(console, "error", () => {});
+    source.select(channel, "message").addListener({next: messages});
+    source.connectionState().addListener({next: state => {
+        if (state === "connected") throw error;
+    }});
+    assert.equal(connection.state, "connecting");
+
+    const transport = completeHandshake(t, connection, "123.456");
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher connection state listener threw", error],
+    ]);
+    assert.deepEqual(transport.send_event.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth: "", channel, channel_data: undefined}, undefined],
+    ]);
+    transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    transport.emit("message", {channel, event: "message", data: "hello"});
+    assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["hello"]]);
+});
+
 test("a class-based AJAX authorization aborts at the deadline and can be retried", (t) => {
     const channel = "private-chat";
     const socketId = "123.456";
