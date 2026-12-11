@@ -148,8 +148,10 @@ export const installChannelAuthorization = (
         };
         try {
             if (transportOptions) {
+                const query = composeAuthorizationQuery(transportOptions, params);
+                if (query instanceof Error) return onResult(query, null);
                 const authorize = transportOptions.transport === "jsonp" ? authorizeJsonp : authorizeAjax;
-                request = authorize(transportOptions, params, onResult);
+                request = authorize(transportOptions, query, onResult);
                 if (abortRequested) request?.abort();
             } else {
                 channelAuthorizer(params, onResult);
@@ -232,12 +234,19 @@ const isValidPresenceChannelData = (channelData: string): boolean => {
 const composeAuthorizationQuery = (
     options: TransportOptions,
     params: Parameters<ChannelAuthorizer>[0]
-): string => {
+): string | Error => {
+    const customEntries = [...paramEntries(options.params), ...paramEntries(options.paramsProvider?.())];
+    const reservedEntry = customEntries.find(
+        ([key]) =>
+            key === "socket_id" ||
+            key === "channel_name" ||
+            (options.transport === "jsonp" && key === "callback")
+    );
+    if (reservedEntry) return new Error(`Reserved channel authorization parameter: ${reservedEntry[0]}`);
     const queryParams: [string, string | undefined][] = [
         ["socket_id", params.socketId],
         ["channel_name", params.channelName],
-        ...paramEntries(options.params),
-        ...paramEntries(options.paramsProvider?.())
+        ...customEntries
     ];
     return queryParams
         .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
@@ -254,10 +263,9 @@ const appendQuery = (endpoint: string, query: string): string => {
 
 const authorizeJsonp = (
     options: TransportOptions,
-    params: Parameters<ChannelAuthorizer>[0],
+    query: string,
     callback: AuthorizationCallback
 ): AuthorizationRequest => {
-    const query = composeAuthorizationQuery(options, params);
     // Share Pusher's browser callback IDs with its other JSONP authorizers.
     const runtime = Pusher.Runtime as typeof Pusher.Runtime & {
         nextAuthCallbackID: number;
@@ -293,10 +301,9 @@ const authorizeJsonp = (
 
 const authorizeAjax = (
     options: TransportOptions,
-    params: Parameters<ChannelAuthorizer>[0],
+    query: string,
     callback: AuthorizationCallback
 ): AuthorizationRequest | undefined => {
-    const query = composeAuthorizationQuery(options, params);
     const runtime = Pusher.Runtime;
     // Pusher 8's AJAX transport returns the XHR even though the shared transport type returns void.
     const ajax = runtime.getAuthorizers().ajax as (
