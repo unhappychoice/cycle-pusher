@@ -302,28 +302,75 @@ test("reports queued and later sends when a retained channel fails reauthorizati
     ]);
 });
 
-test("routes a deferred send failure using the payload fields at send time", async t => {
-    const {sink, source} = setupDriver(t.mock);
+test("batches deferred send failures in order using the payload fields at send time", t => {
+    const notifications = [];
+    const first = {...missing, data: -1};
+    const burst = Array.from({length: 10_000}, (_, data) => ({...missing, data}));
+    const last = {...missing, data: burst.length};
+    const fromCallback = {...missing, data: burst.length + 1};
+    const {sink, source} = setupDriver(t.mock, {
+        onSendFailure: failure => {
+            notifications.push(failure);
+            if (failure.payload.data === last.data) sink.shamefullySendNext(fromCallback);
+        }
+    });
     t.after(() => source.dispose());
-    const first = {...missing, channelName: "private-first-missing"};
-    const reused = {...missing};
     const unexpected = t.mock.fn();
-    const errors = [];
-    source.selectSendErrors(first.channelName).addListener({
-        next: () => {
+    source.selectSendErrors(valid.channelName).addListener({next: unexpected});
+    source.selectSendErrors(missing.channelName).addListener({
+        next: error => {
+            notifications.push(error);
+            if (error.payload.data !== first.data) return;
+            burst.forEach(payload => sink.shamefullySendNext({...payload}));
+            const reused = {...last};
             sink.shamefullySendNext(reused);
             reused.channelName = valid.channelName;
         }
     });
-    source.selectSendErrors(valid.channelName).addListener({next: unexpected});
-    source.selectSendErrors(missing.channelName).addListener({next: error => errors.push(error)});
+    const flushes = [];
+    const schedule = t.mock.method(globalThis, "setTimeout", flush => flushes.push(flush));
 
     sink.shamefullySendNext(first);
-    await delay(0);
+    assert.equal(notifications.length, 2);
+    assert.equal(schedule.mock.callCount(), 1);
+    flushes.shift()();
+    assert.equal(notifications.length, 2 + 100 * 2);
+    assert.equal(flushes.length, 1);
+
+    while (notifications.length < (burst.length + 2) * 2) {
+        assert.equal(flushes.length, 1);
+        flushes.shift()();
+    }
+    assert.equal(notifications.length, (burst.length + 2) * 2);
+    assert.equal(flushes.length, 1);
+    flushes.shift()();
+    assert.equal(flushes.length, 0);
     assert.equal(unexpected.mock.callCount(), 0);
-    assert.deepEqual(errors, [{
-        payload: missing, reason: "channel-not-registered"
-    }]);
+    assert.deepEqual(notifications, [first, ...burst, last, fromCallback].flatMap(payload => [
+        {payload, reason: "channel-not-registered"},
+        {payload, reason: "channel-not-found"}
+    ]));
+});
+
+test("cancels the scheduled send-error flush and releases deferred errors on disposal", t => {
+    const {failures, sink, source} = setupDriver(t.mock);
+    source.selectSendErrors(missing.channelName).addListener({
+        next: () => sink.shamefullySendNext({...missing, data: {deferred: true}})
+    });
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const cancel = t.mock.method(globalThis, "clearTimeout");
+
+    sink.shamefullySendNext(missing);
+    const timer = source.sendErrorFlushTimer;
+    assert.notEqual(timer, undefined);
+    assert.equal(source.deferredSendErrors.length, 1);
+
+    source.dispose();
+    assert.ok(cancel.mock.calls.some(({arguments: [handle]}) => handle === timer));
+    assert.equal(source.sendErrorFlushTimer, undefined);
+    assert.equal(source.deferredSendErrors.length, 0);
+    t.mock.timers.runAll();
+    assert.deepEqual(failures, [{payload: missing, reason: "channel-not-found"}]);
 });
 
 test("observes subscription results for a registered channel without a receive selector", t => {
