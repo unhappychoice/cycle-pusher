@@ -763,7 +763,11 @@ export class MainPusherSource implements PusherSource {
             listener.error(error);
             return;
         }
-        listener.next(snapshot);
+        try {
+            listener.next(snapshot);
+        } catch (error) {
+            console.error("Pusher receive selector threw", error);
+        }
     }
 
     private getReceiver(channelName: string, registeredChannel?: Channel): ChannelReceivers {

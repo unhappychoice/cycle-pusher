@@ -126,6 +126,35 @@ test("the presence roster updates after an earlier member-added selector throws"
     ]);
 });
 
+test("a later roster selector receives the same join update after an earlier roster listener throws", t => {
+    const pusher = createPusher();
+    const source = new MainPusherSource(pusher);
+    const failure = new Error("Roster listener failed");
+    const report = t.mock.method(console, "error", () => {});
+    const first = source.selectMembers("presence-room").subscribe({
+        next: members => {
+            if (members.length === 2) throw failure;
+        }
+    });
+    const second = listen(source.selectMembers("presence-room"));
+    t.after(() => {
+        first.unsubscribe();
+        second.stop();
+    });
+
+    const channel = pusher.channel("presence-room");
+    const alice = {id: "alice", info: {name: "Alice"}};
+    const bob = {id: "bob", info: {name: "Bob"}};
+    assert.deepEqual(second.values, [[alice]]);
+    channel.members.members.bob = bob.info;
+    channel.emit("pusher:member_added", bob);
+
+    assert.deepEqual(second.values, [[alice], [alice, bob]]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", failure]
+    ]);
+});
+
 test("ordinary event selectors receive the payload in registration order after a selector throws", t => {
     const pusher = createPusher();
     const source = new MainPusherSource(pusher);
