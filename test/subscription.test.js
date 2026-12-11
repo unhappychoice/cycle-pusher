@@ -8,6 +8,35 @@ const Stream = require("xstream").default;
 const {makePusherDriver} = require("../dist");
 const {MainPusherSource} = require("../dist/MainPusherSource");
 
+test("subscribes after a connection-state listener throws during the handshake", (t) => {
+    t.mock.method(Pusher.prototype, "connect", function () {
+        this.connection.updateState("connecting");
+    });
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.empty());
+    t.after(() => source.dispose());
+    const {connection} = Pusher.instances.at(-1);
+    const channel = "chat";
+    const messages = t.mock.fn();
+    const error = new Error("Connection-state listener failed");
+    const report = t.mock.method(console, "error", () => {});
+    source.select(channel, "message").addListener({next: messages});
+    source.connectionState().addListener({next: state => {
+        if (state === "connected") throw error;
+    }});
+    assert.equal(connection.state, "connecting");
+
+    const transport = completeHandshake(t, connection, "123.456");
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher connection state listener threw", error],
+    ]);
+    assert.deepEqual(transport.send_event.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth: "", channel, channel_data: undefined}, undefined],
+    ]);
+    transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    transport.emit("message", {channel, event: "message", data: "hello"});
+    assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["hello"]]);
+});
+
 test("AJAX rejects reserved authorization parameters before creating an XHR", async (t) => {
     for (const option of ["params", "paramsProvider"]) {
         for (const key of ["socket_id", "channel_name"]) {
@@ -582,10 +611,43 @@ function mockAuthorizationRequests(t) {
     ["a missing user_id", {auth: "test-key:test-signature", channel_data: "{}"}, "Invalid presence authorization channel_data"],
     ["a boolean user_id", {auth: "test-key:test-signature", channel_data: '{"user_id":true}'}, "Invalid presence authorization channel_data"],
     ["a null response", null, "Invalid presence authorization response"],
+    ["an auth-only response without sign-in", {auth: "test-key:test-signature"}, "Presence authorization requires channel_data or an authenticated user"],
 ].forEach(([scenario, response, message]) => {
     test(`presence authorization with ${scenario} emits one error and allows a retry on the same socket`, t =>
         assertPresenceAuthorizationRetry(t, response, message)
     );
+});
+
+test("an auth-only presence response emits one error when pending sign-in fails", async t => {
+    const channel = "presence-room";
+    const requests = mockAuthorizationRequests(t);
+    const authenticate = t.mock.fn();
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        userAuthentication: {customHandler: authenticate},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    pusher.signin();
+
+    const errors = [];
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+    finishAuthorization(requests[0], {auth: "test-key:test-signature"});
+    await nextTurn();
+    assert.deepEqual(errors, []);
+
+    const [, finishSignIn] = authenticate.mock.calls[0].arguments;
+    finishSignIn(new Error("Sign-in denied"), null);
+    await nextTurn();
+    assert.deepEqual(errors, [
+        {type: "AuthError", error: "Presence authorization requires channel_data or an authenticated user"},
+    ]);
+    assert.equal(pusher.channel(channel).subscriptionPending, false);
+    assert.equal(sendEvent.mock.callCount(), 0);
 });
 
 [
@@ -1348,6 +1410,59 @@ test("the first listener receives a synchronous authorization failure", (t) => {
 
     assert.deepEqual(errors, [{type: "AuthError", error: "Authorization denied"}]);
 });
+
+for (const [selector, wrapError] of [
+    ["select", data => data],
+    ["selectWithMetadata", data => ({data, metadata: {}})],
+]) {
+    test(`${selector} discards a buffered authorization error after reconnecting`, (t) => {
+        const channelName = "private-chat";
+        const subscriptionError = "pusher:subscription_error";
+        let finishReplacement;
+        const customHandler = t.mock.fn(({socketId}, callback) => {
+            if (socketId === "123.456") callback(new Error("Previous authorization failed"), null);
+            else finishReplacement = callback;
+        });
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            channelAuthorization: {customHandler},
+        })(Stream.empty());
+        t.after(() => source.dispose());
+        const {connection} = Pusher.instances.at(-1);
+        connection.state = "connected";
+        connection.socket_id = "123.456";
+        source.select(channelName, "message").addListener({next: assert.fail});
+        assert.equal(customHandler.mock.callCount(), 1);
+        const states = [];
+        source.selectSubscriptionState(channelName).addListener({next: state => states.push(state)});
+        assert.deepEqual(states, [{
+            status: "failed",
+            cause: {type: "AuthError", error: "Previous authorization failed"},
+        }]);
+
+        connection.state = "connecting";
+        connection.emit("connecting");
+        connection.state = "connected";
+        connection.socket_id = "789.012";
+        connection.emit("connected", {socket_id: connection.socket_id});
+        assert.equal(customHandler.mock.callCount(), 2);
+
+        const errors = [];
+        source[selector](channelName, subscriptionError).addListener({next: error => errors.push(error)});
+        assert.deepEqual(errors, []);
+        assert.deepEqual(states.map(({status}) => status), ["failed", "joining"]);
+
+        const failure = new Error("Replacement authorization failed");
+        finishReplacement(failure, null);
+        finishReplacement(failure, null);
+        const cause = {type: "AuthError", error: failure.message};
+        assert.deepEqual(errors, [wrapError(cause)]);
+        assert.equal(states.length, 3);
+        assert.deepEqual(states.at(-1), {status: "failed", cause});
+        assert.equal(customHandler.mock.callCount(), 2);
+    });
+}
 
 test("each roster selector start tries synchronous authorization once", (t) => {
     const authorize = t.mock.fn((_, callback) => {
