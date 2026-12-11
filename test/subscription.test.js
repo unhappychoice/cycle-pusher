@@ -533,6 +533,60 @@ function mockAuthorizationRequests(t) {
     );
 });
 
+[
+    [200, '{"auth":"signin-body-marker"', "JSON returned from user-authentication endpoint was invalid"],
+    [403, "", "User authentication request failed with HTTP status 403"],
+].forEach(([status, responseText, message]) => {
+    test(`AJAX sign-in redacts credentials from HTTP ${status} errors and SDK logs`, t => {
+        const endpoint = "/test/user-auth?signature=signin-endpoint-marker";
+        const logs = [];
+        const previousLog = Pusher.log;
+        Pusher.log = message => logs.push(message);
+        t.after(() => { Pusher.log = previousLog; });
+        const {pusher, requests, sendEvent} = setupAjaxSignin(t, {endpoint, transport: "ajax"});
+        const errors = [];
+        pusher.user.bind("pusher:signin_error", error => errors.push(error));
+
+        pusher.signin();
+        assert.equal(requests.length, 1);
+        assert.deepEqual(requests[0].open.mock.calls[0].arguments, ["POST", endpoint, true]);
+        Object.assign(requests[0], {readyState: 4, status, responseText});
+        requests[0].onreadystatechange();
+
+        assert.deepEqual(errors, [{type: "AuthError", error: message, status}]);
+        assert.ok(logs.some(log => log.includes(message)));
+        assert.doesNotMatch(JSON.stringify({errors, logs}), /signin-(body|endpoint)-marker/);
+        assert.equal(sendEvent.mock.callCount(), 0);
+    });
+});
+
+test("default AJAX sign-in sends the authentication response to Pusher", t => {
+    const {pusher, requests, sendEvent} = setupAjaxSignin(t);
+    const errors = t.mock.fn();
+    pusher.user.bind("pusher:signin_error", errors);
+
+    pusher.signin();
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0].open.mock.calls[0].arguments, ["POST", "/pusher/user-auth", true]);
+    assert.deepEqual(requests[0].send.mock.calls[0].arguments, ["socket_id=123.456"]);
+    const data = {auth: "signin", user_data: JSON.stringify({id: "alice"})};
+    finishAuthorization(requests[0], data);
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [["pusher:signin", data]]);
+    assert.equal(errors.mock.callCount(), 0);
+});
+
+function setupAjaxSignin(t, userAuthentication) {
+    const requests = mockAuthorizationRequests(t);
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {cluster: "test", userAuthentication})(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    return {pusher, requests, sendEvent};
+}
+
 test("presence authorization times out while waiting for sign-in and only the retry subscribes", async t => {
     const channel = "presence-room";
     const user_data = JSON.stringify({id: "alice"});

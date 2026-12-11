@@ -14,6 +14,18 @@ const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
 // A 32-byte secretbox key is encoded as 43 Base64 characters and one pad character.
 const ENCRYPTED_CHANNEL_SECRET = /^[A-Za-z0-9+/]{43}=$/;
 
+export const installUserAuthentication = (socket: Pusher, options: Options): void => {
+    const authentication = {transport: "ajax", ...options.userAuthentication};
+    if (authentication.transport !== "ajax") return;
+    if ("customHandler" in authentication && authentication.customHandler != null) return;
+
+    const {userAuthenticator} = socket.config;
+    socket.config.userAuthenticator = (params, callback) =>
+        userAuthenticator(params, (error, data) =>
+            callback(sanitizeAjaxError(error, "User authentication"), data)
+        );
+};
+
 export const resolveChannelAuthorization = (options: Options) => {
     if ("channelAuthorization" in options) {
         const channelAuthorization = {
@@ -309,17 +321,21 @@ const authorizeAjax = (
     const ajax = runtime.getAuthorizers().ajax as (
         ...args: Parameters<AjaxTransport>
     ) => AuthorizationRequest | undefined;
-    const onResult: AuthorizationCallback = (error, data) => callback(sanitizeAjaxError(error), data);
+    const onResult: AuthorizationCallback = (error, data) =>
+        callback(sanitizeAjaxError(error, "Channel authorization"), data);
     return ajax(runtime, query, options, "channel-authorization" as Parameters<AjaxTransport>[3], onResult);
 };
 
-const sanitizeAjaxError = (error: Parameters<AuthorizationCallback>[0]): typeof error => {
+const sanitizeAjaxError = (
+    error: Error | null,
+    kind: "Channel authorization" | "User authentication"
+): typeof error => {
     if (!error || !("status" in error) || typeof error.status !== "number") return error;
     const {status} = error;
     const message =
         status === 200
-            ? "JSON returned from channel-authorization endpoint was invalid"
-            : `Channel authorization request failed with HTTP status ${status}`;
+            ? `JSON returned from ${kind.toLowerCase().replace(" ", "-")} endpoint was invalid`
+            : `${kind} request failed with HTTP status ${status}`;
     // Pusher checks its internal HTTPAuthError class before including the status in the event.
     const HTTPAuthError = error.constructor as new (status: number, message: string) => Error;
     return new HTTPAuthError(status, message);
