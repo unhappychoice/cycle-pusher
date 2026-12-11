@@ -13,6 +13,7 @@ class FakePusher {
         this.channels = new Map();
         this.channels.add = name => this.addChannel(name);
         this.connection = new EventEmitter();
+        this.connection.connection = {};
         this.connection.bind = this.connection.on.bind(this.connection);
         this.connection.state = "connecting";
         this.connection.on("connecting", () => {

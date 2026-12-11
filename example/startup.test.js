@@ -68,6 +68,7 @@ test('encrypted isolation authorizes the scoped channel and rejects client event
   const channel = socket.channel(channelName);
   const socketId = '1.2';
   socket.connection.state = 'connected';
+  socket.connection.connection = {bind() {}, unbind() {}, close() {}};
   socket.connection.socket_id = socketId;
   const onAuthorized = t.mock.fn((error) => assert.ifError(error));
   channel.authorize(socketId, onAuthorized);

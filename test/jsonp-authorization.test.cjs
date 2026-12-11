@@ -33,6 +33,23 @@ before(t => {
     ({makePusherDriver} = require("../dist"));
 });
 
+for (const option of ["params", "paramsProvider"]) {
+    for (const key of ["socket_id", "channel_name", "callback"]) {
+        test(`browser JSONP rejects reserved ${option} key ${key} before inserting a script`, t => {
+            const insert = t.mock.method(head, "insertBefore", assert.fail);
+            const params = {[key]: "custom value"};
+            const {source, sendEvent} = connect(t, false, {[option]: option === "params" ? params : () => params});
+            const errors = t.mock.fn();
+            source.select(channel, "pusher:subscription_error").addListener({next: errors});
+
+            assertAuthError(errors, `Reserved channel authorization parameter: ${key}`);
+            assert.equal(insert.mock.callCount(), 0);
+            assert.equal(sendEvent.mock.callCount(), 0);
+            assert.deepEqual(Object.keys(window.Pusher.auth_callbacks), []);
+        });
+    }
+}
+
 for (const outcome of ["success", "error", "missing callback", "timeout", "disposal", "legacy"]) {
     test(`browser JSONP authorization cleans up after ${outcome} and allows a later request`, t => {
         t.mock.timers.enable({apis: ["setTimeout"]});
@@ -102,11 +119,14 @@ test("browser JSONP authorization cleans up when script insertion throws", t => 
     assertClean(retry);
 });
 
-function connect(t, legacy = false) {
+function connect(t, legacy = false, authorizationOverrides = {}) {
     const params = {marker: "test marker & value"};
     const options = legacy
         ? {authEndpoint: endpoint, authTransport: "jsonp", auth: {params}}
-        : {channelAuthorization: {endpoint: modernEndpoint, transport: "jsonp", params, paramsProvider: () => ({dynamic: "a+b"})}};
+        : {channelAuthorization: {
+            endpoint: modernEndpoint, transport: "jsonp", params, paramsProvider: () => ({dynamic: "a+b"}),
+            ...authorizationOverrides,
+        }};
     const source = makePusherDriver("test-key", {cluster: "test", ...options})(Stream.empty());
     t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
