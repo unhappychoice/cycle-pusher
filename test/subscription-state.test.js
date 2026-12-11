@@ -188,6 +188,29 @@ test("listeners sharing a state stream receive a reentrant reset in order", t =>
     assert.deepEqual(observe(stream).values, [joining]);
 });
 
+test("disposal during a state notification completes the remaining listeners without emitting again", t => {
+    const {pusher, source} = setup(t);
+    const {connection} = pusher;
+    connection.updateState("connected", {socket_id: "123.456"});
+    const stream = source.selectSubscriptionState("room");
+    stream.addListener({
+        next: state => {
+            if (state.status !== "ready") return;
+            connection.updateState("connecting");
+            source.dispose();
+        }
+    });
+    const notifications = [];
+    stream.addListener({
+        next: state => notifications.push(state.status),
+        complete: () => notifications.push("complete")
+    });
+
+    confirm(pusher, "room");
+
+    assert.deepEqual(notifications, ["joining", "complete"]);
+});
+
 test("disposal completes a state selector after a same-turn unsubscribe", t => {
     const {source} = setup(t);
     const stream = source.selectSubscriptionState("room");

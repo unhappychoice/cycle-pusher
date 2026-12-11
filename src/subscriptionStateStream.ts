@@ -40,7 +40,10 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
             for (const update of pending) {
                 const listeners = this._ils.slice();
                 if (this._d) this.notify(this._dl, update.state);
-                listeners.forEach(listener => this.deliver(listener, update));
+                for (const listener of listeners) {
+                    if (pending.length === 0) break;
+                    this.deliver(listener, update);
+                }
             }
         } finally {
             this.pending = undefined;
