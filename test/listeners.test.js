@@ -60,6 +60,45 @@ async function flushStops() {
     for (let layer = 0; layer < 5; layer++) await delay(0);
 }
 
+test("disposal empties the retained source's SDK channel registry", async t => {
+    const connect = t.mock.method(Pusher.prototype, "connect", () => {});
+    const sink = Stream.create();
+    const source = makePusherDriver("test", {
+        cluster: "mt1",
+        channelAuthorization: {customHandler: (_, callback) => callback(null, {auth: "test"})}
+    })(sink);
+    t.after(() => source.dispose());
+    const pusher = connect.mock.calls[0].this;
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+
+    const complete = t.mock.fn();
+    const messages = source.select("active", "message");
+    messages.addListener({complete});
+    const cancelled = source.select("cancelled", "message").subscribe({});
+    const outbound = source.select("private-outbound", "message").subscribe({});
+    sink.shamefullySendNext({channelName: "private-outbound", eventName: "client-message", data: "hello"});
+    for (const channel of ["active", "private-outbound"]) {
+        pusher.connection.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+        assert.equal(pusher.channel(channel).subscribed, true);
+    }
+    assert.deepEqual(sendEvent.mock.calls.at(-1).arguments, ["client-message", "hello", "private-outbound"]);
+    cancelled.unsubscribe();
+    outbound.unsubscribe();
+    await flushStops();
+
+    assert.deepEqual(pusher.allChannels().map(({name}) => name).sort(), ["active", "cancelled", "private-outbound"]);
+    assert.equal(pusher.channel("cancelled").subscriptionPending, true);
+    assert.equal(pusher.channel("cancelled").subscriptionCancelled, true);
+    source.dispose();
+
+    assert.equal(pusher.connection.state, "disconnected");
+    assert.equal(complete.mock.callCount(), 1);
+    assert.equal(source.pusher, pusher);
+    assert.deepEqual(pusher.allChannels(), []);
+});
+
 test("the presence roster updates after an earlier member-added selector throws", t => {
     const pusher = createPusher();
     const source = new MainPusherSource(pusher);
