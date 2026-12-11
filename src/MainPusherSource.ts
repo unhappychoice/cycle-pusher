@@ -66,6 +66,9 @@ export class MainPusherSource implements PusherSource {
                 this.clearSubscriptionTimers();
                 this.removeCancelledChannels();
                 this.failedSubscriptions.clear();
+                this.channelState.receivers.forEach(receiver => {
+                    receiver.pendingError = undefined;
+                });
             });
         });
         this.bindConnection("connected", () => {
