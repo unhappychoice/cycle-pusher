@@ -147,6 +147,7 @@ test("repeated acknowledgement timeouts leave healthy channels connected and all
     source.select(channel, "pusher:subscription_succeeded").addListener({next: successes});
     source.selectSendErrors(channel).addListener({next: error => sendErrors.push(error)});
     assert.equal(initial.send_event.mock.callCount(), 1);
+    source.select(channel, "message").addListener({next: messages});
     source.select(healthy, "message").addListener({next: healthyMessages});
 
     t.mock.timers.tick(3_000);
@@ -159,7 +160,6 @@ test("repeated acknowledgement timeouts leave healthy channels connected and all
     assert.equal(connect.mock.callCount(), 1);
     assert.equal(pusher.channel(channel).subscriptionPending, false);
 
-    source.select(channel, "message").addListener({next: messages});
     const retry = completeHandshake(t, connection, "789.012");
     assert.deepEqual(retry.send_event.mock.calls[0].arguments, [
         "pusher:subscribe", {auth: "789.012", channel, channel_data: undefined}, undefined,
