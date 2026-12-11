@@ -72,6 +72,7 @@ test("disposal empties the retained source's SDK channel registry", async t => {
     const pusher = connect.mock.calls[0].this;
     const sendEvent = t.mock.method(pusher, "send_event", () => true);
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
     pusher.connection.socket_id = "123.456";
 
     const complete = t.mock.fn();
