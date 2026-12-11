@@ -170,3 +170,42 @@ test("disposal completes a state selector after a same-turn unsubscribe", t => {
     assert.deepEqual(late.values, []);
     assert.equal(late.complete.mock.callCount(), 1);
 });
+
+test("disposing during a retry state notification prevents authorization", t => {
+    const authorize = t.mock.fn((_, callback) => callback(new Error("Denied"), null));
+    const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
+    const name = "private-room";
+    pusher.connection.updateState("connected", {socket_id: "123.456"});
+    const stream = source.selectSubscriptionState(name);
+    const initial = observe(stream);
+    stream.addListener({
+        next: state => {
+            if (state.status === "joining") source.dispose();
+        }
+    });
+
+    source.select(name, "message").addListener({});
+
+    assert.equal(authorize.mock.callCount(), 1);
+    assert.equal(initial.complete.mock.callCount(), 1);
+    assert.equal(pusher.channel(name), undefined);
+});
+
+test("a listener added during a reentrant reset receives the current state", t => {
+    const {pusher, source} = setup(t);
+    const {connection} = pusher;
+    connection.updateState("connected", {socket_id: "123.456"});
+    const stream = source.selectSubscriptionState("room");
+    const late = [];
+    stream.addListener({
+        next: state => {
+            if (state.status !== "ready") return;
+            connection.updateState("connecting");
+            stream.addListener({next: update => late.push(update)});
+        }
+    });
+
+    confirm(pusher, "room");
+
+    assert.deepEqual(late, [joining]);
+});

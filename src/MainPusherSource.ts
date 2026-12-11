@@ -55,7 +55,12 @@ export class MainPusherSource implements PusherSource {
     private acknowledgements = new SubscriptionAcknowledgements(
         (channel, reconnect) => this.recoverSubscription(channel, reconnect),
         channel => this.channelState.cancelledChannels.get(channel)?.(),
-        channel => this.updateSubscriptionState(channel.name, {status: "joining"})
+        channel => {
+            this.updateSubscriptionState(channel.name, {status: "joining"});
+            return (
+                !this.disposed && channel.subscriptionPending && this.pusher.channel(channel.name) === channel
+            );
+        }
     );
 
     constructor(
@@ -144,6 +149,7 @@ export class MainPusherSource implements PusherSource {
     public selectSubscriptionState(channelName: string): MemoryStream<SubscriptionState> {
         this.requireChannelName(channelName);
         let detach: (() => void) | undefined;
+        let emitted: SubscriptionState | undefined;
         const stream = Stream.createWithMemory<SubscriptionState>({
             start: listener => {
                 if (this.disposed) return listener.complete();
@@ -167,7 +173,10 @@ export class MainPusherSource implements PusherSource {
                         // Finish notifying all xstream listeners before delivering a reentrant update.
                         pending = [state];
                         try {
-                            for (const update of pending) listener.next(update);
+                            for (const update of pending) {
+                                emitted = update;
+                                listener.next(update);
+                            }
                         } finally {
                             pending = undefined;
                         }
@@ -198,6 +207,16 @@ export class MainPusherSource implements PusherSource {
                 remove?.();
             }
         });
+        const add = stream._add.bind(stream);
+        stream._add = listener => {
+            const current = this.channelState.receivers.get(channelName)?.subscriptionState;
+            if (emitted && emitted !== current) {
+                // Register without replaying the snapshot superseded during dispatch.
+                Stream.prototype._add.call(stream, listener);
+                return;
+            }
+            add(listener);
+        };
         return stream;
     }
 
