@@ -116,6 +116,7 @@ export class MainPusherSource implements PusherSource {
         this.releaseNetworkCallbacks?.();
         this.unregisterClient();
         this.pusher.disconnect();
+        this.pusher.allChannels().forEach(channel => this.pusher.channels.remove(channel.name));
         this.completeStreams(listeners);
     }
 

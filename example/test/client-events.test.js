@@ -41,7 +41,10 @@ test('sends to another client only after authorization and while subscribed', as
             this.connectionEvents.emit('state_change', {previous, current: state});
             this.connectionEvents.emit(state);
         }
-        channels = {add: channelName => this.addChannel(channelName)};
+        channels = {
+            add: channelName => this.addChannel(channelName),
+            remove: () => { this.subscription = undefined; }
+        };
 
         subscribe(channelName) {
             const channel = this.channels.add(channelName);
@@ -53,6 +56,7 @@ test('sends to another client only after authorization and while subscribed', as
             assert.equal(channelName, 'private-channel1');
             if (this.subscription) return this.subscription;
             this.subscription = {
+                name: channelName,
                 bind_global: listener => { this.receive = listener; },
                 unbind_global: listener => {
                     if (this.receive === listener) this.receive = undefined;
