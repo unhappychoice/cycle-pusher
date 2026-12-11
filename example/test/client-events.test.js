@@ -18,6 +18,7 @@ test('sends to another client only after authorization and while subscribed', as
         connectionEvents = new EventEmitter();
         connection = {
             state: 'connecting',
+            connection: {bind() {}, unbind() {}, close() {}},
             bind: this.connectionEvents.on.bind(this.connectionEvents),
             unbind: this.connectionEvents.off.bind(this.connectionEvents)
         };

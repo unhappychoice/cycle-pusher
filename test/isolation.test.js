@@ -201,7 +201,7 @@ test("the driver sends getter-backed payloads through root and isolated sinks", 
     t.mock.module("pusher-js", {
         defaultExport: class {
             config = {};
-            connection = {state: "connected", bind() {}};
+            connection = {state: "connected", connection: {}, bind() {}};
             channelMap = new Map();
 
             channels = {
