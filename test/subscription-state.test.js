@@ -197,15 +197,43 @@ test("a listener added during a reentrant reset receives the current state", t =
     connection.updateState("connected", {socket_id: "123.456"});
     const stream = source.selectSubscriptionState("room");
     const late = [];
+    let atReturn;
     stream.addListener({
         next: state => {
             if (state.status !== "ready") return;
             connection.updateState("connecting");
             stream.addListener({next: update => late.push(update)});
+            atReturn = late.slice();
         }
     });
 
+    const existing = observe(stream);
     confirm(pusher, "room");
 
+    assert.deepEqual(atReturn, [joining]);
     assert.deepEqual(late, [joining]);
+    assert.deepEqual(existing.values, [joining, ready, joining]);
+});
+
+test("an observer throwing after a reset does not interrupt queued state delivery", t => {
+    const {pusher, source} = setup(t);
+    const {connection} = pusher;
+    const log = t.mock.method(console, "error", () => {});
+    const error = new Error("Observer failed");
+    connection.updateState("connected", {socket_id: "123.456"});
+    const stream = source.selectSubscriptionState("room");
+    stream.addListener({
+        next: state => {
+            if (state.status !== "ready") return;
+            connection.updateState("connecting");
+            throw error;
+        }
+    });
+    const existing = observe(stream);
+
+    confirm(pusher, "room");
+
+    assert.deepEqual(existing.values, [joining, ready, joining]);
+    assert.deepEqual(observe(stream).values, [joining]);
+    assert.deepEqual(log.mock.calls.map(call => call.arguments), [["Pusher receive selector threw", error]]);
 });

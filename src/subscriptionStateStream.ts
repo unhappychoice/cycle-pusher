@@ -1,0 +1,69 @@
+import {InternalListener, InternalProducer, MemoryStream, Stream} from "xstream";
+import {SubscriptionState} from "./interfaces";
+
+type VersionedState = {
+    state: SubscriptionState;
+    version: number;
+};
+
+export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
+    private pending: VersionedState[] | undefined;
+    private version = 0;
+    private readonly replayed = new WeakMap<InternalListener<SubscriptionState>, VersionedState>();
+
+    constructor(
+        private readonly currentState: () => SubscriptionState | undefined,
+        producer: InternalProducer<SubscriptionState>
+    ) {
+        super(producer);
+    }
+
+    public _add(listener: InternalListener<SubscriptionState>): void {
+        const state = this.currentState();
+        const version = this.version;
+        Stream.prototype._add.call(this, listener);
+        if (state) {
+            this.replayed.set(listener, {state, version});
+            listener._n(state);
+        }
+    }
+
+    public _n(state: SubscriptionState): void {
+        const notification = {state, version: ++this.version};
+        if (this.pending) {
+            this.pending.push(notification);
+            return;
+        }
+
+        const pending = (this.pending = [notification]);
+        try {
+            for (const update of pending) {
+                const listeners = this._ils.slice();
+                if (this._d) this.notify(this._dl, update.state);
+                listeners.forEach(listener => this.deliver(listener, update));
+            }
+        } finally {
+            this.pending = undefined;
+        }
+    }
+
+    public _x(): void {
+        if (this.pending) this.pending.length = 0;
+        super._x();
+    }
+
+    private deliver(listener: InternalListener<SubscriptionState>, update: VersionedState): void {
+        const replay = this.replayed.get(listener);
+        // A synchronous replay already covers pending updates through its version.
+        if (replay && (replay.version >= update.version || replay.state === update.state)) return;
+        this.notify(listener, update.state);
+    }
+
+    private notify(listener: InternalListener<SubscriptionState>, state: SubscriptionState): void {
+        try {
+            listener._n(state);
+        } catch (error) {
+            console.error("Pusher receive selector threw", error);
+        }
+    }
+}

@@ -1,5 +1,5 @@
 import Pusher, {Channel, PresenceChannel} from "pusher-js";
-import Stream, {Listener, MemoryStream, Subscription} from "xstream";
+import Stream, {InternalProducer, Listener, MemoryStream, Subscription} from "xstream";
 import {
     ConnectionState,
     EventWithMetadata,
@@ -23,6 +23,7 @@ import {
     toMember
 } from "./members";
 import {SUBSCRIPTION_ERROR, SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
+import {SubscriptionStateStream} from "./subscriptionStateStream";
 
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
 const SEND_BATCH_SIZE = 100;
@@ -149,49 +150,31 @@ export class MainPusherSource implements PusherSource {
     public selectSubscriptionState(channelName: string): MemoryStream<SubscriptionState> {
         this.requireChannelName(channelName);
         let detach: (() => void) | undefined;
-        let emitted: SubscriptionState | undefined;
-        const stream = Stream.createWithMemory<SubscriptionState>({
-            start: listener => {
-                if (this.disposed) return listener.complete();
+        const producer: InternalProducer<SubscriptionState> = {
+            _start: listener => {
+                if (this.disposed) return listener._c();
                 let receiver: ChannelReceivers;
                 try {
                     receiver = this.getReceiver(channelName);
                 } catch (error) {
-                    listener.error(error);
+                    listener._e(error);
                     return;
                 }
                 this.bindGlobal(channelName, receiver);
                 const observers = receiver.subscriptionListeners;
                 const firstObserver = observers.active.size === 0;
-                let pending: SubscriptionState[] | undefined;
                 const observer: Listener<SubscriptionState> = {
-                    next: state => {
-                        if (pending) {
-                            pending.push(state);
-                            return;
-                        }
-                        // Finish notifying all xstream listeners before delivering a reentrant update.
-                        pending = [state];
-                        try {
-                            for (const update of pending) {
-                                emitted = update;
-                                listener.next(update);
-                            }
-                        } finally {
-                            pending = undefined;
-                        }
-                    },
-                    error: error => listener.error(error),
+                    next: state => listener._n(state),
+                    error: error => listener._e(error),
                     complete: () => {
                         // Cancel xstream's deferred stop before completing a detached stream.
                         stream.addListener({});
-                        listener.complete();
+                        listener._c();
                     }
                 };
                 observers.active.add(observer);
                 observers.snapshot = undefined;
                 detach = () => {
-                    if (pending) pending.length = 0;
                     observers.active.delete(observer);
                     observers.snapshot = undefined;
                     this.releaseReceiveChannel(channelName);
@@ -201,22 +184,16 @@ export class MainPusherSource implements PusherSource {
                     this.subscribe(channelName);
                 }
             },
-            stop: () => {
+            _stop: () => {
                 const remove = detach;
                 detach = undefined;
                 remove?.();
             }
-        });
-        const add = stream._add.bind(stream);
-        stream._add = listener => {
-            const current = this.channelState.receivers.get(channelName)?.subscriptionState;
-            if (emitted && emitted !== current) {
-                // Register without replaying the snapshot superseded during dispatch.
-                Stream.prototype._add.call(stream, listener);
-                return;
-            }
-            add(listener);
         };
+        const stream = new SubscriptionStateStream(
+            () => (detach ? this.channelState.receivers.get(channelName)?.subscriptionState : undefined),
+            producer
+        );
         return stream;
     }
 
