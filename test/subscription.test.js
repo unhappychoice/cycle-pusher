@@ -1382,6 +1382,49 @@ test("the first listener receives a synchronous authorization failure", (t) => {
     assert.deepEqual(errors, [{type: "AuthError", error: "Authorization denied"}]);
 });
 
+for (const [selector, wrapError] of [
+    ["select", data => data],
+    ["selectWithMetadata", data => ({data, metadata: {}})],
+]) {
+    test(`${selector} discards a buffered authorization error after reconnecting`, (t) => {
+        const channelName = "private-chat";
+        const subscriptionError = "pusher:subscription_error";
+        let finishReplacement;
+        const customHandler = t.mock.fn(({socketId}, callback) => {
+            if (socketId === "123.456") callback(new Error("Previous authorization failed"), null);
+            else finishReplacement = callback;
+        });
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            channelAuthorization: {customHandler},
+        })(Stream.empty());
+        t.after(() => source.dispose());
+        const {connection} = Pusher.instances.at(-1);
+        connection.state = "connected";
+        connection.socket_id = "123.456";
+        source.select(channelName, "message").addListener({next: assert.fail});
+        assert.equal(customHandler.mock.callCount(), 1);
+
+        connection.state = "connecting";
+        connection.emit("connecting");
+        connection.state = "connected";
+        connection.socket_id = "789.012";
+        connection.emit("connected", {socket_id: connection.socket_id});
+        assert.equal(customHandler.mock.callCount(), 2);
+
+        const errors = [];
+        source[selector](channelName, subscriptionError).addListener({next: error => errors.push(error)});
+        assert.deepEqual(errors, []);
+
+        const failure = new Error("Replacement authorization failed");
+        finishReplacement(failure, null);
+        finishReplacement(failure, null);
+        assert.deepEqual(errors, [wrapError({type: "AuthError", error: failure.message})]);
+        assert.equal(customHandler.mock.callCount(), 2);
+    });
+}
+
 test("each roster selector start tries synchronous authorization once", (t) => {
     const authorize = t.mock.fn((_, callback) => {
         callback(new Error("Authorization denied"), null);
