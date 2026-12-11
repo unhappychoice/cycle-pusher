@@ -135,10 +135,14 @@ export const installChannelAuthorization = (
             // Keep the deadline active until Pusher can process an auth-only presence response.
             if (!error && params.channelName.startsWith("presence-") && data?.channel_data == null) {
                 const signIn = socket.user.signinDonePromise;
-                if (signIn) {
-                    void signIn.then(() => finish(null, data));
-                    return;
-                }
+                const fail = () =>
+                    finish(
+                        new Error("Presence authorization requires channel_data or an authenticated user"),
+                        null
+                    );
+                if (!signIn) return fail();
+                void signIn.then(() => (socket.user.user_data == null ? fail() : finish(null, data)));
+                return;
             }
             finish(error, data);
         };

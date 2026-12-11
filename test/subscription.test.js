@@ -501,10 +501,43 @@ function mockAuthorizationRequests(t) {
     ["a missing user_id", {auth: "test-key:test-signature", channel_data: "{}"}, "Invalid presence authorization channel_data"],
     ["a boolean user_id", {auth: "test-key:test-signature", channel_data: '{"user_id":true}'}, "Invalid presence authorization channel_data"],
     ["a null response", null, "Invalid presence authorization response"],
+    ["an auth-only response without sign-in", {auth: "test-key:test-signature"}, "Presence authorization requires channel_data or an authenticated user"],
 ].forEach(([scenario, response, message]) => {
     test(`presence authorization with ${scenario} emits one error and allows a retry on the same socket`, t =>
         assertPresenceAuthorizationRetry(t, response, message)
     );
+});
+
+test("an auth-only presence response emits one error when pending sign-in fails", async t => {
+    const channel = "presence-room";
+    const requests = mockAuthorizationRequests(t);
+    const authenticate = t.mock.fn();
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        userAuthentication: {customHandler: authenticate},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    pusher.connection.socket_id = "123.456";
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    pusher.signin();
+
+    const errors = [];
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+    finishAuthorization(requests[0], {auth: "test-key:test-signature"});
+    await nextTurn();
+    assert.deepEqual(errors, []);
+
+    const [, finishSignIn] = authenticate.mock.calls[0].arguments;
+    finishSignIn(new Error("Sign-in denied"), null);
+    await nextTurn();
+    assert.deepEqual(errors, [
+        {type: "AuthError", error: "Presence authorization requires channel_data or an authenticated user"},
+    ]);
+    assert.equal(pusher.channel(channel).subscriptionPending, false);
+    assert.equal(sendEvent.mock.callCount(), 0);
 });
 
 test("presence authorization times out while waiting for sign-in and only the retry subscribes", async t => {
