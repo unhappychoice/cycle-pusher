@@ -382,6 +382,33 @@ test("a presence selector replays its latest roster to a later listener", () => 
 });
 
 ["connecting", "disconnected"].forEach(state => {
+    test(`a throwing public reset observer cannot prevent presence resets on ${state}`, t => {
+        const source = sourceFor({
+            "presence-room": presenceChannel({alice: "Alice"}),
+            "presence-lobby": presenceChannel({bob: "Bob"})
+        });
+        const next = t.mock.fn(() => { throw new Error("Public reset observer failed"); });
+        const resets = source.selectChannelResets().subscribe({next});
+        const room = observe(source.selectMembers("presence-room"));
+        const lobby = observe(source.selectMembers("presence-lobby"));
+        const subscription = observe(source.selectSubscriptionState("presence-room"));
+        t.after(() => {
+            resets.unsubscribe();
+            room.unsubscribe();
+            lobby.unsubscribe();
+            subscription.unsubscribe();
+        });
+        assert.deepEqual(room.values, [[{id: "alice", info: "Alice"}]]);
+        assert.deepEqual(lobby.values, [[{id: "bob", info: "Bob"}]]);
+
+        assert.doesNotThrow(() => source.pusher.connection.emit(state));
+
+        assert.equal(next.mock.callCount(), 1);
+        assert.deepEqual(room.values, [[{id: "alice", info: "Alice"}], []]);
+        assert.deepEqual(lobby.values, [[{id: "bob", info: "Bob"}], []]);
+        assert.deepEqual(subscription.values, [{status: "ready"}, {status: "joining"}]);
+    });
+
     test(`selectMembers invalidates the roster when Pusher emits ${state}`, () => {
         const alice = {id: "alice", info: {name: "Alice"}};
         const bob = {id: "bob", info: {name: "Bob"}};

@@ -356,11 +356,18 @@ In the source build, private and presence channel authorization times out after
 10 seconds and emits `pusher:subscription_error`. This deadline includes any
 sign-in wait after a presence authorization response without `channel_data`.
 The built-in AJAX authorizer aborts an expired request that is still in flight.
-Once Pusher sends the subscription request, the server
-has 10 seconds to acknowledge it before the driver emits `pusher:subscription_error`
-with type `SubscriptionError`. The driver reconnects and Pusher resubscribes to
-registered channels on the new connection. A fresh selector can retry an
-authorization timeout on the existing connection.
+To retry after an authorization timeout, start listening to a new selector for
+the affected channel on the existing connection.
+
+Once Pusher sends the subscription request, the server has 10 seconds to
+acknowledge it. Each acknowledgement timeout emits `pusher:subscription_error`
+with type `SubscriptionError`. On the first timeout for a channel, the driver
+reconnects automatically and Pusher resubscribes to registered channels. If the
+retry also times out, the driver keeps the shared connection open and ignores the
+expired acknowledgement. Start listening to a new selector for the affected
+channel to retry on a fresh connection. See the
+[API reference](./docs/api-reference.md#receiving-events) for the automatic
+reconnect limit and retry behavior.
 
 ### Sender IDs on presence client events
 
