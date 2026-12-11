@@ -29,7 +29,7 @@ npm --prefix example run build
 ```
 
 Lint covers the library, example, and test files. Formatting checks cover the
-library and example source. `npm run test:all`
+library source and the example's source, scripts, and tests. `npm run test:all`
 builds the library and runs both the library and example suites. The example
 tests use a mocked Pusher connection, so they need no Pusher account.
 The example type check uses the locally built package's public declarations.

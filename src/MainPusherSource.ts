@@ -32,12 +32,14 @@ const MAX_CANCELLED_CHANNELS = 32;
 export class MainPusherSource implements PusherSource {
     private connectionState$: MemoryStream<ConnectionState>;
     private failedSubscriptions = new Set<string>();
-    private pending = new Map<string, SendQueue>();
+    private pending = new Map<string, SendQueue<PayloadInput>>();
     private pendingSendCount = 0;
     private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private draining = new Set<string>();
     private sendErrors = new Map<string, SendErrorStream>();
     private reportingSendError = false;
+    private deferredSendErrors = new SendQueue<SendError>();
+    private sendErrorFlushTimer: ReturnType<typeof setTimeout> | undefined;
     private connectionUnbind = new Set<() => void>();
     private sinkSubscription?: Subscription;
     private channelState: ChannelState = {
@@ -47,6 +49,7 @@ export class MainPusherSource implements PusherSource {
         cancelledChannels: new Map()
     };
     private channelResets$: Stream<void>;
+    private readonly rosterResets$ = Stream.create<void>();
     private disposed = false;
     private acknowledgements = new SubscriptionAcknowledgements(
         (channel, reconnect) => this.recoverSubscription(channel, reconnect),
@@ -66,6 +69,7 @@ export class MainPusherSource implements PusherSource {
                 this.clearSubscriptionTimers();
                 this.removeCancelledChannels();
                 this.failedSubscriptions.clear();
+                this.rosterResets$.shamefullySendNext(undefined);
             });
         });
         this.bindConnection("connected", () => {
@@ -89,6 +93,9 @@ export class MainPusherSource implements PusherSource {
     public dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
+        clearTimeout(this.sendErrorFlushTimer);
+        this.sendErrorFlushTimer = undefined;
+        this.deferredSendErrors.clear();
         this.sinkSubscription?.unsubscribe();
         this.disposeAuthorization?.();
         this.connectionUnbind.forEach(unbind => unbind());
@@ -116,6 +123,7 @@ export class MainPusherSource implements PusherSource {
         this.releaseNetworkCallbacks?.();
         this.unregisterClient();
         this.pusher.disconnect();
+        this.pusher.allChannels().forEach(channel => this.pusher.channels.remove(channel.name));
         this.completeStreams(listeners);
     }
 
@@ -351,7 +359,8 @@ export class MainPusherSource implements PusherSource {
     private report(error: SendError): void {
         if (this.disposed) return;
         if (this.reportingSendError) {
-            setTimeout(() => this.report(error), 0);
+            this.deferredSendErrors.push(error);
+            this.sendErrorFlushTimer ??= setTimeout(() => this.flushSendErrors(), 0);
             return;
         }
 
@@ -362,6 +371,19 @@ export class MainPusherSource implements PusherSource {
             if (failure) this.onSendFailure?.(failure);
         } finally {
             this.reportingSendError = false;
+        }
+    }
+
+    private flushSendErrors(): void {
+        const queue = this.deferredSendErrors;
+        // Failures added during notification must wait for a later turn.
+        const batchSize = Math.min(queue.length, SEND_BATCH_SIZE);
+        try {
+            for (let index = 0; index < batchSize && queue.length; index++) {
+                this.report(queue.dequeue());
+            }
+        } finally {
+            this.sendErrorFlushTimer = queue.length ? setTimeout(() => this.flushSendErrors(), 0) : undefined;
         }
     }
 
@@ -447,7 +469,8 @@ export class MainPusherSource implements PusherSource {
     }
 
     private canSend(channel: Channel): boolean {
-        return this.pusher.connection.state === "connected" && channel.subscribed;
+        const {state, connection} = this.pusher.connection;
+        return state === "connected" && channel.subscribed && Boolean(connection);
     }
 
     private continueDrain(channel: Channel, channelName: string): void {
@@ -544,7 +567,13 @@ export class MainPusherSource implements PusherSource {
         return Stream.create<void>({
             start: listener => {
                 if (this.disposed) return listener.complete();
-                const callback = () => listener.next(undefined);
+                const callback = () => {
+                    try {
+                        listener.next(undefined);
+                    } catch {
+                        // Keep public observer failures out of Pusher's connection dispatch.
+                    }
+                };
                 unbind = resetEvents.map(event => this.bindConnection(event, callback));
             },
             stop: () => {
@@ -584,7 +613,7 @@ export class MainPusherSource implements PusherSource {
 
         const roster: MemberStream = {
             stream: Stream.merge(
-                this.channelResets$.map((): Member[] => {
+                this.rosterResets$.map((): Member[] => {
                     roster.entries = undefined;
                     return [];
                 }),
@@ -758,7 +787,11 @@ export class MainPusherSource implements PusherSource {
             listener.error(error);
             return;
         }
-        listener.next(snapshot);
+        try {
+            listener.next(snapshot);
+        } catch (error) {
+            console.error("Pusher receive selector threw", error);
+        }
     }
 
     private getReceiver(channelName: string, registeredChannel?: Channel): ChannelReceivers {
@@ -896,31 +929,36 @@ export class MainPusherSource implements PusherSource {
     }
 }
 
-class SendQueue {
-    private entries = new Map<number, PayloadInput>();
+class SendQueue<T> {
+    private entries = new Map<number, T>();
     private head = 0;
     private tail = 0;
 
-    constructor(payload: PayloadInput) {
-        this.push(payload);
+    constructor(...entries: T[]) {
+        entries.forEach(entry => this.push(entry));
     }
 
     get length(): number {
         return this.entries.size;
     }
 
-    push(payload: PayloadInput): void {
+    push(payload: T): void {
         this.entries.set(this.tail++, payload);
     }
 
-    dequeue(): PayloadInput {
+    dequeue(): T {
         const index = this.head++;
         const payload = this.entries.get(index)!;
         this.entries.delete(index);
         return payload;
     }
 
-    forEach(report: (payload: PayloadInput) => void): void {
+    clear(): void {
+        this.entries.clear();
+        this.head = this.tail = 0;
+    }
+
+    forEach(report: (payload: T) => void): void {
         this.entries.forEach(report);
     }
 }

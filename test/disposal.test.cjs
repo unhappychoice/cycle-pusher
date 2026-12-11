@@ -6,6 +6,10 @@ const {run} = require("@cycle/run");
 const Stream = require("xstream").default;
 
 class FakeChannel {
+    constructor(name) {
+        this.name = name;
+    }
+
     subscribed = false;
     handlers = new Set();
     eventHandlers = new Map();
@@ -45,11 +49,15 @@ class FakePusher {
     connectionEvents = new EventEmitter();
     connection = {
         state: "connected",
+        connection: {bind() {}, unbind() {}, close() {}},
         bind: this.connectionEvents.on.bind(this.connectionEvents),
         unbind: this.connectionEvents.off.bind(this.connectionEvents),
     };
     channelMap = new Map();
-    channels = {add: name => this.addChannel(name)};
+    channels = {
+        add: name => this.addChannel(name),
+        remove: name => this.channelMap.delete(name),
+    };
     disconnectCount = 0;
 
     constructor() {
@@ -66,7 +74,7 @@ class FakePusher {
     }
 
     addChannel(name) {
-        if (!this.channelMap.has(name)) this.channelMap.set(name, new FakeChannel());
+        if (!this.channelMap.has(name)) this.channelMap.set(name, new FakeChannel(name));
         return this.channel(name);
     }
 
@@ -186,11 +194,12 @@ test("source disposal finishes cleanup and completes other streams when a listen
     source.selectSendErrors(payload.channelName).addListener({complete: sendErrorComplete});
     assert.deepEqual(networkCounts(), baseline.map(count => count + 1));
 
+    const channel = socket.channel(payload.channelName);
     assert.throws(() => source.dispose(), cause => cause === error);
     assert.doesNotThrow(() => source.dispose());
     assert.equal(socket.disconnectCount, 1);
     assert.deepEqual(socket.connectionEvents.eventNames(), []);
-    assert.equal(socket.channel(payload.channelName).handlers.size, 0);
+    assert.equal(channel.handlers.size, 0);
     assert.deepEqual(networkCounts(), baseline);
     assert.equal(reset.mock.callCount(), 0);
     assert.equal(stateComplete.mock.callCount(), 1);
@@ -224,7 +233,8 @@ test("Cycle run disposes each Pusher client and its channel handlers", async () 
 
         dispose();
         assert.equal(socket.disconnectCount, 1);
-        socket.channelMap.forEach(channel => assert.equal(channel.handlers.size, 0));
+        assert.equal(room.handlers.size, 0);
+        assert.deepEqual(socket.allChannels(), []);
         room.emit("message", "after disposal");
         assert.deepEqual(received, ["before disposal"]);
         await Promise.resolve();
