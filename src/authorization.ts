@@ -6,6 +6,7 @@ type TransportOptions = Parameters<AjaxTransport>[2];
 type AuthorizationRequest = {abort(): void};
 type AuthorizationCallback = Parameters<ChannelAuthorizer>[1];
 type AuthorizationTransport = Pusher["connection"]["connection"];
+type SignInWaiters = {ready: boolean; callbacks: Set<() => void>};
 type PendingAuthorizations = {cancellations: Set<() => void>; close: () => void};
 
 const AUTHORIZATION_TIMEOUT_MS = 10_000;
@@ -47,6 +48,7 @@ export const installChannelAuthorization = (
     transportOptions?: TransportOptions
 ): (() => void) => {
     const {channelAuthorizer} = socket.config;
+    const signInWaiters = new WeakMap<Promise<unknown>, SignInWaiters>();
     const pending = new Map<AuthorizationTransport, PendingAuthorizations>();
     const reset = () =>
         Array.from(pending.values(), ({cancellations}) => [...cancellations]).forEach(cancellations =>
@@ -63,8 +65,10 @@ export const installChannelAuthorization = (
         let abortRequested = false;
         let responseReceived = false;
         let request: AuthorizationRequest | undefined;
+        let removeSignInWaiter: (() => void) | undefined;
         const settle = () => {
             if (!cancellations.delete(cancel)) return false;
+            removeSignInWaiter?.();
             clearTimeout(timer);
             if (cancellations.size === 0) {
                 pending.delete(transport);
@@ -136,7 +140,7 @@ export const installChannelAuthorization = (
             if (!error && params.channelName.startsWith("presence-") && data?.channel_data == null) {
                 const signIn = socket.user.signinDonePromise;
                 if (signIn) {
-                    void signIn.then(() => finish(null, data));
+                    removeSignInWaiter = waitForSignIn(signInWaiters, signIn, () => finish(null, data));
                     return;
                 }
             }
@@ -165,6 +169,32 @@ export const installChannelAuthorization = (
         connection.unbind("disconnected", reset);
         reset();
     };
+};
+
+const waitForSignIn = (
+    groups: WeakMap<Promise<unknown>, SignInWaiters>,
+    signIn: Promise<unknown>,
+    callback: () => void
+): (() => void) => {
+    let group = groups.get(signIn);
+    if (!group) {
+        group = {ready: false, callbacks: new Set()};
+        groups.set(signIn, group);
+        observeSignIn(signIn, group);
+    }
+    const {callbacks} = group;
+    callbacks.add(callback);
+    if (group.ready) void Promise.resolve().then(() => callbacks.delete(callback) && callback());
+    return () => callbacks.delete(callback);
+};
+
+const observeSignIn = (signIn: Promise<unknown>, group: SignInWaiters): void => {
+    void signIn.then(() => {
+        group.ready = true;
+        group.callbacks.forEach(callback => {
+            void Promise.resolve().then(() => group.callbacks.delete(callback) && callback());
+        });
+    });
 };
 
 const createPendingAuthorizations = (): PendingAuthorizations => {
