@@ -43,7 +43,9 @@ test('sends to another client only after authorization and while subscribed', as
         }
         channels = {
             add: channelName => this.addChannel(channelName),
-            remove: () => { this.subscription = undefined; }
+            remove: () => {
+                this.subscription = undefined;
+            }
         };
 
         subscribe(channelName) {
@@ -57,7 +59,9 @@ test('sends to another client only after authorization and while subscribed', as
             if (this.subscription) return this.subscription;
             this.subscription = {
                 name: channelName,
-                bind_global: listener => { this.receive = listener; },
+                bind_global: listener => {
+                    this.receive = listener;
+                },
                 unbind_global: listener => {
                     if (this.receive === listener) this.receive = undefined;
                 },
@@ -65,7 +69,8 @@ test('sends to another client only after authorization and while subscribed', as
                     this.sendAttempts++;
                     assert.ok(this.subscription.subscribed);
                     assert.equal(eventName, 'client-event1');
-                    clients.filter(client => client !== this && client.subscription.subscribed)
+                    clients
+                        .filter(client => client !== this && client.subscription.subscribed)
                         .forEach(client => {
                             client.deliveries++;
                             client.receive(eventName, data);
@@ -108,13 +113,24 @@ test('sends to another client only after authorization and while subscribed', as
             require(name) {
                 if (name === 'pusher-js') return FakePusher;
                 if (name === '@cycle/run') {
-                    return {run: (main, drivers) => { dispose = require(name).run(main, drivers); }};
+                    return {
+                        run: (main, drivers) => {
+                            dispose = require(name).run(main, drivers);
+                        }
+                    };
                 }
                 if (name === '@cycle/dom') {
-                    return {...DOM, makeDOMDriver: () => vdom$ => {
-                        vdom$.addListener({next: node => { view = node; }});
-                        return {select: () => ({events: () => clicks})};
-                    }};
+                    return {
+                        ...DOM,
+                        makeDOMDriver: () => vdom$ => {
+                            vdom$.addListener({
+                                next: node => {
+                                    view = node;
+                                }
+                            });
+                            return {select: () => ({events: () => clicks})};
+                        }
+                    };
                 }
                 return require(name);
             }

@@ -6,6 +6,12 @@
   "arrowParens": "avoid",
   "overrides": [
     {
+      "files": "example/test/**/*.js",
+      "options": {
+        "singleQuote": true
+      }
+    },
+    {
       "files": "example/*.js",
       "options": {
         "tabWidth": 2,
