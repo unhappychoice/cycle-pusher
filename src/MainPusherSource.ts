@@ -47,6 +47,7 @@ export class MainPusherSource implements PusherSource {
         cancelledChannels: new Map()
     };
     private channelResets$: Stream<void>;
+    private readonly rosterResets$ = Stream.create<void>();
     private disposed = false;
     private acknowledgements = new SubscriptionAcknowledgements(
         (channel, reconnect) => this.recoverSubscription(channel, reconnect),
@@ -66,6 +67,7 @@ export class MainPusherSource implements PusherSource {
                 this.clearSubscriptionTimers();
                 this.removeCancelledChannels();
                 this.failedSubscriptions.clear();
+                this.rosterResets$.shamefullySendNext(undefined);
             });
         });
         this.bindConnection("connected", () => {
@@ -540,7 +542,13 @@ export class MainPusherSource implements PusherSource {
         return Stream.create<void>({
             start: listener => {
                 if (this.disposed) return listener.complete();
-                const callback = () => listener.next(undefined);
+                const callback = () => {
+                    try {
+                        listener.next(undefined);
+                    } catch {
+                        // Keep public observer failures out of Pusher's connection dispatch.
+                    }
+                };
                 unbind = resetEvents.map(event => this.bindConnection(event, callback));
             },
             stop: () => {
@@ -580,7 +588,7 @@ export class MainPusherSource implements PusherSource {
 
         const roster: MemberStream = {
             stream: Stream.merge(
-                this.channelResets$.map((): Member[] => {
+                this.rosterResets$.map((): Member[] => {
                     roster.entries = undefined;
                     return [];
                 }),
