@@ -277,7 +277,7 @@ test("source disposal unsubscribes from the sink and is idempotent", async () =>
     assert.deepEqual(room.triggered, [["client-message", "outbound"]]);
     assert.deepEqual([...room.handlers], [externalHandler]);
     assert.equal(stopCount, 1);
-    assert.equal(socket.disconnectCount, 1);
+    assert.equal(socket.disconnectCount, 2);
     assert.deepEqual(completed, [
         "resets", "message", "other", "late resets", "delayed", "delayed members", "restarted", "late"
     ]);

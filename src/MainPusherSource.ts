@@ -596,7 +596,8 @@ export class MainPusherSource implements PusherSource {
         // ready() sets isReady before iterating over the registry.
         void Promise.resolve().then(() => {
             remove();
-            if (this.pusher.connection.state !== "disconnected") this.pusher.disconnect();
+            // connect() can start a runner after disposal inside its connecting notification.
+            this.pusher.disconnect();
         });
     }
 
