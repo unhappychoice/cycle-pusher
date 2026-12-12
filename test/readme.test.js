@@ -37,6 +37,7 @@ test("README declarations and usage match the built package", async t => {
             type Source = Assert<Matches<Published.PusherSource, Documented.PusherSource>>;
             type Metadata = Assert<Matches<Published.EventWithMetadata, Documented.EventWithMetadata>>;
             type State = Assert<Matches<Published.ConnectionState, Documented.ConnectionState>>;
+            type Subscription = Assert<Matches<Published.SubscriptionState, Documented.SubscriptionState>>;
             type Member = Assert<Matches<Published.Member, Documented.Member>>;
             type Input = Assert<Matches<Published.PayloadInput, Documented.PayloadInput>>;
             type Output = Assert<Matches<Published.PayloadOutput, Documented.PayloadOutput>>;
@@ -55,15 +56,13 @@ test("README declarations and usage match the built package", async t => {
         execFileSync(process.execPath, [
             join(root, "node_modules", "typescript", "bin", "tsc"), "-p", directory
         ], {stdio: "inherit"});
-        await t.test("Send readiness follows channel resets and subscription success", () => {
+        await t.test("Send readiness follows subscription state", () => {
             const button = Object.assign(new EventTarget(), {disabled: true});
-            const resets$ = Stream.create();
-            const subscribed$ = Stream.create();
+            const subscription$ = Stream.createWithMemory().startWith({status: "joining"});
             const payloads = [];
             const pusher = {
-                selectChannelResets: () => resets$,
-                select: (_, eventName) =>
-                    eventName === "pusher:subscription_succeeded" ? subscribed$ : Stream.never()
+                selectSubscriptionState: () => subscription$,
+                select: () => Stream.never()
             };
             const modules = {
                 "@cycle/run": {
@@ -83,17 +82,17 @@ test("README declarations and usage match the built package", async t => {
             click();
             assert.equal(payloads.length, 0);
 
-            subscribed$.shamefullySendNext(undefined);
+            subscription$.shamefullySendNext({status: "ready"});
             assert.equal(button.disabled, false);
             click();
             assert.deepEqual(structuredClone(payloads), [payload]);
 
-            resets$.shamefullySendNext(undefined);
+            subscription$.shamefullySendNext({status: "joining"});
             assert.equal(button.disabled, true);
             click();
             assert.equal(payloads.length, 1);
 
-            subscribed$.shamefullySendNext(undefined);
+            subscription$.shamefullySendNext({status: "ready"});
             assert.equal(button.disabled, false);
             click();
             assert.deepEqual(structuredClone(payloads), [payload, payload]);

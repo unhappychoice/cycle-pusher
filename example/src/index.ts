@@ -17,26 +17,26 @@ const channelName = "private-channel1";
 const eventName = "client-event1";
 
 function main(sources: Sources): Sinks {
-    const ready$ = Stream.merge(
-        sources.pusher.selectChannelResets().mapTo(false),
-        sources.pusher.select(channelName, "pusher:subscription_succeeded").mapTo(true)
-    ).startWith(false);
+    const subscription$ = sources.pusher.selectSubscriptionState(channelName);
     const received$ = sources.pusher
         .select(channelName, eventName)
         .map(content => JSON.stringify(content))
         .startWith("Waiting for a message from another client");
 
-    const vdom$ = Stream.combine(sources.pusher.connectionState(), ready$, received$).map(
-        ([state, ready, content]) =>
+    const vdom$ = Stream.combine(sources.pusher.connectionState(), subscription$, received$).map(
+        ([state, subscription, content]) =>
             div([
-                button(".send", {props: {disabled: !ready}}, "Send message"),
+                button(".send", {props: {disabled: subscription.status !== "ready"}}, "Send message"),
                 div(".pusher-event", content),
-                div(".pusher-connection", {attrs: {role: "status"}}, `Connection: ${state}`)
+                div(".pusher-connection", {attrs: {role: "status"}}, `Connection: ${state}`),
+                div(".pusher-subscription", {attrs: {role: "status"}}, `Subscription: ${subscription.status}`)
             ])
     );
 
-    const payload$ = ready$
-        .map(ready => (ready ? sources.DOM.select(".send").events("click") : Stream.never()))
+    const payload$ = subscription$
+        .map(({status}) =>
+            status === "ready" ? sources.DOM.select(".send").events("click") : Stream.never()
+        )
         .flatten()
         .mapTo({channelName, eventName, data: {key: "value"}});
 

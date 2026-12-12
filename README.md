@@ -64,7 +64,7 @@ See [Usage with npm 2.0.9](#usage-with-npm-209) for this release's selector beha
 See the [API reference](./docs/api-reference.md) for driver configuration,
 selector behavior, and outgoing events.
 
-The type reference below describes the current source. The connection state stream,
+The type reference below describes the current source. The connection and subscription state streams,
 presence and metadata selectors, `selectSendErrors`, `onSendFailure`, and their
 associated types are available in the source build only.
 
@@ -83,6 +83,7 @@ export interface PusherSource {
     connectionState(): MemoryStream<ConnectionState>;
     /** Emits when the connection resets its channel subscriptions. */
     selectChannelResets(): Stream<void>;
+    selectSubscriptionState(channelName: string): MemoryStream<SubscriptionState>;
     select(channelName: string, eventName: string): Stream<any>;
     selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
     selectSendErrors(channelName: string): Stream<SendError>;
@@ -96,6 +97,11 @@ export interface PusherSource {
 
 export type ConnectionState =
     "initialized" | "connecting" | "connected" | "unavailable" | "failed" | "disconnected";
+
+export type SubscriptionState =
+    | {readonly status: "joining"}
+    | {readonly status: "ready"}
+    | {readonly status: "failed"; readonly cause: unknown};
 
 export interface EventWithMetadata {
     data: any;
@@ -161,8 +167,8 @@ channel with the requested event name. A selector for
 signal that the channel is ready to send client events.
 
 Use the [source build example](#usage-with-the-source-build) to enable
-**Send message** only after a successful subscription. Its selector filters by
-the actual event name, so the button stays disabled if authorization fails.
+**Send message** only after a successful subscription. Its subscription state
+selector keeps the button disabled if authorization fails.
 
 For projects using npm `2.0.9`, the published package's `Config` type uses
 `encrypted` to enable TLS and `authEndpoint` for channel authorization over AJAX.
@@ -197,10 +203,8 @@ function main(sources: {pusher: PusherSource}) {
     sources.pusher.select(channelName, eventName)
         .addListener({next: data => console.log("Received", data)});
 
-    const ready$ = Stream.merge(
-        sources.pusher.selectChannelResets().mapTo(false),
-        sources.pusher.select(channelName, "pusher:subscription_succeeded").mapTo(true)
-    ).startWith(false);
+    const ready$ = sources.pusher.selectSubscriptionState(channelName)
+        .map(({status}) => status === "ready");
 
     const payload$ = ready$
         .map(ready => {
@@ -242,7 +246,8 @@ Pusher uses `connecting` for connection attempts, including reconnection attempt
 The stream completes when Cycle.js disposes the driver.
 
 Individual channel subscriptions can still be pending when the client reaches `connected`.
-Listen for `pusher:subscription_succeeded` on a channel to observe when its subscription is ready.
+Use [`selectSubscriptionState(channelName)`](./docs/api-reference.md#subscription-state)
+to observe a channel's current subscription state and subsequent changes.
 
 ### Client events
 
@@ -316,7 +321,7 @@ In the source build, queued sends keep the channel registered until they are
 processed. An accepted send keeps the subscription available after the last
 receive selector stops. Call
 `sources.pusher.releaseOutboundChannel(channelName)` when leaving a room.
-The channel unsubscribes once the last receive listener stops and outbound
+The channel unsubscribes once the last receive or subscription state listener stops and outbound
 retention has been released. Active selectors continue receiving events, and
 a later accepted send on a still-registered channel renews outbound retention.
 On an isolated source, pass the same local channel name you use with `select`.

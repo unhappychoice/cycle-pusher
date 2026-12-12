@@ -1434,6 +1434,12 @@ for (const [selector, wrapError] of [
         connection.socket_id = "123.456";
         source.select(channelName, "message").addListener({next: assert.fail});
         assert.equal(customHandler.mock.callCount(), 1);
+        const states = [];
+        source.selectSubscriptionState(channelName).addListener({next: state => states.push(state)});
+        assert.deepEqual(states, [{
+            status: "failed",
+            cause: {type: "AuthError", error: "Previous authorization failed"},
+        }]);
 
         connection.state = "connecting";
         connection.emit("connecting");
@@ -1445,11 +1451,15 @@ for (const [selector, wrapError] of [
         const errors = [];
         source[selector](channelName, subscriptionError).addListener({next: error => errors.push(error)});
         assert.deepEqual(errors, []);
+        assert.deepEqual(states.map(({status}) => status), ["failed", "joining"]);
 
         const failure = new Error("Replacement authorization failed");
         finishReplacement(failure, null);
         finishReplacement(failure, null);
-        assert.deepEqual(errors, [wrapError({type: "AuthError", error: failure.message})]);
+        const cause = {type: "AuthError", error: failure.message};
+        assert.deepEqual(errors, [wrapError(cause)]);
+        assert.equal(states.length, 3);
+        assert.deepEqual(states.at(-1), {status: "failed", cause});
         assert.equal(customHandler.mock.callCount(), 2);
     });
 }
@@ -1580,7 +1590,8 @@ test("fails queued client events when Pusher never confirms an authorized subscr
     const first = {channelName, eventName, data: "first"};
     const second = {...first, data: "second"};
     const errors = [];
-    source.select(channelName, "message").addListener({});
+    const states = [];
+    source.selectSubscriptionState(channelName).addListener({next: state => states.push(state)});
     source.selectSendErrors(channelName).addListener({next: error => errors.push(error)});
 
     sink.shamefullySendNext(first);
@@ -1598,6 +1609,7 @@ test("fails queued client events when Pusher never confirms an authorized subscr
     t.mock.timers.tick(1);
     const cause = {type: "SubscriptionError", error: "Channel subscription acknowledgement timed out"};
     assert.deepEqual(errors, [first, second].map(payload => ({payload, reason: "subscription-error", cause})));
+    assert.deepEqual(states, [{status: "joining"}, {status: "failed", cause}, {status: "joining"}]);
     assert.equal(initial.close.mock.callCount(), 1);
     assert.equal(connect.mock.callCount(), 1);
 
@@ -1605,6 +1617,7 @@ test("fails queued client events when Pusher never confirms an authorized subscr
     retry.emit("message", {
         channel: channelName, event: "pusher_internal:subscription_succeeded", data: {},
     });
+    assert.deepEqual(states.map(({status}) => status), ["joining", "failed", "joining", "ready"]);
     assert.equal(retry.send_event.mock.callCount(), 1);
     sink.shamefullySendNext({...first, data: "new"});
     assert.deepEqual(retry.send_event.mock.calls[1].arguments, [eventName, "new", channelName]);
