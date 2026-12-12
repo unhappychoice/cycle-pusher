@@ -499,8 +499,8 @@ export class MainPusherSource implements PusherSource {
         const queued = this.pending.get(channelName);
         this.pending.delete(channelName);
         this.pendingSendCount -= queued?.length ?? 0;
-        queued?.forEach(payload => this.report({payload, reason: "subscription-error", cause}));
         this.releaseReceiveChannel(channelName);
+        queued?.forEach(payload => this.report({payload, reason: "subscription-error", cause}));
     }
 
     private createSendFailure({payload, reason, cause}: SendError): SendFailure | undefined {
@@ -517,15 +517,19 @@ export class MainPusherSource implements PusherSource {
     }
 
     private recoverSubscription(channel: Channel, reconnect: boolean): void {
+        const receiver = this.channelState.receivers.get(channel.name);
         const error = {
             type: "SubscriptionError",
             error: "Channel subscription acknowledgement timed out"
         };
-        this.failQueuedSubscription(channel.name, error);
+        this.failSubscription(channel.name, error);
         if (this.disposed) return;
         if (reconnect) this.pusher.disconnect();
         try {
-            channel.emit(SUBSCRIPTION_ERROR, error);
+            const listeners = receiver?.events.get(SUBSCRIPTION_ERROR);
+            if (listeners) this.dispatch(listeners, error);
+            const metadataListeners = receiver?.metadataEvents.get(SUBSCRIPTION_ERROR);
+            if (metadataListeners) this.dispatch(metadataListeners, {data: error, metadata: {}});
         } finally {
             if (reconnect && !this.disposed) this.pusher.connect();
         }
