@@ -278,6 +278,9 @@ Failed sends are removed from the queue. Sends added during a drain are processe
 in a later batch after earlier sends. If another failure from the table occurs
 while a send-error notification is being delivered, both its stream notification
 and any corresponding callback are deferred to a later turn.
+Each driver retains up to 1,000 deferred errors across all channels and delivers
+them in FIFO order in batches of up to 100 per turn. When the queue is full, new
+deferred errors are dropped silently, including any corresponding callback.
 An accepted trigger indicates local transport acceptance. The driver has no
 delivery acknowledgement from the server.
 

@@ -27,6 +27,7 @@ const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
 const SEND_BATCH_SIZE = 100;
 const SUBSCRIPTION_WAIT_MS = 20_000;
 const MAX_PENDING_SENDS = 1000;
+const MAX_DEFERRED_SEND_ERRORS = 1000;
 const MAX_CANCELLED_CHANNELS = 32;
 
 export class MainPusherSource implements PusherSource {
@@ -362,6 +363,7 @@ export class MainPusherSource implements PusherSource {
     private report(error: SendError): void {
         if (this.disposed) return;
         if (this.reportingSendError) {
+            if (this.deferredSendErrors.length >= MAX_DEFERRED_SEND_ERRORS) return;
             this.deferredSendErrors.push(error);
             this.sendErrorFlushTimer ??= setTimeout(() => this.flushSendErrors(), 0);
             return;
