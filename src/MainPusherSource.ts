@@ -186,13 +186,22 @@ export class MainPusherSource implements PusherSource {
             start: listener => {
                 if (this.disposed) return listener.complete();
                 const errors = this.channelSendErrors(channelName);
+                const observer = {
+                    next: (error: SendError) => {
+                        try {
+                            listener.next(error);
+                        } catch (cause) {
+                            console.error("Pusher send error listener threw", cause);
+                        }
+                    }
+                };
                 errors.selectors.add(listener);
                 detach = () => {
                     errors.selectors.delete(listener);
                     if (errors.selectors.size === 0) this.sendErrors.delete(channelName);
-                    errors.stream.removeListener(listener);
+                    errors.stream.removeListener(observer);
                 };
-                errors.stream.addListener(listener);
+                errors.stream.addListener(observer);
             },
             stop: () => {
                 const remove = detach;
@@ -391,11 +400,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     private emitSendError(error: SendError): void {
-        try {
-            this.sendErrors.get(error.payload.channelName)?.stream.shamefullySendNext(error);
-        } catch (cause) {
-            console.error("Pusher send error listener threw", cause);
-        }
+        this.sendErrors.get(error.payload.channelName)?.stream.shamefullySendNext(error);
     }
 
     private channelSendErrors(channelName: string): SendErrorStream {

@@ -330,6 +330,33 @@ test("reports later queued failures when a send error listener throws", ({mock})
     ]);
 });
 
+test("delivers each send failure past an earlier throwing selector and replays the latest", ({mock}) => {
+    const sink = Stream.create();
+    const source = makePusherDriver("key", {})(sink);
+    const {channelName} = payload;
+    const report = mock.method(console, "error", () => {});
+    const listenerError = new Error("listener failed");
+    const errors = [];
+    const replayed = [];
+    source.selectSendErrors(channelName).addListener({
+        next: () => { throw listenerError; }
+    });
+    source.selectSendErrors(channelName).addListener({next: error => errors.push(error)});
+
+    sink.shamefullySendNext(payload);
+    source.selectSendErrors(channelName).addListener({next: error => replayed.push(error)});
+    const second = {...payload, data: {id: 2}};
+    sink.shamefullySendNext(second);
+
+    const expected = [payload, second].map(payload => ({payload, reason: "channel-not-registered"}));
+    assert.deepEqual(errors, expected);
+    assert.deepEqual(replayed, expected);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher send error listener threw", listenerError],
+        ["Pusher send error listener threw", listenerError]
+    ]);
+});
+
 test("reports both a rejected queued trigger and a thrown immediate trigger", () => {
     const {sink, socket, channel, errors} = setup();
     sink.shamefullySendNext(payload);
