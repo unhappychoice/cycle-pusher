@@ -50,7 +50,7 @@ for (const option of ["params", "paramsProvider"]) {
     }
 }
 
-for (const outcome of ["success", "error", "missing callback", "timeout", "disposal", "legacy"]) {
+for (const outcome of ["success", "error", "missing callback", "invalid response", "timeout", "disposal", "legacy"]) {
     test(`browser JSONP authorization cleans up after ${outcome} and allows a later request`, t => {
         t.mock.timers.enable({apis: ["setTimeout"]});
         const legacy = outcome === "legacy";
@@ -74,6 +74,11 @@ for (const outcome of ["success", "error", "missing callback", "timeout", "dispo
                 first.script.onload();
                 assertAuthError(errors, "JSONP channel authorization failed");
                 break;
+            case "invalid response":
+                lateCallback({auth: 42});
+                assertAuthError(errors, "Channel authorization response must contain an auth string");
+                assert.equal(sendEvent.mock.callCount(), 0);
+                break;
             case "timeout":
                 t.mock.timers.tick(10_000);
                 assertAuthError(errors, "Channel authorization timed out");
@@ -85,7 +90,9 @@ for (const outcome of ["success", "error", "missing callback", "timeout", "dispo
         }
         assertClean(first);
 
-        const retry = ["error", "missing callback", "timeout"].includes(outcome) ? {source, sendEvent} : connect(t);
+        const retry = ["error", "missing callback", "invalid response", "timeout"].includes(outcome)
+            ? {source, sendEvent}
+            : connect(t);
         retry.source.select(channel, "message").addListener({next() {}});
         const second = currentRequest();
         assert.notEqual(second.id, first.id);
