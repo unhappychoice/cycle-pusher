@@ -242,6 +242,66 @@ test("repeated acknowledgement timeouts leave healthy channels connected and all
     assert.deepEqual(errors, [timeout, timeout]);
 });
 
+test("keeps a replacement send queued when a timeout observer retries the subscription", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const auth = "test";
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: (_, callback) => callback(null, {auth})},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const {connection} = pusher;
+    t.mock.method(pusher, "connect", () => connection.updateState("connecting"));
+    const channelName = "private-chat";
+    const subscriptionError = "pusher:subscription_error";
+    const original = {channelName, eventName: "client-message", data: "original"};
+    const replacement = {...original, data: "replacement"};
+    const errors = [];
+    const metadataErrors = [];
+    const sendErrors = [];
+
+    completeHandshake(t, connection, "123.456");
+    source.select(channelName, subscriptionError).addListener({next: error => errors.push(error)});
+    source.selectWithMetadata(channelName, subscriptionError)
+        .addListener({next: error => metadataErrors.push(error)});
+    source.selectSendErrors(channelName).addListener({next: error => {
+        sendErrors.push(error);
+        if (error.payload.data !== original.data) return;
+        source.select(channelName, "message").addListener({});
+        source.send(replacement);
+    }});
+    t.mock.timers.tick(10_000);
+    const timeout = {type: "SubscriptionError", error: "Channel subscription acknowledgement timed out"};
+    assert.deepEqual(errors, [timeout]);
+    assert.deepEqual(metadataErrors, [{data: timeout, metadata: {}}]);
+    errors.length = 0;
+    metadataErrors.length = 0;
+
+    const retry = completeHandshake(t, connection, "789.012");
+    source.send(original);
+    t.mock.timers.tick(10_000);
+    assert.equal(retry.close.mock.callCount(), 1);
+    assert.equal(connection.state, "connecting");
+    assert.deepEqual(retry.send_event.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth, channel: channelName, channel_data: undefined}, undefined],
+    ]);
+
+    const fresh = completeHandshake(t, connection, "345.678");
+    assert.deepEqual(fresh.send_event.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth, channel: channelName, channel_data: undefined}, undefined],
+    ]);
+    fresh.emit("message", {channel: channelName, event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.deepEqual(fresh.send_event.mock.calls[1]?.arguments, [
+        replacement.eventName, replacement.data, channelName,
+    ]);
+    assert.equal(fresh.send_event.mock.callCount(), 2);
+    assert.deepEqual(sendErrors, [{payload: original, reason: "subscription-error", cause: timeout}]);
+    assert.deepEqual(errors, [timeout]);
+    assert.deepEqual(metadataErrors, [{data: timeout, metadata: {}}]);
+});
+
 test("queues client events after the transport closes until the channel resubscribes", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
