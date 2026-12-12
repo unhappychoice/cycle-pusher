@@ -9,7 +9,7 @@ const DOM = require('@cycle/dom');
 delete global.window;
 const Stream = require('xstream').default;
 
-test('sends to another client only after authorization and while subscribed', async () => {
+test('disables sending on transport close until the replacement subscription succeeds', async () => {
     const clients = [];
     class FakePusher {
         config = {};
@@ -18,7 +18,7 @@ test('sends to another client only after authorization and while subscribed', as
         connectionEvents = new EventEmitter();
         connection = {
             state: 'connecting',
-            connection: {bind() {}, unbind() {}, close() {}},
+            connection: this.createTransport(),
             bind: this.connectionEvents.on.bind(this.connectionEvents),
             unbind: this.connectionEvents.off.bind(this.connectionEvents)
         };
@@ -27,6 +27,21 @@ test('sends to another client only after authorization and while subscribed', as
 
         constructor() {
             FakePusher.instances.push(this);
+        }
+
+        createTransport() {
+            const events = new EventEmitter();
+            return {
+                bind: events.on.bind(events),
+                unbind: events.off.bind(events),
+                close: () => events.emit('closed')
+            };
+        }
+
+        closeTransport() {
+            const transport = this.connection.connection;
+            this.connection.connection = null;
+            transport.close();
         }
 
         disconnect() {
@@ -106,6 +121,7 @@ test('sends to another client only after authorization and while subscribed', as
 
     const startClient = () => {
         const clicks = Stream.create();
+        const payloads = [];
         let view;
         let dispose;
         runInNewContext(bundle, {
@@ -116,7 +132,16 @@ test('sends to another client only after authorization and while subscribed', as
                 if (name === '@cycle/run') {
                     return {
                         run: (main, drivers) => {
-                            dispose = require(name).run(main, drivers);
+                            dispose = require(name).run(sources => {
+                                const sinks = main(sources);
+                                return {
+                                    ...sinks,
+                                    pusher: sinks.pusher.map(payload => {
+                                        payloads.push(payload);
+                                        return payload;
+                                    })
+                                };
+                            }, drivers);
                         }
                     };
                 }
@@ -137,6 +162,7 @@ test('sends to another client only after authorization and while subscribed', as
             }
         });
         return {
+            payloads,
             click: () => clicks.shamefullySendNext({}),
             disabled: () => view.children[0].data.props.disabled,
             message: () => view.children[1].text,
@@ -178,6 +204,14 @@ test('sends to another client only after authorization and while subscribed', as
         assert.equal(sender.message(), waiting);
         assert.equal(receivingClient.deliveries, 1);
 
+        sendingClient.closeTransport();
+        assert.equal(sendingClient.connection.state, 'connected');
+        assert.equal(sendingClient.subscription.subscribed, true);
+        sender.click();
+        assert.equal(sender.payloads.length, 1);
+        await flushStreams();
+        assert.equal(sender.disabled(), true);
+
         sendingClient.setConnectionState('connecting');
         sender.click();
         await flushStreams();
@@ -186,6 +220,7 @@ test('sends to another client only after authorization and while subscribed', as
         assert.equal(receiver.disabled(), false);
         assert.equal(sendingClient.sendAttempts, 1);
 
+        sendingClient.connection.connection = sendingClient.createTransport();
         sendingClient.setConnectionState('connected');
         await flushStreams();
         assert.equal(sender.status(), 'Connection: connected');
@@ -202,6 +237,7 @@ test('sends to another client only after authorization and while subscribed', as
         sender.click();
         await flushStreams();
         assert.equal(sendingClient.sendAttempts, 2);
+        assert.equal(sender.payloads.length, 2);
         assert.equal(receivingClient.deliveries, 2);
         assert.equal(receiver.message(), '{"key":"value"}');
     } finally {

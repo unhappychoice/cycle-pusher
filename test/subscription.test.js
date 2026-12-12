@@ -262,12 +262,17 @@ test("queues client events after the transport closes until the channel resubscr
     const errors = t.mock.fn();
     source.select(channelName, "message").addListener({});
     source.selectSendErrors(channelName).addListener({next: errors});
+    const reset = t.mock.fn();
+    source.selectChannelResets().addListener({next: reset});
     initial.emit("message", acknowledgement);
+    assert.equal(reset.mock.callCount(), 0);
     const channel = pusher.channel(channelName);
     const trigger = t.mock.method(channel, "trigger");
 
     initial.emit("closed");
     assert.equal(connection.connection, null);
+    assert.equal(reset.mock.callCount(), 1);
+    assert.equal(initial.listenerCount("closed"), 0);
     assert.equal(connection.state, "connected");
     assert.equal(channel.subscribed, true);
     sink.shamefullySendNext(payload);
@@ -294,6 +299,12 @@ test("queues client events after the transport closes until the channel resubscr
     const failure = {payload: rejected, reason: "trigger-rejected"};
     assert.deepEqual(errors.mock.calls.map(call => call.arguments), [[failure]]);
     assert.deepEqual(failures.mock.calls.map(call => call.arguments), [[failure]]);
+
+    assert.equal(reset.mock.callCount(), 2);
+    initial.emit("closed");
+    assert.equal(reset.mock.callCount(), 2);
+    replacement.emit("closed");
+    assert.equal(reset.mock.callCount(), 3);
 });
 
 test("a late acknowledgement cleans up a subscription cancelled after its retry times out", (t) => {
