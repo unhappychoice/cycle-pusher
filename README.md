@@ -81,7 +81,7 @@ export declare const makePusherDriver: (
 
 export interface PusherSource {
     connectionState(): MemoryStream<ConnectionState>;
-    /** Emits when the connection resets its channel subscriptions. */
+    /** Emits when the active transport closes or the connection resets its channel subscriptions. */
     selectChannelResets(): Stream<void>;
     select(channelName: string, eventName: string): Stream<any>;
     selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
@@ -197,12 +197,12 @@ function main(sources: {pusher: PusherSource}) {
     sources.pusher.select(channelName, eventName)
         .addListener({next: data => console.log("Received", data)});
 
-    const ready$ = Stream.merge(
+    const sendReady$ = Stream.merge(
         sources.pusher.selectChannelResets().mapTo(false),
         sources.pusher.select(channelName, "pusher:subscription_succeeded").mapTo(true)
     ).startWith(false);
 
-    const payload$ = ready$
+    const payload$ = sendReady$
         .map(ready => {
             sendButton.disabled = !ready;
             return ready ? fromEvent(sendButton, "click") : Stream.never();
@@ -226,9 +226,9 @@ run(main, {
 ```
 
 Open the page in two tabs with access to the channel. Wait for **Send message**
-to become enabled in both tabs, then click it in one tab. If the connection resets
-its channel subscriptions, the button stays disabled and clicks are ignored until
-the channel subscribes successfully again.
+to become enabled in both tabs, then click it in one tab. If the active transport
+closes or the connection resets its subscriptions, the button disables immediately
+and clicks are ignored until the channel subscribes successfully again.
 The other tab displays `{"key":"value"}` in the bundled example, or logs the payload
 to the console with the snippet above. The sending connection does not receive its own event.
 

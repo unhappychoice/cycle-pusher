@@ -21,8 +21,9 @@ the current Pusher connection state and subsequent changes. Isolated sources
 share the same stream. See [Connection state](../README.md#connection-state)
 for the state values and channel readiness guidance.
 
-`selectChannelResets()` returns a shared `Stream<void>` that emits when Pusher
-enters `connecting` or `disconnected`. It completes when the driver is disposed.
+`selectChannelResets()` returns a shared `Stream<void>` that emits when the active
+transport closes or Pusher enters `connecting` or `disconnected`. It completes
+when the driver is disposed.
 If your UI tracks whether a channel is ready to send, start with sending
 disabled, clear readiness on each reset, and restore it on that channel's
 next `pusher:subscription_succeeded` event. See the
