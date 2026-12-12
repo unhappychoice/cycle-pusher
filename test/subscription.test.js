@@ -149,6 +149,49 @@ test("a class-based AJAX authorization aborts at the deadline and can be retried
     assert.equal(requests[1].abort.mock.callCount(), 0);
 });
 
+test("disposing on reconnect aborts the runner started after the connecting notification", async (t) => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const initialConnect = t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.empty());
+    const pusher = Pusher.instances.at(-1);
+    const {connection} = pusher;
+    t.after(() => {
+        source.dispose();
+        pusher.disconnect();
+    });
+    initialConnect.mock.restore();
+
+    const replacement = mockConnection(t, "789.012");
+    const abort = t.mock.fn(clearTimeout);
+    const start = t.mock.fn((_priority, callback) => {
+        const handshake = setTimeout(() => callback(null, {
+            action: "connected", connection: replacement, activityTimeout: 120_000,
+        }), 1);
+        return {abort: () => abort(handshake)};
+    });
+    t.mock.method(connection.strategy, "isSupported", () => true);
+    t.mock.method(connection.strategy, "connect", start);
+    const initial = completeHandshake(t, connection, "123.456");
+    const connected = t.mock.fn();
+    connection.bind("connected", connected);
+    source.select("chat", "message").addListener({});
+    source.connectionState().addListener({next: state => {
+        if (state === "connecting") source.dispose();
+    }});
+    assert.equal(initial.send_event.mock.calls[0].arguments[0], "pusher:subscribe");
+
+    t.mock.timers.tick(10_000);
+    assert.equal(start.mock.callCount(), 1);
+    assert.equal(connection.state, "disconnected");
+    assert.equal(abort.mock.callCount(), 0);
+
+    await Promise.resolve();
+    assert.equal(abort.mock.callCount(), 1);
+    t.mock.timers.tick(connection.options.unavailableTimeout);
+    assert.equal(connected.mock.callCount(), 0);
+    assert.equal(connection.state, "disconnected");
+});
+
 test("repeated acknowledgement timeouts leave healthy channels connected and allow an explicit retry", (t) => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
@@ -427,8 +470,14 @@ for (const outcome of ["resume", "late acknowledgement", "churn"]) {
 }
 
 function completeHandshake(t, connection, id) {
+    const transport = mockConnection(t, id);
+    connection.handshakeCallbacks.connected({connection: transport, activityTimeout: 120_000});
+    return transport;
+}
+
+function mockConnection(t, id) {
     const transport = new EventEmitter();
-    Object.assign(transport, {
+    return Object.assign(transport, {
         id,
         bind: transport.on,
         unbind: transport.off,
@@ -436,8 +485,6 @@ function completeHandshake(t, connection, id) {
         handlesActivityChecks: () => true,
         send_event: t.mock.fn(() => true),
     });
-    connection.handshakeCallbacks.connected({connection: transport, activityTimeout: 120_000});
-    return transport;
 }
 
 for (const outcome of ["success", "close"]) {
