@@ -408,8 +408,11 @@ export class MainPusherSource implements PusherSource {
         if (errors.length) throw errors[0];
     }
 
-    private bindConnection<T>(state: string, handler: (change: T) => void): () => void {
-        const connection = this.pusher.connection;
+    private bindConnection<T>(
+        state: string,
+        handler: (change: T) => void,
+        connection: Pusher["connection"] | Pusher["connection"]["connection"] = this.pusher.connection
+    ): () => void {
         connection.bind(state, handler);
         const unbind = () => connection.unbind(state, handler);
         this.connectionUnbind.add(unbind);
@@ -651,20 +654,36 @@ export class MainPusherSource implements PusherSource {
 
     private observeChannelResets(): Stream<void> {
         let unbind: Array<() => void> = [];
+        let unbindTransport: (() => void) | undefined;
+        const stopWatchingTransport = () => {
+            unbindTransport?.();
+            unbindTransport = undefined;
+        };
 
         return Stream.create<void>({
             start: listener => {
                 if (this.disposed) return listener.complete();
-                const callback = () => {
+                const reset = () => {
+                    stopWatchingTransport();
                     try {
                         listener.next(undefined);
                     } catch {
                         // Keep public observer failures out of Pusher's connection dispatch.
                     }
                 };
-                unbind = CHANNEL_RESET_STATES.map(event => this.bindConnection(event, callback));
+                const watchTransport = () => {
+                    stopWatchingTransport();
+                    const transport = this.pusher.connection.connection;
+                    if (transport) unbindTransport = this.bindConnection("closed", reset, transport);
+                };
+                unbind = [
+                    ...CHANNEL_RESET_STATES.map(state => this.bindConnection(state, reset)),
+                    this.bindConnection("connected", watchTransport)
+                ];
+                watchTransport();
             },
             stop: () => {
+                stopWatchingTransport();
                 unbind.forEach(remove => remove());
                 unbind = [];
             }

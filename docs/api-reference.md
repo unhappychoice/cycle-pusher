@@ -29,8 +29,9 @@ the current Pusher connection state and subsequent changes. Isolated sources
 share the same stream. See [Connection state](../README.md#connection-state)
 for the state values and channel readiness guidance.
 
-`selectChannelResets()` returns a shared `Stream<void>` that emits when Pusher
-enters `connecting` or `disconnected`. It completes when the driver is disposed.
+`selectChannelResets()` returns a shared `Stream<void>` that emits when the active
+transport closes or Pusher enters `connecting` or `disconnected`. It completes
+when the driver is disposed.
 
 ## Subscription state
 
@@ -54,7 +55,10 @@ selector stops and no queued sends or outbound retention hold it. A later
 listener then starts with a fresh snapshot. The stream completes when the driver
 is disposed.
 
-Use `ready` to enable sending, as shown in the [bundled example](../example/src/index.ts).
+Use `ready` to enable sending and clear send readiness on each
+`selectChannelResets()` emission. The transport can close before Pusher updates
+its connection state and the subscription snapshot. See the
+[bundled example](../example/src/index.ts).
 
 ## Receiving events
 

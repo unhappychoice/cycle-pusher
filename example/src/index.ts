@@ -17,7 +17,10 @@ const channelName = "private-channel1";
 const eventName = "client-event1";
 
 function main(sources: Sources): Sinks {
-    const subscription$ = sources.pusher.selectSubscriptionState(channelName);
+    const subscription$ = Stream.merge(
+        sources.pusher.selectChannelResets().mapTo({status: "joining"} as const),
+        sources.pusher.selectSubscriptionState(channelName)
+    );
     const received$ = sources.pusher
         .select(channelName, eventName)
         .map(content => JSON.stringify(content))

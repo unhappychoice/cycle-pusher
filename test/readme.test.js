@@ -56,11 +56,13 @@ test("README declarations and usage match the built package", async t => {
         execFileSync(process.execPath, [
             join(root, "node_modules", "typescript", "bin", "tsc"), "-p", directory
         ], {stdio: "inherit"});
-        await t.test("Send readiness follows subscription state", () => {
+        await t.test("Send readiness follows subscription state and transport resets", () => {
             const button = Object.assign(new EventTarget(), {disabled: true});
             const subscription$ = Stream.createWithMemory().startWith({status: "joining"});
+            const resets$ = Stream.create();
             const payloads = [];
             const pusher = {
+                selectChannelResets: () => resets$,
                 selectSubscriptionState: () => subscription$,
                 select: () => Stream.never()
             };
@@ -87,10 +89,13 @@ test("README declarations and usage match the built package", async t => {
             click();
             assert.deepEqual(structuredClone(payloads), [payload]);
 
-            subscription$.shamefullySendNext({status: "joining"});
+            resets$.shamefullySendNext(undefined);
             assert.equal(button.disabled, true);
             click();
             assert.equal(payloads.length, 1);
+
+            subscription$.shamefullySendNext({status: "joining"});
+            assert.equal(button.disabled, true);
 
             subscription$.shamefullySendNext({status: "ready"});
             assert.equal(button.disabled, false);
