@@ -300,7 +300,8 @@ const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
 
 - `invalid-event-name` means the event name is missing, is not a string, or does not start
   with `client-` (for example, `client-message` is valid). The driver drops the payload
-  before looking up the channel and reports the failure synchronously.
+  before looking up the channel. The failure is reported synchronously unless another send failure
+  is already being reported, in which case the notification is deferred.
 - `channel-not-found` means no channel was registered for the outgoing channel name.
   The driver drops the payload. Start listening to a receive selector to register the channel before sending.
 - `trigger-rejected` means Pusher returned `false` from `trigger`.

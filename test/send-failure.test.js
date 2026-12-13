@@ -302,6 +302,48 @@ test("reports queued and later sends when a retained channel fails reauthorizati
     ]);
 });
 
+test("defers nested invalid-event failures without looking up a channel", t => {
+    const payloads = Array.from({length: 10_000}, (_, data) => ({...valid, eventName: "message", data}));
+    const notifications = [];
+    let depth = 0;
+    let maxDepth = 0;
+    const {sink, source, sent} = setupDriver(t.mock, {
+        onSendFailure: failure => {
+            depth++;
+            maxDepth = Math.max(maxDepth, depth);
+            notifications.push(failure);
+            const next = payloads[notifications.length];
+            if (failure.reason === "invalid-event-name" && next) sink.shamefullySendNext(next);
+            depth--;
+        }
+    });
+    t.after(() => source.dispose());
+    const lookup = t.mock.method(Pusher.instances.at(-1), "channel");
+    const errors = t.mock.fn();
+    source.selectSendErrors(valid.channelName).addListener({next: errors});
+    const flushes = [];
+    t.mock.method(globalThis, "setTimeout", flush => flushes.push(flush));
+
+    const expected = payloads.map(payload => ({payload, reason: "invalid-event-name"}));
+    sink.shamefullySendNext(payloads[0]);
+    assert.equal(maxDepth, 1);
+    assert.deepEqual(notifications, expected.slice(0, 1));
+    for (let count = 1; count < expected.length; count++) {
+        assert.equal(flushes.length, 1);
+        flushes.shift()();
+        assert.equal(notifications.length, count + 1);
+    }
+    assert.equal(flushes.length, 0);
+    assert.equal(maxDepth, 1);
+    assert.deepEqual(notifications, expected);
+    assert.equal(lookup.mock.callCount(), 0);
+    assert.equal(errors.mock.callCount(), 0);
+    assert.deepEqual(sent, []);
+
+    sink.shamefullySendNext(valid);
+    assert.deepEqual(sent, [[valid.eventName, valid.data, valid.channelName]]);
+});
+
 test("batches deferred send failures in order using the payload fields at send time", t => {
     const notifications = [];
     const first = {...missing, data: -1};
