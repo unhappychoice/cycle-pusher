@@ -249,17 +249,16 @@ const isValidPresenceChannelData = (channelData: string): boolean => {
     }
 };
 
+const reservedAuthorizationParams = ["socket_id", "channel_name"];
+const reservedJsonpParams = [...reservedAuthorizationParams, "callback"];
+
 const composeAuthorizationQuery = (
     options: TransportOptions,
     params: Parameters<ChannelAuthorizer>[0]
 ): string | Error => {
     const customEntries = [...paramEntries(options.params), ...paramEntries(options.paramsProvider?.())];
-    const reservedEntry = customEntries.find(
-        ([key]) =>
-            key === "socket_id" ||
-            key === "channel_name" ||
-            (options.transport === "jsonp" && key === "callback")
-    );
+    const reservedParams = options.transport === "jsonp" ? reservedJsonpParams : reservedAuthorizationParams;
+    const reservedEntry = customEntries.find(([key]) => reservedParams.indexOf(key) !== -1);
     if (reservedEntry) return new Error(`Reserved channel authorization parameter: ${reservedEntry[0]}`);
     const queryParams: [string, string | undefined][] = [
         ["socket_id", params.socketId],
@@ -271,12 +270,16 @@ const composeAuthorizationQuery = (
         .join("&");
 };
 
-const appendQuery = (endpoint: string, query: string): string => {
+const buildJsonpUrl = (endpoint: string, query: string): string => {
     const fragmentIndex = endpoint.indexOf("#");
     const queryEnd = fragmentIndex === -1 ? endpoint.length : fragmentIndex;
     const endpointWithoutFragment = endpoint.slice(0, queryEnd);
-    const separator = endpointWithoutFragment.includes("?") ? "&" : "?";
-    return `${endpointWithoutFragment}${separator}${query}${endpoint.slice(queryEnd)}`;
+    const queryStart = endpointWithoutFragment.indexOf("?");
+    if (queryStart === -1) return `${endpointWithoutFragment}?${query}${endpoint.slice(queryEnd)}`;
+    const existingParams = new URLSearchParams(endpointWithoutFragment.slice(queryStart));
+    const reservedField = reservedJsonpParams.find(key => existingParams.has(key));
+    if (reservedField) throw new Error(`Reserved channel authorization parameter: ${reservedField}`);
+    return `${endpointWithoutFragment}&${query}${endpoint.slice(queryEnd)}`;
 };
 
 const authorizeJsonp = (
@@ -289,7 +292,10 @@ const authorizeJsonp = (
         nextAuthCallbackID: number;
         getDocument(): Document;
     };
-    const id = runtime.nextAuthCallbackID++;
+    const id = runtime.nextAuthCallbackID;
+    const callbackName = encodeURIComponent(`Pusher.auth_callbacks['${id}']`);
+    const url = buildJsonpUrl(options.endpoint, `callback=${callbackName}&${query}`);
+    runtime.nextAuthCallbackID++;
     const callbacks = Pusher.auth_callbacks;
     const document = runtime.getDocument();
     const script = document.createElement("script");
@@ -302,8 +308,7 @@ const authorizeJsonp = (
         abort();
         callback(error, data);
     };
-    const callbackName = encodeURIComponent(`Pusher.auth_callbacks['${id}']`);
-    script.src = appendQuery(options.endpoint, `callback=${callbackName}&${query}`);
+    script.src = url;
     script.onerror = () => finish(new Error("Channel authorization script failed to load"), null);
     script.onload = () => finish(new Error("JSONP channel authorization failed"), null);
     callbacks[id] = (data: Parameters<AuthorizationCallback>[1]) => finish(null, data);

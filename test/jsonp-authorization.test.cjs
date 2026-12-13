@@ -3,7 +3,7 @@ const {before, test} = require("node:test");
 const Stream = require("xstream").default;
 
 const endpoint = "/test/channel-auth";
-const fragment = "#details?tab=auth";
+const fragment = "#details?tab=auth&callback=fragment";
 const modernEndpoint = `${endpoint}?tenant=blue${fragment}`;
 const channel = "private-chat";
 const socketId = "123.456";
@@ -48,6 +48,24 @@ for (const option of ["params", "paramsProvider"]) {
             assert.deepEqual(Object.keys(window.Pusher.auth_callbacks), []);
         });
     }
+}
+
+for (const [queryKey, key] of [
+    ["socket_id", "socket_id"],
+    ["channel_name", "channel_name"],
+    ["call%62ack", "callback"],
+]) {
+    test(`browser JSONP rejects reserved endpoint query key ${queryKey} before inserting a script`, t => {
+        const insert = t.mock.method(head, "insertBefore", () => {});
+        const {source, sendEvent} = connect(t, false, {endpoint: `${endpoint}?tenant=blue&${queryKey}=stale`});
+        const errors = t.mock.fn();
+        source.select(channel, "pusher:subscription_error").addListener({next: errors});
+
+        assertAuthError(errors, `Reserved channel authorization parameter: ${key}`);
+        assert.equal(insert.mock.callCount(), 0);
+        assert.equal(sendEvent.mock.callCount(), 0);
+        assert.deepEqual(Object.keys(window.Pusher.auth_callbacks), []);
+    });
 }
 
 for (const outcome of ["success", "error", "missing callback", "invalid response", "timeout", "disposal", "legacy"]) {
