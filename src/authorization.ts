@@ -25,9 +25,14 @@ export const installUserAuthentication = (socket: Pusher, options: Options): voi
         const transport = connection.connection;
         const {socketId} = params;
         userAuthenticator(params, (error, data) => {
-            if (transport && connection.connection === transport && connection.socket_id === socketId) {
-                callback(sanitizeAjaxError(error, "User authentication"), data);
+            if (!transport || connection.connection !== transport || connection.socket_id !== socketId) {
+                return;
             }
+            if (error) return callback(sanitizeAjaxError(error, "User authentication"), data);
+            if (typeof data?.auth !== "string" || typeof data.user_data !== "string") {
+                return callback(new Error("Invalid user authentication response"), null);
+            }
+            callback(null, data);
         });
     };
 };

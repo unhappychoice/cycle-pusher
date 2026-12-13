@@ -771,10 +771,15 @@ test("an auth-only presence response emits one error when pending sign-in fails"
 });
 
 [
-    [200, '{"auth":"signin-body-marker"', "JSON returned from user-authentication endpoint was invalid"],
-    [403, "", "User authentication request failed with HTTP status 403"],
-].forEach(([status, responseText, message]) => {
-    test(`AJAX sign-in redacts credentials from HTTP ${status} errors and SDK logs`, t => {
+    ["invalid JSON", 200, '{"auth":"signin-body-marker"', "JSON returned from user-authentication endpoint was invalid", 200],
+    ["HTTP 403", 403, "", "User authentication request failed with HTTP status 403", 403],
+    ["null", 200, "null", "Invalid user authentication response"],
+    ["missing auth", 200, '{"user_data":"signin-body-marker"}', "Invalid user authentication response"],
+    ["missing user_data", 200, '{"auth":"signin-body-marker"}', "Invalid user authentication response"],
+    ["non-string auth", 200, '{"auth":42,"user_data":"signin-body-marker"}', "Invalid user authentication response"],
+    ["non-string user_data", 200, '{"auth":"signin-body-marker","user_data":{}}', "Invalid user authentication response"],
+].forEach(([scenario, status, responseText, message, errorStatus]) => {
+    test(`AJAX sign-in settles after ${scenario} with one redacted error and no frame`, async t => {
         const endpoint = "/test/user-auth?signature=signin-endpoint-marker";
         const logs = [];
         const previousLog = Pusher.log;
@@ -785,12 +790,18 @@ test("an auth-only presence response emits one error when pending sign-in fails"
         pusher.user.bind("pusher:signin_error", error => errors.push(error));
 
         pusher.signin();
+        const settled = t.mock.fn();
+        void pusher.user.signinDonePromise.then(settled);
         assert.equal(requests.length, 1);
         assert.deepEqual(requests[0].open.mock.calls[0].arguments, ["POST", endpoint, true]);
         Object.assign(requests[0], {readyState: 4, status, responseText});
         requests[0].onreadystatechange();
 
-        assert.deepEqual(errors, [{type: "AuthError", error: message, status}]);
+        await nextTurn();
+        const expected = {type: "AuthError", error: message};
+        if (errorStatus !== undefined) expected.status = errorStatus;
+        assert.deepEqual(errors, [expected]);
+        assert.equal(settled.mock.callCount(), 1);
         assert.ok(logs.some(log => log.includes(message)));
         assert.doesNotMatch(JSON.stringify({errors, logs}), /signin-(body|endpoint)-marker/);
         assert.equal(sendEvent.mock.callCount(), 0);
@@ -812,8 +823,12 @@ test("default AJAX sign-in sends the authentication response to Pusher", t => {
     assert.equal(errors.mock.callCount(), 0);
 });
 
-for (const status of [200, 403]) {
-    test(`ignores an AJAX sign-in response with HTTP ${status} from a retired transport`, t => {
+for (const [scenario, status, retiredResult] of [
+    ["a valid response", 200, {auth: "retired-signature", user_data: JSON.stringify({id: "alice"})}],
+    ["a malformed response", 200, null],
+    ["an HTTP error", 403, null],
+]) {
+    test(`ignores ${scenario} from a retired AJAX sign-in transport`, t => {
         t.mock.timers.enable({apis: ["setTimeout"]});
         const {pusher, requests, sendEvent} = setupAjaxSignin(t);
         sendEvent.mock.restore();
@@ -836,7 +851,6 @@ for (const status of [200, 403]) {
         const userChannel = pusher.user.serverToUserChannel;
         assert.equal(userChannel.name, "#server-to-user-bob");
 
-        const retiredResult = {auth: "retired-signature", user_data: JSON.stringify({id: "alice"})};
         Object.assign(requests[0], {readyState: 4, status, responseText: JSON.stringify(retiredResult)});
         requests[0].onreadystatechange();
 
