@@ -19,6 +19,7 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
     }
 
     public _add(listener: InternalListener<SubscriptionState>): void {
+        this.replayed.delete(listener);
         const state = this.currentState();
         const version = this.version;
         Stream.prototype._add.call(this, listener);

@@ -63,6 +63,28 @@ test("late listeners receive the current channel state and reconnect independent
     assert.equal(observe(room).complete.mock.callCount(), 1);
 });
 
+test("a listener re-added after its state stream stops immediately receives ready", async t => {
+    const {pusher, source} = setup(t);
+    const name = "room";
+    const stream = source.selectSubscriptionState(name);
+    const keeper = observe(source.selectSubscriptionState(name));
+    const first = observe(stream);
+    confirm(pusher, name);
+    assert.deepEqual(keeper.values, [joining, ready]);
+
+    const values = [];
+    const listener = {next: state => values.push(state)};
+    stream.addListener(listener);
+    stream.removeListener(listener);
+    first.subscription.unsubscribe();
+    assert.deepEqual(values, [ready]);
+    await delay(0);
+    assert.ok(pusher.channel(name));
+
+    stream.addListener(listener);
+    assert.deepEqual(values, [ready, ready]);
+});
+
 test("a reset updates every channel before notifying any state listener", t => {
     const {pusher, source} = setup(t);
     const connection = pusher.connection;
