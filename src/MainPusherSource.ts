@@ -28,6 +28,7 @@ const CHANNEL_RESET_STATES: ConnectionState[] = ["connecting", "disconnected"];
 const SEND_BATCH_SIZE = 100;
 const SUBSCRIPTION_WAIT_MS = 20_000;
 const MAX_PENDING_SENDS = 1000;
+const MAX_DEFERRED_SEND_ERRORS = 1000;
 const MAX_CANCELLED_CHANNELS = 32;
 
 type SendNotification = SendError | Extract<SendFailure, {reason: "invalid-event-name"}>;
@@ -365,6 +366,7 @@ export class MainPusherSource implements PusherSource {
     private report(error: SendNotification): void {
         if (this.disposed) return;
         if (this.reportingSendError) {
+            if (this.deferredSendErrors.length >= MAX_DEFERRED_SEND_ERRORS) return;
             this.deferredSendErrors.push(error);
             this.sendErrorFlushTimer ??= setTimeout(() => this.flushSendErrors(), 0);
             return;
