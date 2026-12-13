@@ -382,6 +382,32 @@ test("a presence selector replays its latest roster to a later listener", () => 
 });
 
 ["connecting", "disconnected"].forEach(state => {
+    test(`selectMembers emits an empty reset roster on ${state} before subscription succeeds`, t => {
+        const channelName = "presence-room";
+        const channel = presenceChannel({}, false);
+        const source = sourceFor({[channelName]: channel});
+        const resets = observe(source.selectChannelResets());
+        const success = observe(source.select(channelName, SUBSCRIPTION_SUCCEEDED));
+        const roster = observe(source.selectMembers(channelName));
+        t.after(() => {
+            resets.unsubscribe();
+            success.unsubscribe();
+            roster.unsubscribe();
+        });
+        assert.deepEqual(roster.values, []);
+
+        source.pusher.connection.emit(state);
+        assert.deepEqual(roster.values, [[]]);
+        assert.deepEqual(resets.values, [undefined]);
+        assert.deepEqual(success.values, []);
+
+        channel.subscribed = true;
+        channel.emit(SUBSCRIPTION_SUCCEEDED, channel.members);
+        assert.deepEqual(roster.values, [[], []]);
+        assert.deepEqual(resets.values, [undefined]);
+        assert.equal(success.values.length, 1);
+    });
+
     test(`a throwing public reset observer cannot prevent presence resets on ${state}`, t => {
         const source = sourceFor({
             "presence-room": presenceChannel({alice: "Alice"}),

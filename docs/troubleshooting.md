@@ -33,12 +33,22 @@ selector for the same channel. Call `.addListener({ next: handleMessage })` on
 the returned stream to retry authorization on the existing connection.
 Calling `select` alone only creates the stream.
 
-## A presence roster has not emitted yet
+## A presence roster is missing or empty
 
 `selectMembers` emits the current roster when the presence channel is already
-subscribed. Otherwise, it waits for subscription success. Check for an
-authorization failure if the first roster never arrives. All three membership
-selectors require a channel name beginning with `presence-`.
+subscribed. For an unsubscribed channel, the first synchronized roster arrives
+on subscription success. If the connection enters `connecting` or
+`disconnected` while the selector is active, it emits `[]` to clear the roster.
+This can be the first emission, even while authorization is still pending.
+
+An empty array can mean either a connection reset or a synchronized roster
+with zero members. Track readiness by listening to
+`select(channelName, "pusher:subscription_succeeded")` and
+`selectChannelResets()` from the start of the subscription. Start with the
+roster marked unsynchronized, mark it synchronized on that channel's success
+event, and clear readiness on every reset until the next success event. Check
+for an authorization failure if subscription success never arrives. All
+three membership selectors require a channel name beginning with `presence-`.
 
 ## A selector throws before it subscribes
 
