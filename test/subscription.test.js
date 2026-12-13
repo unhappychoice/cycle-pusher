@@ -705,14 +705,50 @@ test("default AJAX sign-in sends the authentication response to Pusher", t => {
     assert.equal(errors.mock.callCount(), 0);
 });
 
+for (const status of [200, 403]) {
+    test(`ignores an AJAX sign-in response with HTTP ${status} from a retired transport`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const {pusher, requests, sendEvent} = setupAjaxSignin(t);
+        sendEvent.mock.restore();
+        const {connection} = pusher;
+        const errors = t.mock.fn();
+        pusher.user.bind("pusher:signin_error", errors);
+        pusher.signin();
+        assert.equal(requests.length, 1);
+        assert.deepEqual(requests[0].send.mock.calls[0].arguments, ["socket_id=123.456"]);
+
+        connection.connection.emit("closed");
+        connection.updateState("connecting");
+        const transport = completeHandshake(t, connection, "789.012");
+        assert.equal(requests.length, 2);
+        assert.deepEqual(requests[1].send.mock.calls[0].arguments, ["socket_id=789.012"]);
+        const user = {id: "bob"};
+        const activeResult = {auth: "active-signature", user_data: JSON.stringify(user)};
+        finishAuthorization(requests[1], activeResult);
+        transport.emit("message", {event: "pusher:signin_success", data: activeResult});
+        const userChannel = pusher.user.serverToUserChannel;
+        assert.equal(userChannel.name, "#server-to-user-bob");
+
+        const retiredResult = {auth: "retired-signature", user_data: JSON.stringify({id: "alice"})};
+        Object.assign(requests[0], {readyState: 4, status, responseText: JSON.stringify(retiredResult)});
+        requests[0].onreadystatechange();
+
+        assert.deepEqual(pusher.user.user_data, user);
+        assert.equal(pusher.user.serverToUserChannel, userChannel);
+        assert.equal(errors.mock.callCount(), 0);
+        const signinFrames = transport.send_event.mock.calls.map(call => call.arguments)
+            .filter(([event]) => event === "pusher:signin");
+        assert.deepEqual(signinFrames, [["pusher:signin", activeResult, undefined]]);
+    });
+}
+
 function setupAjaxSignin(t, userAuthentication) {
     const requests = mockAuthorizationRequests(t);
     t.mock.method(Pusher.prototype, "connect", () => {});
     const source = makePusherDriver("test-key", {cluster: "test", userAuthentication})(Stream.empty());
     t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
-    pusher.connection.state = "connected";
-    pusher.connection.socket_id = "123.456";
+    completeHandshake(t, pusher.connection, "123.456");
     const sendEvent = t.mock.method(pusher, "send_event", () => true);
     return {pusher, requests, sendEvent};
 }
