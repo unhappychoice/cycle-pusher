@@ -24,6 +24,7 @@ import {
 import {SUBSCRIPTION_ERROR, SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
 
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
+const CHANNEL_RESET_STATES: ConnectionState[] = ["connecting", "disconnected"];
 const SEND_BATCH_SIZE = 100;
 const SUBSCRIPTION_WAIT_MS = 20_000;
 const MAX_PENDING_SENDS = 1000;
@@ -63,7 +64,7 @@ export class MainPusherSource implements PusherSource {
         private readonly disposeAuthorization?: () => void
     ) {
         this.connectionState$ = this.observeConnection();
-        ["connecting", "disconnected"].forEach(state => {
+        CHANNEL_RESET_STATES.forEach(state => {
             this.bindConnection(state, () => {
                 this.acknowledgements.reset();
                 this.clearSubscriptionTimers();
@@ -533,23 +534,30 @@ export class MainPusherSource implements PusherSource {
 
     private observeConnection(): MemoryStream<ConnectionState> {
         const connection = this.pusher.connection;
-        let unbind: (() => void) | undefined;
+        let unbind: Array<() => void> = [];
 
         return Stream.createWithMemory<ConnectionState>({
             start: listener => {
                 if (this.disposed) return listener.complete();
-                unbind = this.bindConnection("state_change", ({current}: {current: ConnectionState}) => {
+                const publish = (state: ConnectionState) => {
                     try {
-                        listener.next(current);
+                        listener.next(state);
                     } catch (error) {
                         console.error("Pusher connection state listener threw", error);
                     }
-                });
+                };
+                unbind = [
+                    this.bindConnection("state_change", ({current}: {current: ConnectionState}) => {
+                        if (CHANNEL_RESET_STATES.indexOf(current) === -1) publish(current);
+                    }),
+                    // The SDK and driver reset channels in earlier handlers for these events.
+                    ...CHANNEL_RESET_STATES.map(state => this.bindConnection(state, () => publish(state)))
+                ];
                 listener.next(connection.state as ConnectionState);
             },
             stop: () => {
-                unbind?.();
-                unbind = undefined;
+                unbind.forEach(remove => remove());
+                unbind = [];
             }
         });
     }
@@ -564,7 +572,6 @@ export class MainPusherSource implements PusherSource {
     }
 
     private observeChannelResets(): Stream<void> {
-        const resetEvents = ["connecting", "disconnected"];
         let unbind: Array<() => void> = [];
 
         return Stream.create<void>({
@@ -577,7 +584,7 @@ export class MainPusherSource implements PusherSource {
                         // Keep public observer failures out of Pusher's connection dispatch.
                     }
                 };
-                unbind = resetEvents.map(event => this.bindConnection(event, callback));
+                unbind = CHANNEL_RESET_STATES.map(event => this.bindConnection(event, callback));
             },
             stop: () => {
                 unbind.forEach(remove => remove());
