@@ -51,6 +51,22 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
         }
     }
 
+    public _c(): void {
+        const listeners = this._ils.slice();
+        if (this._d) listeners.unshift(this._dl);
+        this._x();
+
+        const errors: unknown[] = [];
+        for (const listener of listeners) {
+            try {
+                listener._c();
+            } catch (error) {
+                errors.push(error);
+            }
+        }
+        if (errors.length) throw errors[0];
+    }
+
     public _x(): void {
         if (this.pending) this.pending.length = 0;
         super._x();

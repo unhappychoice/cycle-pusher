@@ -233,6 +233,21 @@ test("disposal during a state notification completes the remaining listeners wit
     assert.deepEqual(notifications, ["joining", "complete"]);
 });
 
+test("disposal completes later listeners on a shared state stream when a callback throws", t => {
+    const {source} = setup(t);
+    const stream = source.selectSubscriptionState("room");
+    const failure = new Error("Completion callback failed");
+    stream.addListener({
+        complete: () => {
+            throw failure;
+        }
+    });
+    const later = observe(stream);
+
+    assert.throws(() => source.dispose(), error => error === failure);
+    assert.equal(later.complete.mock.callCount(), 1);
+});
+
 test("disposal completes a state selector after a same-turn unsubscribe", t => {
     const {source} = setup(t);
     const stream = source.selectSubscriptionState("room");
