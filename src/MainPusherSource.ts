@@ -917,7 +917,6 @@ export class MainPusherSource implements PusherSource {
         receiver.unbindOutbound = undefined;
         const {channel, events, metadataEvents} = receiver;
         const callback = (eventName: string, data: any) => {
-            if (eventName === SUBSCRIPTION_SUCCEEDED) this.completeSubscription(channelName, channel);
             if (eventName === SUBSCRIPTION_ERROR) this.failSubscription(channelName, data);
 
             const listeners = events.get(eventName);
@@ -938,6 +937,9 @@ export class MainPusherSource implements PusherSource {
                 if (roster) roster.entries = undefined;
             }
             if (listeners) this.dispatch(listeners, data);
+            if (eventName === SUBSCRIPTION_SUCCEEDED && channel.subscribed) {
+                this.completeSubscription(channelName, channel);
+            }
         };
         channel.bind_global(callback);
         receiver.unbindGlobal = () => channel.unbind_global(callback);

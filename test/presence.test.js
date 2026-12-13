@@ -649,6 +649,26 @@ Object.entries(successSelectors).forEach(([name, select]) => {
     });
 });
 
+test("presence readiness follows the updated roster after resubscription", t => {
+    const {source, channel, send} = presence(t);
+    t.after(() => source.dispose());
+    const latestRostersAtReady = [];
+    let members;
+    source.selectSubscriptionState(room).addListener({
+        next: state => {
+            if (state.status === "ready") latestRostersAtReady.push(members);
+        }
+    });
+    source.selectMembers(room).addListener({next: roster => { members = roster; }});
+
+    send("subscription_succeeded", {presence: {hash: {alice: "Alice"}, count: 1}});
+    channel.disconnect();
+    source.pusher.connection.emit("connecting");
+    send("subscription_succeeded", {presence: {hash: {bob: "Bob"}, count: 1}});
+
+    assert.deepEqual(latestRostersAtReady, [[{id: "alice", info: "Alice"}], [{id: "bob", info: "Bob"}]]);
+});
+
 test("roster emissions detach nested member info from the SDK", t => {
     const {source, channel, send} = presence(t);
     const info = JSON.parse('{"profile":{"name":"Ada","tags":["admin"],"__proto__":{"active":true}}}');

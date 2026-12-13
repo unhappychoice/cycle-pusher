@@ -25,7 +25,7 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
         Stream.prototype._add.call(this, listener);
         if (state) {
             this.replayed.set(listener, {state, version});
-            listener._n(state);
+            this.notify(listener, state);
         }
     }
 

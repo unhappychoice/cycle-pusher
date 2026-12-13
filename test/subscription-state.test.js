@@ -309,3 +309,20 @@ test("an observer throwing after a reset does not interrupt queued state deliver
     assert.deepEqual(observe(stream).values, [joining]);
     assert.deepEqual(log.mock.calls.map(call => call.arguments), [["Pusher receive selector threw", error]]);
 });
+
+test("a throwing late listener receives an unsubscribe handle and releases the channel", async t => {
+    const {pusher, source} = setup(t);
+    const log = t.mock.method(console, "error", () => {});
+    const error = new Error("Replay failed");
+    const stream = source.selectSubscriptionState("room");
+    const first = observe(stream);
+    confirm(pusher, "room");
+
+    const late = stream.subscribe({next: () => { throw error; }});
+    assert.deepEqual(log.mock.calls.map(call => call.arguments), [["Pusher receive selector threw", error]]);
+    first.subscription.unsubscribe();
+    late.unsubscribe();
+    await delay(0);
+
+    assert.equal(pusher.channel("room"), undefined);
+});
