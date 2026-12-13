@@ -14,6 +14,14 @@ authorization endpoint. See the [source build example](../README.md#usage-with-t
 for `forceTLS` and AJAX authorization, and [Encrypted channels](../README.md#encrypted-channels)
 for the `nacl` option.
 
+For built-in AJAX and JSONP channel authorization, supply extra request parameters
+through `channelAuthorization.params` or `channelAuthorization.paramsProvider`.
+The driver supplies `socket_id` and `channel_name` for both transports and
+`callback` for JSONP. If either option includes a reserved key for the selected
+transport, the driver emits `pusher:subscription_error` with type `AuthError` and
+the message `Reserved channel authorization parameter: <key>` before sending
+the request. Remove the reserved key from the options and retry the subscription.
+
 ## Connection state
 
 `connectionState()` returns a shared `MemoryStream<ConnectionState>` that emits
