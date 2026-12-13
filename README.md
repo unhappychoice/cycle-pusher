@@ -8,6 +8,11 @@
 
 cycle-pusher is pusher client for [cycle.js](https://cycle.js.org/)
 
+The [bundled example](#run-the-bundled-example) displays the connection state
+and the last received client event. This screenshot uses a mocked Pusher connection.
+
+![The bundled example shows an enabled Send message button, the received payload {"key":"value"}, and Connection: connected.](./docs/images/client-event-example.png)
+
 ### Features
 
 - Receive Pusher Channels events in Cycle.js source streams and send client events from a sink stream.
