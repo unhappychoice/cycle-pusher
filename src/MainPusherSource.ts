@@ -157,7 +157,7 @@ export class MainPusherSource implements PusherSource {
             return this.selectEvents(channelName, [eventName]).map(data => ({data, metadata: {}}));
         }
 
-        return this.listenToChannel(
+        return this.listenToChannel<EventWithMetadata>(
             channelName,
             (receiver, listener) => {
                 const {channel, metadataEvents} = receiver;
@@ -180,7 +180,7 @@ export class MainPusherSource implements PusherSource {
             },
             true,
             eventName === SUBSCRIPTION_ERROR ? data => ({data, metadata: {}}) : undefined
-        );
+        ).map(({data, metadata}) => ({data, metadata: {...metadata}}));
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
