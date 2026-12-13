@@ -43,11 +43,24 @@ restores the channel's automatic recovery.
 | --- | --- |
 | `select(channelName, eventName)` | Data for the requested event. Presence member events are converted to `{id, info}`. |
 | `selectWithMetadata(channelName, eventName)` | `{data, metadata}` with `metadata.user_id` when Pusher supplies it. Encrypted channels emit empty metadata. |
-| `selectMembers(channelName)` | The current presence roster as an array of `{id, info}` members, updated as members join or leave. |
+| `selectMembers(channelName)` | The current presence roster as an array of `{id, info}` members, updated as members join or leave. Emits `[]` on connection resets. |
 | `selectMemberAdded(channelName)` | The `{id, info}` member that joined. |
 | `selectMemberRemoved(channelName)` | The `{id, info}` member that left. |
 
 The three member selectors require a channel name beginning with `presence-`.
+
+`selectMembers(channelName)` emits the current roster for an already subscribed
+channel, or the first synchronized roster on subscription success. An active
+selector emits `[]` when the connection enters `connecting` or `disconnected`,
+even before the first subscription acknowledgement.
+
+To distinguish a reset from a synchronized empty roster, observe
+`select(channelName, "pusher:subscription_succeeded")` and
+`selectChannelResets()` from the start of the subscription. Initialize readiness
+to false, set it to true on that channel's success event, and clear it on every
+reset until the next success event. Track readiness from these signals
+independently of the roster's length.
+
 To isolate a component, use `@cycle/isolate` with a string scope. The driver's
 `isolateSource(source, scope)` and `isolateSink(sink, scope)` hooks both apply
 the [same channel namespace](../README.md#isolation).
