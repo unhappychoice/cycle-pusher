@@ -30,6 +30,8 @@ const SUBSCRIPTION_WAIT_MS = 20_000;
 const MAX_PENDING_SENDS = 1000;
 const MAX_CANCELLED_CHANNELS = 32;
 
+type SendNotification = SendError | Extract<SendFailure, {reason: "invalid-event-name"}>;
+
 export class MainPusherSource implements PusherSource {
     private connectionState$: MemoryStream<ConnectionState>;
     private failedSubscriptions = new Set<string>();
@@ -39,7 +41,7 @@ export class MainPusherSource implements PusherSource {
     private draining = new Set<string>();
     private sendErrors = new Map<string, SendErrorStream>();
     private reportingSendError = false;
-    private deferredSendErrors = new SendQueue<SendError>();
+    private deferredSendErrors = new SendQueue<SendNotification>();
     private sendErrorFlushTimer: ReturnType<typeof setTimeout> | undefined;
     private connectionUnbind = new Set<() => void>();
     private sinkSubscription?: Subscription;
@@ -207,7 +209,7 @@ export class MainPusherSource implements PusherSource {
         if (this.disposed) return;
         const {eventName} = input;
         if (typeof eventName !== "string" || !eventName.startsWith("client-")) {
-            this.onSendFailure?.({payload: input, reason: "invalid-event-name"});
+            this.report({payload: input, reason: "invalid-event-name"});
             return;
         }
         const {channelName, data} = input;
@@ -360,7 +362,7 @@ export class MainPusherSource implements PusherSource {
         else if (!this.disposed) this.retainChannel(payload.channelName);
     }
 
-    private report(error: SendError): void {
+    private report(error: SendNotification): void {
         if (this.disposed) return;
         if (this.reportingSendError) {
             this.deferredSendErrors.push(error);
@@ -370,6 +372,10 @@ export class MainPusherSource implements PusherSource {
 
         this.reportingSendError = true;
         try {
+            if (error.reason === "invalid-event-name") {
+                this.onSendFailure?.(error);
+                return;
+            }
             const failure = this.createSendFailure(error);
             this.emitSendError(error);
             if (failure) this.onSendFailure?.(failure);
