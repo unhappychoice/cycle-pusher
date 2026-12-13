@@ -5,7 +5,8 @@ import {
     Member,
     PayloadInput,
     PusherSource,
-    SendError
+    SendError,
+    SubscriptionState
 } from "./interfaces";
 import {scopeChannelName, scopePayload, validateBaseChannelName} from "./scope";
 
@@ -36,6 +37,10 @@ class ScopedPusherSource implements PusherSource {
 
     public connectionState(): MemoryStream<ConnectionState> {
         return this.source.connectionState();
+    }
+
+    public selectSubscriptionState(channelName: string): MemoryStream<SubscriptionState> {
+        return this.source.selectSubscriptionState(this.resolveChannelName(channelName));
     }
 
     public select(channelName: string, eventName: string): Stream<any> {

@@ -417,10 +417,12 @@ test("a presence selector replays its latest roster to a later listener", () => 
         const resets = source.selectChannelResets().subscribe({next});
         const room = observe(source.selectMembers("presence-room"));
         const lobby = observe(source.selectMembers("presence-lobby"));
+        const subscription = observe(source.selectSubscriptionState("presence-room"));
         t.after(() => {
             resets.unsubscribe();
             room.unsubscribe();
             lobby.unsubscribe();
+            subscription.unsubscribe();
         });
         assert.deepEqual(room.values, [[{id: "alice", info: "Alice"}]]);
         assert.deepEqual(lobby.values, [[{id: "bob", info: "Bob"}]]);
@@ -430,6 +432,7 @@ test("a presence selector replays its latest roster to a later listener", () => 
         assert.equal(next.mock.callCount(), 1);
         assert.deepEqual(room.values, [[{id: "alice", info: "Alice"}], []]);
         assert.deepEqual(lobby.values, [[{id: "bob", info: "Bob"}], []]);
+        assert.deepEqual(subscription.values, [{status: "ready"}, {status: "joining"}]);
     });
 
     test(`selectMembers invalidates the roster when Pusher emits ${state}`, () => {
@@ -644,6 +647,26 @@ Object.entries(successSelectors).forEach(([name, select]) => {
         delete snapshot.members.alice;
         assert.deepEqual(readRoster(source), [alice, bob]);
     });
+});
+
+test("presence readiness follows the updated roster after resubscription", t => {
+    const {source, channel, send} = presence(t);
+    t.after(() => source.dispose());
+    const latestRostersAtReady = [];
+    let members;
+    source.selectSubscriptionState(room).addListener({
+        next: state => {
+            if (state.status === "ready") latestRostersAtReady.push(members);
+        }
+    });
+    source.selectMembers(room).addListener({next: roster => { members = roster; }});
+
+    send("subscription_succeeded", {presence: {hash: {alice: "Alice"}, count: 1}});
+    channel.disconnect();
+    source.pusher.connection.emit("connecting");
+    send("subscription_succeeded", {presence: {hash: {bob: "Bob"}, count: 1}});
+
+    assert.deepEqual(latestRostersAtReady, [[{id: "alice", info: "Alice"}], [{id: "bob", info: "Bob"}]]);
 });
 
 test("roster emissions detach nested member info from the SDK", t => {

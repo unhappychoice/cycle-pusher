@@ -4,6 +4,7 @@ export interface PusherSource {
     connectionState(): MemoryStream<ConnectionState>;
     /** Emits when the connection resets its channel subscriptions. */
     selectChannelResets(): Stream<void>;
+    selectSubscriptionState(channelName: string): MemoryStream<SubscriptionState>;
     select(channelName: string, eventName: string): Stream<any>;
     selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata>;
     selectSendErrors(channelName: string): Stream<SendError>;
@@ -17,6 +18,11 @@ export interface PusherSource {
 
 export type ConnectionState =
     "initialized" | "connecting" | "connected" | "unavailable" | "failed" | "disconnected";
+
+export type SubscriptionState =
+    | {readonly status: "joining"}
+    | {readonly status: "ready"}
+    | {readonly status: "failed"; readonly cause: unknown};
 
 export interface EventWithMetadata {
     data: any;
