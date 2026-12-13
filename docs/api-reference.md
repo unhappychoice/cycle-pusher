@@ -14,6 +14,14 @@ authorization endpoint. See the [source build example](../README.md#usage-with-t
 for `forceTLS` and AJAX authorization, and [Encrypted channels](../README.md#encrypted-channels)
 for the `nacl` option.
 
+For built-in AJAX and JSONP channel authorization, supply extra request parameters
+through `channelAuthorization.params` or `channelAuthorization.paramsProvider`.
+The driver supplies `socket_id` and `channel_name` for both transports and
+`callback` for JSONP. If either option includes a reserved key for the selected
+transport, the driver emits `pusher:subscription_error` with type `AuthError` and
+the message `Reserved channel authorization parameter: <key>` before sending
+the request. Remove the reserved key from the options and retry the subscription.
+
 ## Connection state
 
 `connectionState()` returns a shared `MemoryStream<ConnectionState>` that emits
@@ -63,11 +71,21 @@ restores the channel's automatic recovery.
 | --- | --- |
 | `select(channelName, eventName)` | Data for the requested event. Presence member events are converted to `{id, info}`. |
 | `selectWithMetadata(channelName, eventName)` | `{data, metadata}` with `metadata.user_id` when Pusher supplies it. Encrypted channels emit empty metadata. |
-| `selectMembers(channelName)` | The current presence roster as an array of `{id, info}` members, updated as members join or leave. |
+| `selectMembers(channelName)` | The current presence roster as an array of `{id, info}` members, updated as members join or leave. Emits `[]` on connection resets. |
 | `selectMemberAdded(channelName)` | The `{id, info}` member that joined. |
 | `selectMemberRemoved(channelName)` | The `{id, info}` member that left. |
 
 The three member selectors require a channel name beginning with `presence-`.
+
+`selectMembers(channelName)` emits the current roster for an already subscribed
+channel, or the first synchronized roster on subscription success. An active
+selector emits `[]` when the connection enters `connecting` or `disconnected`,
+even before the first subscription acknowledgement.
+
+To distinguish a reset from a synchronized empty roster, observe
+`selectSubscriptionState(channelName)` alongside the roster. Treat the roster
+as synchronized when the channel state is `ready`, regardless of its length.
+
 To isolate a component, use `@cycle/isolate` with a string scope. The driver's
 `isolateSource(source, scope)` and `isolateSink(sink, scope)` hooks both apply
 the [same channel namespace](../README.md#isolation).
