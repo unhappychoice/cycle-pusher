@@ -149,10 +149,11 @@ test("a class-based AJAX authorization aborts at the deadline and can be retried
     assert.equal(requests[1].abort.mock.callCount(), 0);
 });
 
-test("repeated acknowledgement timeouts leave healthy channels connected and allow an explicit retry", (t) => {
+test("coalesces acknowledgement timeouts across channels and allows an explicit retry", (t) => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
     const channel = "private-chat";
+    const peers = ["private-peer-one", "private-peer-two"];
     const healthy = "private-healthy";
     const authorize = ({channelName, socketId}, callback) => {
         const complete = () => callback(null, {auth: socketId});
@@ -178,6 +179,11 @@ test("repeated acknowledgement timeouts leave healthy channels connected and all
     source.selectSendErrors(channel).addListener({next: error => sendErrors.push(error)});
     assert.equal(initial.send_event.mock.callCount(), 1);
     source.select(channel, "message").addListener({next: messages});
+    const peerErrors = peers.map(peer => {
+        const next = t.mock.fn();
+        source.select(peer, "pusher:subscription_error").addListener({next});
+        return next;
+    });
     source.select(healthy, "message").addListener({next: healthyMessages});
 
     t.mock.timers.tick(3_000);
@@ -200,20 +206,24 @@ test("repeated acknowledgement timeouts leave healthy channels connected and all
     assert.equal(pusher.channel(channel).subscriptionPending, true);
 
     t.mock.timers.tick(3_000);
+    retry.emit("message", {...acknowledgement, channel: healthy});
+    assert.equal(pusher.channel(healthy).subscribed, true);
     t.mock.timers.tick(7_000);
     assert.deepEqual(errors, [timeout, timeout]);
     assert.equal(retry.close.mock.callCount(), 0);
     assert.equal(connect.mock.callCount(), 1);
 
+    peers.forEach((peer, index) => {
+        assert.deepEqual(peerErrors[index].mock.calls.map(call => call.arguments), [[timeout]]);
+        retry.emit("message", {...acknowledgement, channel: peer});
+        assert.equal(pusher.channel(peer).subscribed, false);
+    });
     retry.emit("message", acknowledgement);
     assert.equal(successes.mock.callCount(), 0);
     assert.equal(pusher.channel(channel).subscribed, false);
     const payload = {channelName: channel, eventName: "client-message", data: "expired"};
     source.send(payload);
     assert.deepEqual(sendErrors, [{payload, reason: "subscription-error"}]);
-    t.mock.timers.tick(1_000);
-    retry.emit("message", {...acknowledgement, channel: healthy});
-    assert.equal(pusher.channel(healthy).subscribed, true);
     const emitHealthy = data => retry.emit("message", {channel: healthy, event: "message", data});
     emitHealthy("first");
     t.mock.timers.tick(60_000);
@@ -221,17 +231,19 @@ test("repeated acknowledgement timeouts leave healthy channels connected and all
     assert.deepEqual(healthyMessages.mock.calls.map(call => call.arguments), [["first"], ["second"]]);
     assert.deepEqual(errors, [timeout, timeout]);
     assert.equal(retry.close.mock.callCount(), 0);
-    assert.equal(retry.send_event.mock.callCount(), 2);
+    assert.equal(connect.mock.callCount(), 1);
+    assert.equal(retry.send_event.mock.callCount(), peers.length + 2);
 
     source.select(channel, "message").addListener({});
     assert.equal(retry.close.mock.callCount(), 1);
     assert.equal(connect.mock.callCount(), 2);
 
     const replacement = completeHandshake(t, connection, "345.678");
-    assert.equal(replacement.send_event.mock.callCount(), 1);
+    assert.equal(replacement.send_event.mock.callCount(), peers.length + 1);
     retry.emit("message", acknowledgement);
     assert.equal(successes.mock.callCount(), 0);
     replacement.emit("message", acknowledgement);
+    peers.forEach(peer => replacement.emit("message", {...acknowledgement, channel: peer}));
     replacement.emit("message", {channel, event: "message", data: "hello"});
     t.mock.timers.tick(3_000);
     replacement.emit("message", {...acknowledgement, channel: healthy});
@@ -240,6 +252,7 @@ test("repeated acknowledgement timeouts leave healthy channels connected and all
     assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["hello"]]);
     assert.equal(pusher.channel(channel).subscribed, true);
     assert.deepEqual(errors, [timeout, timeout]);
+    assert.equal(connect.mock.callCount(), 2);
 });
 
 test("queues client events after the transport closes until the channel resubscribes", t => {
