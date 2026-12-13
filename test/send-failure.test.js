@@ -302,10 +302,52 @@ test("reports queued and later sends when a retained channel fails reauthorizati
     ]);
 });
 
+test("defers nested invalid-event failures without looking up a channel", t => {
+    const payloads = Array.from({length: 10_000}, (_, data) => ({...valid, eventName: "message", data}));
+    const notifications = [];
+    let depth = 0;
+    let maxDepth = 0;
+    const {sink, source, sent} = setupDriver(t.mock, {
+        onSendFailure: failure => {
+            depth++;
+            maxDepth = Math.max(maxDepth, depth);
+            notifications.push(failure);
+            const next = payloads[notifications.length];
+            if (failure.reason === "invalid-event-name" && next) sink.shamefullySendNext(next);
+            depth--;
+        }
+    });
+    t.after(() => source.dispose());
+    const lookup = t.mock.method(Pusher.instances.at(-1), "channel");
+    const errors = t.mock.fn();
+    source.selectSendErrors(valid.channelName).addListener({next: errors});
+    const flushes = [];
+    t.mock.method(globalThis, "setTimeout", flush => flushes.push(flush));
+
+    const expected = payloads.map(payload => ({payload, reason: "invalid-event-name"}));
+    sink.shamefullySendNext(payloads[0]);
+    assert.equal(maxDepth, 1);
+    assert.deepEqual(notifications, expected.slice(0, 1));
+    for (let count = 1; count < expected.length; count++) {
+        assert.equal(flushes.length, 1);
+        flushes.shift()();
+        assert.equal(notifications.length, count + 1);
+    }
+    assert.equal(flushes.length, 0);
+    assert.equal(maxDepth, 1);
+    assert.deepEqual(notifications, expected);
+    assert.equal(lookup.mock.callCount(), 0);
+    assert.equal(errors.mock.callCount(), 0);
+    assert.deepEqual(sent, []);
+
+    sink.shamefullySendNext(valid);
+    assert.deepEqual(sent, [[valid.eventName, valid.data, valid.channelName]]);
+});
+
 test("batches deferred send failures in order using the payload fields at send time", t => {
     const notifications = [];
     const first = {...missing, data: -1};
-    const burst = Array.from({length: 10_000}, (_, data) => ({...missing, data}));
+    const burst = Array.from({length: 999}, (_, data) => ({...missing, data}));
     const last = {...missing, data: burst.length};
     const fromCallback = {...missing, data: burst.length + 1};
     const {sink, source} = setupDriver(t.mock, {
@@ -350,6 +392,48 @@ test("batches deferred send failures in order using the payload fields at send t
         {payload, reason: "channel-not-registered"},
         {payload, reason: "channel-not-found"}
     ]));
+});
+
+test("bounds the deferred send-error backlog during sustained reentrant failures", t => {
+    const {failures, sink, source} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const capacity = 1000;
+    const delivered = [];
+    const flushes = [];
+    let nextId = 0;
+    const send = () => sink.shamefullySendNext({...missing, data: {id: nextId++}});
+    source.selectSendErrors(missing.channelName).addListener({
+        next: error => {
+            delivered.push(error.payload.data.id);
+            send();
+            send();
+        }
+    });
+    t.mock.method(globalThis, "setTimeout", flush => flushes.push(flush));
+
+    send();
+    assert.deepEqual(delivered, [0]);
+    const retained = [1, 2];
+    for (let turn = 0; turn < 30; turn++) {
+        const batch = retained.slice(0, 100);
+        const generatedStart = nextId;
+        const deliveredStart = delivered.length;
+        assert.equal(flushes.length, 1);
+        flushes.shift()();
+        assert.deepEqual(delivered.slice(deliveredStart), batch);
+        batch.forEach((_, index) => {
+            retained.shift();
+            const id = generatedStart + index * 2;
+            const available = capacity - retained.length;
+            retained.push(...[id, id + 1].slice(0, available));
+        });
+        assert.equal(source.deferredSendErrors.length, retained.length);
+    }
+    assert.equal(source.deferredSendErrors.length, capacity);
+    assert.deepEqual(failures.map(failure => failure.payload.data.id), delivered);
+
+    source.dispose();
+    assert.equal(source.deferredSendErrors.length, 0);
 });
 
 test("cancels the scheduled send-error flush and releases deferred errors on disposal", t => {

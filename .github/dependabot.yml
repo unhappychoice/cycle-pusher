@@ -11,11 +11,6 @@ updates:
     time: "12:00"
     timezone: Asia/Tokyo
   open-pull-requests-limit: 20
-  ignore:
-  - dependency-name: typescript
-    versions:
-    - 4.1.4
-    - 4.2.2
 - package-ecosystem: npm
   directory: "/example"
   schedule:
@@ -23,8 +18,3 @@ updates:
     time: "12:00"
     timezone: Asia/Tokyo
   open-pull-requests-limit: 20
-  ignore:
-  - dependency-name: typescript
-    versions:
-    - 4.1.4
-    - 4.2.2

@@ -65,9 +65,16 @@ export class SubscriptionAcknowledgements {
                 return;
             }
             const reconnect = !this.recovered.has(channel);
-            if (reconnect) this.recovered.add(channel);
-            // Keep Pusher's pending attempt in place until the socket changes.
-            else this.expired.add(channel);
+            if (reconnect) {
+                // Rotating the socket retries every pending subscription together.
+                pusher.allChannels().forEach(pending => {
+                    if (pending.subscriptionPending && !pending.subscriptionCancelled)
+                        this.recovered.add(pending);
+                });
+            } else {
+                // Keep Pusher's pending attempt in place until the socket changes.
+                this.expired.add(channel);
+            }
             this.expire(channel, reconnect);
         }, ACKNOWLEDGEMENT_TIMEOUT_MS);
         this.timers.set(channel, timer);

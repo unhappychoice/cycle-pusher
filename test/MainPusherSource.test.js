@@ -325,6 +325,29 @@ test("exposes sender IDs from scoped presence events alongside payload-only sele
     assert.equal(channels.has("presence-room1.chat"), false);
 });
 
+[
+    ["changing the sender ID", event => { event.metadata.user_id = "local-id"; }],
+    ["replacing metadata", event => { event.metadata = {user_id: "local-id"}; }]
+].forEach(([mutation, mutate]) => {
+    test(`isolates presence sender metadata when a selector is ${mutation}`, () => {
+        const {source, channels} = makeSource();
+        const first$ = source.selectWithMetadata("presence-chat", "client-typing");
+        const second$ = source.selectWithMetadata("presence-chat", "client-typing");
+        const first = observe(first$.map(event => {
+            mutate(event);
+            return event;
+        }));
+        const second = observe(second$);
+        const data = {typing: true};
+
+        channels.get("presence-chat").emit("client-typing", data, {user_id: "alice"});
+
+        assert.deepEqual(first.values, [{data, metadata: {user_id: "local-id"}}]);
+        assert.deepEqual(second.values, [{data, metadata: {user_id: "alice"}}]);
+        assert.strictEqual(second.values[0].data, data);
+    });
+});
+
 test("shares the metadata binding until the last listener leaves and rebinds on restart", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const {source, channels} = makeSource();
