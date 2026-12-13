@@ -169,6 +169,39 @@ test("source disposal completes connection state and removes its binding immedia
     }
 });
 
+test("disposing an outer driver preserves the nested driver's network listeners", t => {
+    const network = FakePusher.Runtime.getNetwork();
+    const createSource = () => makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    const bind = network.bind.bind(network);
+    let outerSocket;
+    let innerSource;
+    t.mock.method(network, "bind", (event, listener, socket) => {
+        bind(event, listener, socket);
+        if (outerSocket) return;
+        outerSocket = socket;
+        innerSource = createSource();
+    });
+
+    const outerSource = createSource();
+    const innerSocket = FakePusher.instances.at(-1);
+    t.after(() => {
+        outerSource.dispose();
+        innerSource.dispose();
+    });
+    const bindingsFor = socket => ["online", "offline"].map(event =>
+        network.callbacks.get(event)?.filter(({context}) => context === socket).length ?? 0
+    );
+
+    assert.notEqual(outerSocket, innerSocket);
+    assert.deepEqual(bindingsFor(outerSocket), [1, 1]);
+    assert.deepEqual(bindingsFor(innerSocket), [1, 1]);
+    outerSource.dispose();
+    assert.deepEqual(bindingsFor(outerSocket), [0, 0]);
+    assert.deepEqual(bindingsFor(innerSocket), [1, 1]);
+    innerSource.dispose();
+    assert.deepEqual(bindingsFor(innerSocket), [0, 0]);
+});
+
 test("source disposal finishes cleanup and completes other streams when a listener throws", async t => {
     const network = FakePusher.Runtime.getNetwork();
     const networkCounts = () => ["online", "offline"].map(event => network.callbacks.get(event)?.length ?? 0);

@@ -8,6 +8,11 @@
 
 cycle-pusher is pusher client for [cycle.js](https://cycle.js.org/)
 
+The [bundled example](#run-the-bundled-example) displays the connection state
+and the last received client event. This screenshot uses a mocked Pusher connection.
+
+![The bundled example shows an enabled Send message button, the received payload {"key":"value"}, and Connection: connected.](./docs/images/client-event-example.png)
+
 ### Features
 
 - Receive Pusher Channels events in Cycle.js source streams and send client events from a sink stream.
@@ -278,6 +283,9 @@ Failed sends are removed from the queue. Sends added during a drain are processe
 in a later batch after earlier sends. If another failure from the table occurs
 while a send-error notification is being delivered, both its stream notification
 and any corresponding callback are deferred to a later turn.
+Each driver retains up to 1,000 deferred errors across all channels and delivers
+them in FIFO order in batches of up to 100 per turn. When the queue is full, new
+deferred errors are dropped silently, including any corresponding callback.
 An accepted trigger indicates local transport acceptance. The driver has no
 delivery acknowledgement from the server.
 
@@ -300,7 +308,8 @@ const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
 
 - `invalid-event-name` means the event name is missing, is not a string, or does not start
   with `client-` (for example, `client-message` is valid). The driver drops the payload
-  before looking up the channel and reports the failure synchronously.
+  before looking up the channel. The failure is reported synchronously unless another send failure
+  is already being reported, in which case the notification is deferred.
 - `channel-not-found` means no channel was registered for the outgoing channel name.
   The driver drops the payload. Start listening to a receive selector to register the channel before sending.
 - `trigger-rejected` means Pusher returned `false` from `trigger`.
