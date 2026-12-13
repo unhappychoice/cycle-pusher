@@ -298,12 +298,19 @@ test("queues sends while reconnecting even before Pusher clears the old subscrip
 });
 
 test("reports each queued send on subscription error and clears the queue", () => {
-    const {sink, channel, errors} = setup();
+    const {sink, source, channel, errors} = setup();
+    const states = [];
+    source.selectSubscriptionState(payload.channelName).addListener({next: state => states.push(state)});
+    const statesAtSendError = [];
+    source.selectSendErrors(payload.channelName).addListener({
+        next: () => statesAtSendError.push(states.at(-1))
+    });
     const second = {...payload, data: {id: 2}};
     forward(Stream.of(payload, second), sink);
     const cause = {type: "AuthError", status: 403};
     channel.emit("pusher:subscription_error", cause);
     assert.deepEqual(errors, [payload, second].map(payload => ({payload, reason: "subscription-error", cause})));
+    assert.deepEqual(statesAtSendError, errors.map(() => ({status: "failed", cause})));
     succeed(channel);
     assert.deepEqual(channel.sent, []);
 });

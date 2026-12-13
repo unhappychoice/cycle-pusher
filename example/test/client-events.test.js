@@ -167,6 +167,7 @@ test('disables sending on transport close until the replacement subscription suc
             disabled: () => view.children[0].data.props.disabled,
             message: () => view.children[1].text,
             status: () => view.children[2].text,
+            subscriptionStatus: () => view.children[3].text,
             dispose
         };
     };
@@ -178,6 +179,7 @@ test('disables sending on transport close until the replacement subscription suc
         const [receivingClient, sendingClient] = clients;
         await flushStreams();
         assert.equal(sender.status(), 'Connection: connecting');
+        assert.equal(sender.subscriptionStatus(), 'Subscription: joining');
         receivingClient.setConnectionState('connected');
         sendingClient.setConnectionState('connected');
         receivingClient.confirmSubscription();
@@ -186,6 +188,7 @@ test('disables sending on transport close until the replacement subscription suc
         assert.equal(sender.disabled(), true);
         sendingClient.receive('pusher:subscription_error', {type: 'AuthError', status: 403});
         await flushStreams();
+        assert.equal(sender.subscriptionStatus(), 'Subscription: failed');
         assert.equal(sender.disabled(), true);
         sender.click();
         await flushStreams();
@@ -195,6 +198,7 @@ test('disables sending on transport close until the replacement subscription suc
         sendingClient.confirmSubscription();
         await flushStreams();
         assert.equal(sender.disabled(), false);
+        assert.equal(sender.subscriptionStatus(), 'Subscription: ready');
         assert.equal(receiver.disabled(), false);
         assert.equal(receiver.message(), waiting);
 
@@ -212,11 +216,14 @@ test('disables sending on transport close until the replacement subscription suc
         await flushStreams();
         assert.equal(sender.disabled(), true);
 
+        assert.equal(sender.subscriptionStatus(), 'Subscription: joining');
+
         sendingClient.setConnectionState('connecting');
         sender.click();
         await flushStreams();
         assert.equal(sender.disabled(), true);
         assert.equal(sender.status(), 'Connection: connecting');
+        assert.equal(sender.subscriptionStatus(), 'Subscription: joining');
         assert.equal(receiver.disabled(), false);
         assert.equal(sendingClient.sendAttempts, 1);
 
@@ -233,6 +240,7 @@ test('disables sending on transport close until the replacement subscription suc
         sendingClient.confirmSubscription();
         await flushStreams();
         assert.equal(sender.disabled(), false);
+        assert.equal(sender.subscriptionStatus(), 'Subscription: ready');
         assert.equal(sendingClient.sendAttempts, 1);
         sender.click();
         await flushStreams();

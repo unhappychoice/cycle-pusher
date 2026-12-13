@@ -7,5 +7,6 @@ export {
     PayloadOutput,
     PusherSource,
     SendError,
-    SendFailure
+    SendFailure,
+    SubscriptionState
 } from "./interfaces";
