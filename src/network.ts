@@ -8,6 +8,7 @@ export const createPusherClient = (key: string, options: Options) => {
         existing: new Set(network?.callbacks.get(name))
     }));
     const socket = new Pusher(key, options);
+    redactSubscriptionLogs(socket);
     const release = events.map(({name, existing}) =>
         (network?.callbacks.get(name) ?? [])
             .filter(binding => {
@@ -29,3 +30,35 @@ export const createPusherClient = (key: string, options: Options) => {
 };
 
 const claimedBindings = new WeakSet<object>();
+
+const sentEventPrefix = 'Pusher :  : ["Event sent",';
+const subscriptionLogPrefix = `${sentEventPrefix}{"event":"pusher:subscribe",`;
+
+const redactSubscriptionLogs = (socket: Pusher): void => {
+    const {send_event: sendEvent} = socket;
+    // The encrypted builds export a subclass, while the logger reads the base class.
+    const parent = Object.getPrototypeOf(Pusher) as typeof Pusher;
+    const logger = parent.Runtime ? parent : Pusher;
+    socket.send_event = (...args) => {
+        const [event, data, channel] = args;
+        const {log} = logger;
+        if (event !== "pusher:subscribe" || (!log && !logger.logToConsole)) {
+            return sendEvent.apply(socket, args);
+        }
+
+        // The SDK logs synchronously before encoding and sending the original frame.
+        const forward = log ? (message: string) => log.call(logger, message) : console.log.bind(console);
+        const redact = (message: string) => {
+            if (!message.startsWith(subscriptionLogPrefix)) return forward(message);
+            logger.log = log;
+            const redacted = {event, data: {channel: data.channel}, channel};
+            forward(`${sentEventPrefix}${JSON.stringify(redacted)}]`);
+        };
+        logger.log = redact;
+        try {
+            return sendEvent.apply(socket, args);
+        } finally {
+            if (logger.log === redact) logger.log = log;
+        }
+    };
+};

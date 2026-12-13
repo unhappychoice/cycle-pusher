@@ -955,6 +955,56 @@ test("legacy AJAX authorization forwards the endpoint, parameters, and headers",
 const authorizationCanary = "test-key:authorization-response-canary";
 const endpointCanary = "authorization-endpoint-canary";
 
+for (const destination of ["custom logger", "console"]) {
+    test(`successful presence subscriptions redact credentials in the ${destination}`, {timeout: 2000}, async t => {
+        const auth = "test-key:subscription-signature-marker";
+        const profile = "subscription-profile-marker";
+        const channel = "presence-chat";
+        const channel_data = JSON.stringify({user_id: "member", user_info: {name: profile}});
+        const logs = [];
+        const previousLog = Pusher.log;
+        const previousLogToConsole = Pusher.logToConsole;
+        const capture = message => logs.push(message);
+        Pusher.log = destination === "custom logger" ? capture : undefined;
+        Pusher.logToConsole = destination === "console";
+        t.after(() => {
+            Pusher.log = previousLog;
+            Pusher.logToConsole = previousLogToConsole;
+        });
+        const consoleLog = t.mock.method(console, "log", destination === "console" ? capture : () => {});
+
+        const {promise: sentFrame, resolve: send} = Promise.withResolvers();
+        const webSocket = {send, close() {}};
+        t.mock.method(Pusher.Runtime, "createWebSocket", () => webSocket);
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            enabledTransports: ["ws"],
+            enableStats: false,
+            channelAuthorization: {
+                customHandler: (_params, callback) => callback(null, {auth, channel_data}),
+            },
+        })(Stream.empty());
+        t.after(() => source.dispose());
+
+        webSocket.onopen();
+        webSocket.onmessage({data: JSON.stringify({
+            event: "pusher:connection_established",
+            data: {socket_id: "123.456", activity_timeout: 120},
+        })});
+        source.select(channel, "message").addListener({next() {}});
+
+        assert.deepEqual(JSON.parse(await sentFrame), {
+            event: "pusher:subscribe",
+            data: {auth, channel_data, channel},
+        });
+        assert.ok(logs.some(log =>
+            log.includes("Event sent") && log.includes("pusher:subscribe") && log.includes(channel)
+        ));
+        assert.ok(logs.every(log => !log.includes(auth) && !log.includes(profile)), JSON.stringify(logs));
+        if (destination === "custom logger") assert.equal(consoleLog.mock.callCount(), 0);
+    });
+}
+
 test("AJAX header setup failures hide credentials and allow a retry", t => {
     const channel = "private-chat";
     const credentialCanary = "synthetic-credential-canary";
