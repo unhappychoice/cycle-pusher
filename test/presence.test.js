@@ -436,6 +436,7 @@ test("a presence selector replays its latest roster to a later listener", () => 
         const alice = {id: "alice", info: {name: "Alice"}};
         const bob = {id: "bob", info: {name: "Bob"}};
         const connection = createConnection();
+        connection.state = "connected";
         let emit;
         const channel = {
             subscribed: true,
@@ -462,10 +463,25 @@ test("a presence selector replays its latest roster to a later listener", () => 
         members$.addListener({next: roster => first.push(roster)});
         assert.deepEqual(first, [[alice]]);
 
+        const states = [];
+        let waiting;
+        let rosterAtTransition;
+        source.connectionState().addListener({
+            next: current => {
+                states.push(current);
+                if (current === state) {
+                    rosterAtTransition = first.slice();
+                    waiting = observe(source.selectMembers("presence-room"));
+                }
+            }
+        });
+        connection.state = state;
+        connection.emit("state_change", {previous: "connected", current: state});
         connection.emit(state);
+        assert.deepEqual(states, ["connected", state]);
+        assert.deepEqual(rosterAtTransition, [[alice], []]);
         assert.deepEqual(first, [[alice], []]);
         assert.deepEqual(independent.values, [[alice], []]);
-        const waiting = observe(source.selectMembers("presence-room"));
         emit(MEMBER_ADDED, bob);
         assert.deepEqual(waiting.values, []);
         assert.deepEqual(first, [[alice], []]);
