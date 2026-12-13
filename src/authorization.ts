@@ -20,10 +20,16 @@ export const installUserAuthentication = (socket: Pusher, options: Options): voi
     if ("customHandler" in authentication && authentication.customHandler != null) return;
 
     const {userAuthenticator} = socket.config;
-    socket.config.userAuthenticator = (params, callback) =>
-        userAuthenticator(params, (error, data) =>
-            callback(sanitizeAjaxError(error, "User authentication"), data)
-        );
+    const {connection} = socket;
+    socket.config.userAuthenticator = (params, callback) => {
+        const transport = connection.connection;
+        const {socketId} = params;
+        userAuthenticator(params, (error, data) => {
+            if (transport && connection.connection === transport && connection.socket_id === socketId) {
+                callback(sanitizeAjaxError(error, "User authentication"), data);
+            }
+        });
+    };
 };
 
 export const resolveChannelAuthorization = (options: Options) => {
