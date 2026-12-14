@@ -24,16 +24,29 @@ export const installUserAuthentication = (socket: Pusher, options: Options): voi
     socket.config.userAuthenticator = (params, callback) => {
         const transport = connection.connection;
         const {socketId} = params;
-        userAuthenticator(params, (error, data) => {
-            if (!transport || connection.connection !== transport || connection.socket_id !== socketId) {
+        let settled = false;
+        const onResult: Parameters<typeof userAuthenticator>[1] = (error, data) => {
+            if (
+                settled ||
+                !transport ||
+                connection.connection !== transport ||
+                connection.socket_id !== socketId
+            ) {
                 return;
             }
+            settled = true;
             if (error) return callback(sanitizeAjaxError(error, "User authentication"), data);
             if (typeof data?.auth !== "string" || typeof data.user_data !== "string") {
                 return callback(new Error("Invalid user authentication response"), null);
             }
             callback(null, data);
-        });
+        };
+        try {
+            userAuthenticator(params, onResult);
+        } catch (error) {
+            if (settled) throw error;
+            onResult(new Error("AJAX user authentication setup failed"), null);
+        }
     };
 };
 
