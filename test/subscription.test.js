@@ -1319,28 +1319,31 @@ function assertAjaxAuthorizationRetry(t, responseText, message, status) {
     assert.equal(logs.some(message => message.includes(endpointCanary)), false);
 }
 
-test("asynchronous encrypted authorization preserves a frozen response and sends the subscription", async (t) => {
+test("encrypted authorization preserves frozen responses and coalesces a burst of key refreshes", async (t) => {
     const channel = "private-encrypted-room";
     const auth = "test-key:signature";
     const sharedSecret = Buffer.alloc(32).toString("base64");
     const response = Object.freeze({auth, shared_secret: sharedSecret});
     let respond;
+    const requests = t.mock.fn((_, callback) => {
+        respond = (result = response) => callback(null, result);
+    });
+    const nacl = require("tweetnacl");
     t.mock.method(Pusher.prototype, "connect", () => {});
     const source = makePusherDriver("test-key", {
         cluster: "test",
-        nacl: require("tweetnacl"),
-        channelAuthorization: {
-            customHandler: (_, callback) => {
-                respond = () => callback(null, response);
-            },
-        },
+        nacl,
+        channelAuthorization: {customHandler: requests},
     })(Stream.empty());
     t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
     pusher.connection.state = "connected";
     pusher.connection.socket_id = "123.456";
     const sendEvent = t.mock.method(pusher, "send_event", () => true);
-    source.select(channel, "message").addListener({next: assert.fail});
+    const messages = [];
+    const listenerError = new Error("Message listener failed");
+    const report = t.mock.method(console, "error", () => {});
+    source.select(channel, "message").addListener({next: message => messages.push(message)});
 
     assert.equal(sendEvent.mock.callCount(), 0);
     await nextTurn();
@@ -1349,7 +1352,87 @@ test("asynchronous encrypted authorization preserves a frozen response and sends
         ["pusher:subscribe", {auth, channel, channel_data: undefined}],
     ]);
     assert.equal(response.shared_secret, sharedSecret);
+
+    pusher.connection.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    pusher.channel(channel).bind("message", message => {
+        if (message === 1) throw listenerError;
+    });
+    const replacementKey = Buffer.alloc(32, 1);
+    const payloads = Array.from({length: 50}, (_, index) => index);
+    payloads.forEach(data => emitEncryptedMessage(pusher.connection, nacl, channel, replacementKey, data));
+    assert.equal(requests.mock.callCount(), 2);
+    assert.deepEqual(messages, []);
+
+    const replacement = Object.freeze({auth, shared_secret: replacementKey.toString("base64")});
+    respond(replacement);
+    assert.deepEqual(messages, payloads);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher encrypted channel refresh callback threw", listenerError],
+    ]);
+    assert.equal(requests.mock.callCount(), 2);
+    assert.equal(sendEvent.mock.callCount(), 1);
 });
+
+for (const outcome of ["failure", "timeout", "close"]) {
+    test(`an encrypted key refresh can be retried after ${outcome}`, (t) => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const requests = [];
+        const nacl = require("tweetnacl");
+        const channel = "private-encrypted-room";
+        const originalKey = Buffer.alloc(32);
+        const replacementKey = Buffer.alloc(32, 1);
+        const reply = (index, key) =>
+            requests[index](null, {auth: "test-key:signature", shared_secret: key.toString("base64")});
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            nacl,
+            channelAuthorization: {customHandler: (_, callback) => requests.push(callback)},
+        })(Stream.never());
+        t.after(() => source.dispose());
+        const {connection} = Pusher.instances.at(-1);
+        t.mock.method(connection, "connect", () => connection.updateState("connecting"));
+        let transport = completeHandshake(t, connection, "123.456");
+        const messages = [];
+        const acknowledgement = {channel, event: "pusher_internal:subscription_succeeded", data: {}};
+        source.select(channel, "message").addListener({next: message => messages.push(message)});
+        reply(0, originalKey);
+        transport.emit("message", acknowledgement);
+
+        emitEncryptedMessage(transport, nacl, channel, replacementKey, "dropped first");
+        emitEncryptedMessage(transport, nacl, channel, replacementKey, "dropped second");
+        assert.equal(requests.length, 2);
+        if (outcome === "failure") requests[1](new Error("Refresh failed"), null);
+        if (outcome === "timeout") t.mock.timers.tick(10_000);
+        if (outcome === "close") {
+            transport.emit("closed");
+            assert.equal(transport.listenerCount("closed"), 0);
+            t.mock.timers.tick(1_000);
+            transport = completeHandshake(t, connection, "789.012");
+            assert.equal(requests.length, 3);
+            reply(2, originalKey);
+            transport.emit("message", acknowledgement);
+        }
+
+        const retry = requests.length;
+        emitEncryptedMessage(transport, nacl, channel, replacementKey, "retried");
+        assert.equal(requests.length, retry + 1);
+        reply(1, replacementKey);
+        assert.deepEqual(messages, []);
+        reply(retry, replacementKey);
+        assert.deepEqual(messages, ["retried"]);
+    });
+}
+
+function emitEncryptedMessage(transport, nacl, channel, key, data) {
+    const nonce = nacl.randomBytes(nacl.secretbox.nonceLength);
+    const ciphertext = nacl.secretbox(Buffer.from(JSON.stringify(data)), nonce, key);
+    transport.emit("message", {
+        channel,
+        event: "message",
+        data: {ciphertext: Buffer.from(ciphertext).toString("base64"), nonce: Buffer.from(nonce).toString("base64")},
+    });
+}
 
 test("invalid encrypted AJAX authorization reports one subscription error and allows a retry", async (t) => {
     const channel = "private-encrypted-room";

@@ -1,4 +1,4 @@
-import Pusher, {Options} from "pusher-js";
+import Pusher, {Channel, Options} from "pusher-js";
 
 type ChannelAuthorizer = Pusher["config"]["channelAuthorizer"];
 type AjaxTransport = ReturnType<typeof Pusher.Runtime.getAuthorizers>["ajax"];
@@ -7,7 +7,12 @@ type AuthorizationRequest = {abort(): void};
 type AuthorizationCallback = Parameters<ChannelAuthorizer>[1];
 type AuthorizationTransport = Pusher["connection"]["connection"];
 type SignInWaiters = {ready: boolean; callbacks: Set<() => void>};
-type PendingAuthorizations = {cancellations: Set<() => void>; close: () => void};
+type KeyRefresh = {socketId: string; callbacks: AuthorizationCallback[]};
+type PendingAuthorizations = {
+    cancellations: Set<() => void>;
+    keyRefreshes: Map<Channel, KeyRefresh>;
+    close: () => void;
+};
 
 const AUTHORIZATION_TIMEOUT_MS = 10_000;
 const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
@@ -84,13 +89,27 @@ export const installChannelAuthorization = (
     socket.config.channelAuthorizer = (params, callback) => {
         const transport = connection.connection;
         const group = pending.get(transport) ?? createPendingAuthorizations();
-        const {cancellations, close} = group;
+        const {cancellations, keyRefreshes, close} = group;
+        const channel = params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)
+            ? socket.channel(params.channelName)
+            : undefined;
+        const refreshChannel = channel && !channel.subscriptionPending ? channel : undefined;
+        const existingRefresh = refreshChannel && keyRefreshes.get(refreshChannel);
+        if (existingRefresh && existingRefresh.socketId === params.socketId) {
+            existingRefresh.callbacks.push(callback);
+            return;
+        }
+        const refresh = refreshChannel ? {socketId: params.socketId, callbacks: [callback]} : undefined;
+        if (refreshChannel && refresh) keyRefreshes.set(refreshChannel, refresh);
+
         let abortRequested = false;
         let responseReceived = false;
         let request: AuthorizationRequest | undefined;
         let removeSignInWaiter: (() => void) | undefined;
         const settle = () => {
             if (!cancellations.delete(cancel)) return false;
+            if (refreshChannel && keyRefreshes.get(refreshChannel) === refresh)
+                keyRefreshes.delete(refreshChannel);
             removeSignInWaiter?.();
             clearTimeout(timer);
             if (cancellations.size === 0) {
@@ -108,9 +127,21 @@ export const installChannelAuthorization = (
             if (settle()) abort();
         };
         const deliver: AuthorizationCallback = (error, data) => {
-            if (connection.state === "connected" && connection.socket_id === params.socketId) {
-                callback(error, data);
+            const isCurrentSocket = () =>
+                connection.state === "connected" && connection.socket_id === params.socketId;
+            if (!refresh) {
+                if (isCurrentSocket()) callback(error, data);
+                return;
             }
+            refresh.callbacks.forEach(waiter => {
+                if (!isCurrentSocket() || connection.connection !== transport) return;
+                try {
+                    // Each encrypted authorize callback consumes shared_secret.
+                    waiter(error, data && {...data});
+                } catch (cause) {
+                    console.error("Pusher encrypted channel refresh callback threw", cause);
+                }
+            });
         };
         const timer = setTimeout(() => {
             if (!settle()) return;
@@ -230,7 +261,11 @@ const observeSignIn = (signIn: Promise<unknown>, group: SignInWaiters): void => 
 
 const createPendingAuthorizations = (): PendingAuthorizations => {
     const cancellations = new Set<() => void>();
-    return {cancellations, close: () => [...cancellations].forEach(cancel => cancel())};
+    return {
+        cancellations,
+        keyRefreshes: new Map(),
+        close: () => [...cancellations].forEach(cancel => cancel())
+    };
 };
 
 const toAuthorizationError = (error: unknown): Error => {
