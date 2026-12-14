@@ -132,12 +132,14 @@ test("reports Pusher trigger failures and processes later payloads", ({mock}) =>
     ]);
 });
 
-test("isolates the send failure callback from stream listener mutations", t => {
+test("isolates active and replayed send errors and the callback from selector mutations", t => {
     const {failures, sink, source} = setupDriver(t.mock);
     t.after(() => source.dispose());
     const rejected = {...valid, eventName: "client-reject"};
     const expected = {payload: {...rejected}, reason: "trigger-rejected"};
     const callbackCounts = [];
+    const activeErrors = [];
+    const replayedErrors = [];
     source.selectSendErrors(rejected.channelName).addListener({
         next: error => {
             callbackCounts.push(failures.length);
@@ -145,11 +147,17 @@ test("isolates the send failure callback from stream listener mutations", t => {
             error.payload.channelName = "private-other";
         }
     });
+    source.selectSendErrors(rejected.channelName).addListener({next: error => activeErrors.push(error)});
 
     sink.shamefullySendNext(rejected);
+    source.selectSendErrors(rejected.channelName).addListener({next: error => replayedErrors.push(error)});
 
     assert.deepEqual(callbackCounts, [0]);
+    assert.deepEqual(activeErrors, [expected]);
+    assert.deepEqual(replayedErrors, [expected]);
     assert.deepEqual(failures, [expected]);
+    assert.equal(activeErrors[0].payload.data, rejected.data);
+    assert.equal(replayedErrors[0].payload.data, rejected.data);
     assert.equal(failures[0].payload.data, rejected.data);
 });
 
