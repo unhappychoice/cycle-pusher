@@ -819,6 +819,53 @@ test("an auth-only presence response emits one error when pending sign-in fails"
     });
 });
 
+test("AJAX sign-in setup failure settles sign-in and leaves public subscriptions working", async t => {
+    const requests = mockAuthorizationRequests(t);
+    t.mock.method(Pusher.prototype, "connect", function () {
+        this.connection.updateState("connecting");
+    });
+    const logs = [];
+    const previousLog = Pusher.log;
+    Pusher.log = message => logs.push(message);
+    t.after(() => { Pusher.log = previousLog; });
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        userAuthentication: {
+            headersProvider: () => { throw new Error("signin-header-secret"); },
+        },
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const channel = "chat";
+    const errors = t.mock.fn();
+    const messages = t.mock.fn();
+    const states = t.mock.fn();
+    pusher.user.bind("pusher:signin_error", errors);
+    pusher.signin();
+    const settled = t.mock.fn();
+    void pusher.user.signinDonePromise.then(settled);
+    source.select(channel, "message").addListener({next: messages});
+    source.selectSubscriptionState(channel).addListener({next: states});
+
+    const transport = completeHandshake(t, pusher.connection, "123.456");
+    assert.deepEqual(transport.send_event.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth: "", channel, channel_data: undefined}, undefined],
+    ]);
+    transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    transport.emit("message", {channel, event: "message", data: "hello"});
+    await nextTurn();
+
+    assert.deepEqual(errors.mock.calls.map(call => call.arguments), [
+        [{type: "AuthError", error: "AJAX user authentication setup failed"}],
+    ]);
+    assert.ok(logs.some(log => log.includes("AJAX user authentication setup failed")));
+    assert.doesNotMatch(JSON.stringify(logs), /signin-header-secret/);
+    assert.equal(settled.mock.callCount(), 1);
+    assert.equal(requests[0].send.mock.callCount(), 0);
+    assert.deepEqual(states.mock.calls.map(call => call.arguments[0].status), ["joining", "ready"]);
+    assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["hello"]]);
+});
+
 test("default AJAX sign-in sends the authentication response to Pusher", t => {
     const {pusher, requests, sendEvent} = setupAjaxSignin(t);
     const errors = t.mock.fn();
