@@ -391,6 +391,12 @@ test("queues client events after the transport closes until the channel resubscr
     assert.equal(initial.listenerCount("closed"), 0);
     assert.equal(connection.state, "connected");
     assert.equal(channel.subscribed, true);
+    const readiness = [];
+    Stream.merge(
+        source.selectChannelResets().mapTo(false),
+        source.selectSubscriptionState(channelName).map(({status}) => status === "ready")
+    ).addListener({next: ready => readiness.push(ready)});
+    assert.deepEqual(readiness, [false]);
     sink.shamefullySendNext(payload);
     assert.equal(trigger.mock.callCount(), 0);
     assert.equal(errors.mock.callCount(), 0);
@@ -400,8 +406,10 @@ test("queues client events after the transport closes until the channel resubscr
     assert.equal(connection.state, "connecting");
     const replacement = completeHandshake(t, connection, "789.012");
     assert.equal(trigger.mock.callCount(), 0);
+    assert.ok(readiness.every(ready => !ready));
     replacement.emit("message", acknowledgement);
     replacement.emit("message", acknowledgement);
+    assert.deepEqual(readiness.filter(Boolean), [true]);
     assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [[payload.eventName, payload.data]]);
     assert.deepEqual(replacement.send_event.mock.calls.slice(1).map(call => call.arguments), [
         [payload.eventName, payload.data, channelName],
@@ -421,6 +429,28 @@ test("queues client events after the transport closes until the channel resubscr
     assert.equal(reset.mock.callCount(), 2);
     replacement.emit("closed");
     assert.equal(reset.mock.callCount(), 3);
+});
+
+test("transport closure invalidates subscription state without a channel reset listener", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    t.after(() => source.dispose());
+    const {connection} = Pusher.instances.at(-1);
+    const transport = completeHandshake(t, connection, "123.456");
+    const channelName = "chat";
+    const states = [];
+    const state$ = source.selectSubscriptionState(channelName);
+    state$.addListener({next: ({status}) => states.push(status)});
+    transport.emit("message", {channel: channelName, event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.deepEqual(states, ["joining", "ready"]);
+
+    transport.emit("closed");
+    const late = t.mock.fn();
+    state$.addListener({next: late});
+    assert.equal(connection.state, "connected");
+    assert.deepEqual(states, ["joining", "ready", "joining"]);
+    assert.deepEqual(late.mock.calls.map(call => call.arguments), [[{status: "joining"}]]);
 });
 
 test("a late acknowledgement cleans up a subscription cancelled after its retry times out", (t) => {

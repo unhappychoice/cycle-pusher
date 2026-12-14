@@ -54,7 +54,12 @@ export class MainPusherSource implements PusherSource {
         outboundChannels: new Set(),
         cancelledChannels: new Map()
     };
-    private channelResets$: Stream<void>;
+    private readonly channelResets$ = Stream.create<void>({
+        start: listener => {
+            if (this.disposed) listener.complete();
+        },
+        stop: () => {}
+    });
     private readonly rosterResets$ = Stream.create<void>();
     private disposed = false;
     private acknowledgements = new SubscriptionAcknowledgements(
@@ -75,14 +80,17 @@ export class MainPusherSource implements PusherSource {
         private readonly disposeAuthorization?: () => void
     ) {
         this.connectionState$ = this.observeConnection();
+        const stopWatchingTransport = this.watchTransportClosures();
         CHANNEL_RESET_STATES.forEach(state => {
             this.bindConnection(state, () => {
+                stopWatchingTransport();
                 this.acknowledgements.reset();
                 this.clearSubscriptionTimers();
                 this.removeCancelledChannels();
                 this.failedSubscriptions.clear();
                 this.resetSubscriptionStates();
                 this.rosterResets$.shamefullySendNext(undefined);
+                this.emitChannelReset();
             });
         });
         this.bindConnection("connected", () => {
@@ -91,7 +99,6 @@ export class MainPusherSource implements PusherSource {
         UNAVAILABLE_STATES.forEach(state => {
             this.bindConnection(state, () => this.failPending(state));
         });
-        this.channelResets$ = this.observeChannelResets();
     }
 
     public connectionState(): MemoryStream<ConnectionState> {
@@ -652,42 +659,37 @@ export class MainPusherSource implements PusherSource {
         events.clear();
     }
 
-    private observeChannelResets(): Stream<void> {
-        let unbind: Array<() => void> = [];
+    private watchTransportClosures(): () => void {
         let unbindTransport: (() => void) | undefined;
         const stopWatchingTransport = () => {
             unbindTransport?.();
             unbindTransport = undefined;
         };
+        const watchTransport = () => {
+            stopWatchingTransport();
+            const transport = this.pusher.connection.connection;
+            if (!transport) return;
+            unbindTransport = this.bindConnection(
+                "closed",
+                () => {
+                    stopWatchingTransport();
+                    this.resetSubscriptionStates();
+                    this.emitChannelReset();
+                },
+                transport
+            );
+        };
+        this.bindConnection("connected", watchTransport);
+        watchTransport();
+        return stopWatchingTransport;
+    }
 
-        return Stream.create<void>({
-            start: listener => {
-                if (this.disposed) return listener.complete();
-                const reset = () => {
-                    stopWatchingTransport();
-                    try {
-                        listener.next(undefined);
-                    } catch {
-                        // Keep public observer failures out of Pusher's connection dispatch.
-                    }
-                };
-                const watchTransport = () => {
-                    stopWatchingTransport();
-                    const transport = this.pusher.connection.connection;
-                    if (transport) unbindTransport = this.bindConnection("closed", reset, transport);
-                };
-                unbind = [
-                    ...CHANNEL_RESET_STATES.map(state => this.bindConnection(state, reset)),
-                    this.bindConnection("connected", watchTransport)
-                ];
-                watchTransport();
-            },
-            stop: () => {
-                stopWatchingTransport();
-                unbind.forEach(remove => remove());
-                unbind = [];
-            }
-        });
+    private emitChannelReset(): void {
+        try {
+            this.channelResets$.shamefullySendNext(undefined);
+        } catch {
+            // Keep public observer failures out of Pusher's connection dispatch.
+        }
     }
 
     private unregisterClient(): void {
