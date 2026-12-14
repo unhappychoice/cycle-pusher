@@ -969,6 +969,40 @@ test("default AJAX sign-in sends the authentication response to Pusher", t => {
     assert.equal(errors.mock.callCount(), 0);
 });
 
+test("successful AJAX sign-in redacts credentials in the outgoing debug log", {timeout: 2000}, async t => {
+    const auth = "test-key:signin-signature-marker";
+    const profile = "signin-profile-marker";
+    const data = {auth, user_data: JSON.stringify({id: "alice", name: profile})};
+    const logs = [];
+    const previousLog = Pusher.log;
+    Pusher.log = message => logs.push(message);
+    t.after(() => { Pusher.log = previousLog; });
+
+    const requests = mockAuthorizationRequests(t);
+    const {promise: sentFrame, resolve: send} = Promise.withResolvers();
+    const webSocket = {send, close() {}};
+    t.mock.method(Pusher.Runtime, "createWebSocket", () => webSocket);
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        enabledTransports: ["ws"],
+        enableStats: false,
+    })(Stream.empty());
+    t.after(() => source.dispose());
+
+    webSocket.onopen();
+    webSocket.onmessage({data: JSON.stringify({
+        event: "pusher:connection_established",
+        data: {socket_id: "123.456", activity_timeout: 120},
+    })});
+    Pusher.instances.at(-1).signin();
+    assert.equal(requests.length, 1);
+    finishAuthorization(requests[0], data);
+
+    assert.deepEqual(JSON.parse(await sentFrame), {event: "pusher:signin", data});
+    assert.ok(logs.some(log => log.includes("Event sent") && log.includes("pusher:signin")));
+    assert.doesNotMatch(logs.join("\n"), /signin-(signature|profile)-marker/);
+});
+
 for (const [scenario, status, retiredResult] of [
     ["a valid response", 200, {auth: "retired-signature", user_data: JSON.stringify({id: "alice"})}],
     ["a malformed response", 200, null],
