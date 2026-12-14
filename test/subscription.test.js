@@ -1487,6 +1487,45 @@ test("custom authorization ignores late results and clears timers after synchron
     assert.throws(() => authorize(params, () => { throw failure; }), error => error === failure);
 });
 
+test("a late custom authorization result cannot subscribe a channel during its retry", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const customHandler = t.mock.fn();
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const {connection} = pusher;
+    connection.state = "connected";
+    connection.socket_id = "123.456";
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+    const channel = "private-chat";
+    const errors = [];
+    const messages = [];
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+
+    t.mock.timers.tick(10_000);
+    const timeout = {type: "AuthError", error: "Channel authorization timed out"};
+    assert.deepEqual(errors, [timeout]);
+    source.select(channel, "message").addListener({next: message => messages.push(message)});
+    assert.equal(customHandler.mock.callCount(), 2);
+    const [, expired] = customHandler.mock.calls[0].arguments;
+    const [, retry] = customHandler.mock.calls[1].arguments;
+
+    expired(null, {auth: "test-key:expired"});
+    assert.equal(sendEvent.mock.callCount(), 0);
+    retry(null, {auth: "test-key:retry"});
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth: "test-key:retry", channel, channel_data: undefined}],
+    ]);
+    connection.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    connection.emit("message", {channel, event: "message", data: "hello"});
+    assert.deepEqual(messages, ["hello"]);
+    assert.deepEqual(errors, [timeout]);
+});
+
 test("a synchronous authorization throw during connection fails queued sends before a retry", (t) => {
     const channelName = "private-chat";
     const failure = new Error("Custom authorization failed");
