@@ -55,10 +55,11 @@ selector stops and no queued sends or outbound retention hold it. A later
 listener then starts with a fresh snapshot. The stream completes when the driver
 is disposed.
 
-Use `ready` to enable sending and clear send readiness on each
-`selectChannelResets()` emission. The transport can close before Pusher updates
-its connection state and the subscription snapshot. See the
-[bundled example](../example/src/index.ts).
+Use `ready` to enable sending. If the active transport closes, the subscription
+snapshot moves to `joining` immediately, even while Pusher still reports
+`connected`. Listeners that start during the reconnect delay receive `joining`
+until Pusher acknowledges the replacement subscription. See the
+[bundled example](../example/src/index.ts) for the send-readiness pattern.
 
 ## Receiving events
 

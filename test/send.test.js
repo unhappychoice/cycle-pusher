@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const {EventEmitter} = require("node:events");
 const {test} = require("node:test");
 const Stream = require("xstream").default;
+const attachMockTransport = require("./mock-transport.cjs");
 
 const pusherModule = require.resolve("pusher-js");
 require("pusher-js");
@@ -13,7 +14,7 @@ class FakePusher {
         this.channels = new Map();
         this.channels.add = name => this.addChannel(name);
         this.connection = new EventEmitter();
-        this.connection.connection = {};
+        attachMockTransport(this.connection);
         this.connection.bind = this.connection.on.bind(this.connection);
         this.connection.state = "connecting";
         this.connection.on("connecting", () => {

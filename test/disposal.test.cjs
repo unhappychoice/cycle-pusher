@@ -136,7 +136,7 @@ test("source disposal stops channel resets after a same-turn unsubscribe", t => 
     const initialCounts = events.map(event => connectionEvents.listenerCount(event));
     const resets$ = source.selectChannelResets();
     const subscription = resets$.subscribe({});
-    assert.deepEqual(events.map(event => connectionEvents.listenerCount(event)), initialCounts.map(count => count + 1));
+    assert.deepEqual(events.map(event => connectionEvents.listenerCount(event)), initialCounts);
 
     subscription.unsubscribe();
     source.dispose();
