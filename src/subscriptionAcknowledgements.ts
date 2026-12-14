@@ -69,9 +69,14 @@ export class SubscriptionAcknowledgements {
             }
             const reconnect = !this.recovered.has(channel);
             if (reconnect) {
-                // Rotating the socket retries every pending subscription together.
+                // The expired timer was already removed. Active timers identify the other attempts.
+                this.recovered.add(channel);
                 pusher.allChannels().forEach(pending => {
-                    if (pending.subscriptionPending && !pending.subscriptionCancelled)
+                    if (
+                        this.timers.has(pending) &&
+                        pending.subscriptionPending &&
+                        !pending.subscriptionCancelled
+                    )
                         this.recovered.add(pending);
                 });
             } else {

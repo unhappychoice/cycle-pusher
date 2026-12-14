@@ -298,6 +298,64 @@ test("coalesces acknowledgement timeouts across channels and allows an explicit 
     assert.equal(connect.mock.callCount(), 2);
 });
 
+test("preserves acknowledgement recovery for a channel still authorizing during a reconnect", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const channel = "private-chat";
+    const authorization = t.mock.fn();
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: authorization},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const {connection} = pusher;
+    const connect = t.mock.method(pusher, "connect", () => connection.updateState("connecting"));
+    const initial = completeHandshake(t, connection, "123.456");
+    const first = "public-chat";
+    source.select(first, "message").addListener({});
+    t.mock.timers.tick(1_000);
+    const errors = t.mock.fn();
+    source.select(channel, "pusher:subscription_error").addListener({next: errors});
+    assert.equal(authorization.mock.callCount(), 1);
+    assert.equal(initial.send_event.mock.callCount(), 1);
+
+    t.mock.timers.tick(9_000);
+    assert.equal(initial.close.mock.callCount(), 1);
+    assert.equal(connect.mock.callCount(), 1);
+    assert.equal(errors.mock.callCount(), 0);
+
+    const acknowledge = (transport, name) =>
+        transport.emit("message", {channel: name, event: "pusher_internal:subscription_succeeded", data: {}});
+    const subscribe = (transport, socketId, attempt) => {
+        assert.equal(authorization.mock.callCount(), attempt + 1);
+        const [params, complete] = authorization.mock.calls[attempt].arguments;
+        assert.deepEqual(params, {channelName: channel, socketId});
+        complete(null, {auth: socketId});
+        assert.deepEqual(transport.send_event.mock.calls.at(-1).arguments, [
+            "pusher:subscribe", {auth: socketId, channel, channel_data: undefined}, undefined,
+        ]);
+    };
+    const retry = completeHandshake(t, connection, "789.012");
+    acknowledge(retry, first);
+    subscribe(retry, "789.012", 1);
+    t.mock.timers.tick(10_000);
+    assert.deepEqual(errors.mock.calls.map(call => call.arguments), [
+        [{type: "SubscriptionError", error: "Channel subscription acknowledgement timed out"}],
+    ]);
+    assert.equal(retry.close.mock.callCount(), 1);
+    assert.equal(connect.mock.callCount(), 2);
+
+    const replacement = completeHandshake(t, connection, "345.678");
+    acknowledge(replacement, first);
+    subscribe(replacement, "345.678", 2);
+    acknowledge(replacement, channel);
+    t.mock.timers.tick(10_000);
+    assert.equal(pusher.channel(channel).subscribed, true);
+    assert.equal(errors.mock.callCount(), 1);
+    assert.equal(connect.mock.callCount(), 2);
+});
+
 test("keeps a replacement send queued when a timeout observer retries the subscription", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
