@@ -3,6 +3,7 @@ const {mock, test} = require("node:test");
 const {setTimeout: delay} = require("node:timers/promises");
 const Pusher = require("pusher-js");
 const {MainPusherSource} = require("../dist/MainPusherSource");
+const attachMockTransport = require("./mock-transport.cjs");
 
 const joining = {status: "joining"};
 const ready = {status: "ready"};
@@ -30,6 +31,53 @@ function observe(stream) {
     const subscription = stream.subscribe({next: value => values.push(value), complete});
     return {values, complete, subscription};
 }
+
+test("a state listener added from a subscription success callback immediately receives ready", t => {
+    const {pusher, source} = setup(t);
+    let snapshots;
+    let atReturn;
+    source.select("room", "pusher:subscription_succeeded").addListener({
+        next: () => {
+            snapshots = observe(source.selectSubscriptionState("room")).values;
+            atReturn = snapshots.slice();
+        }
+    });
+
+    confirm(pusher, "room");
+
+    assert.deepEqual(atReturn, [ready]);
+    assert.deepEqual(snapshots, [ready]);
+});
+
+test("a reconnect from a subscription success callback holds queued sends until the next acknowledgement", t => {
+    const authorize = (_, callback) => callback(null, {auth: "test:signature"});
+    const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
+    const {connection} = pusher;
+    const channelName = "private-room";
+    const payload = {channelName, eventName: "client-message", data: {text: "queued"}};
+    const sent = () => pusher.send_event.mock.calls
+        .map(call => call.arguments)
+        .filter(([eventName]) => eventName === payload.eventName);
+    attachMockTransport(connection);
+    connection.updateState("connected", {socket_id: "123.456"});
+    const state = observe(source.selectSubscriptionState(channelName));
+    source.select(channelName, "pusher:subscription_succeeded").take(1).addListener({
+        next: () => {
+            connection.updateState("connecting");
+            attachMockTransport(connection);
+            connection.updateState("connected", {socket_id: "789.012"});
+        }
+    });
+    source.send(payload);
+
+    confirm(pusher, channelName);
+    assert.deepEqual(state.values, [joining, joining]);
+    assert.deepEqual(sent(), []);
+
+    confirm(pusher, channelName);
+    assert.deepEqual(state.values, [joining, joining, ready]);
+    assert.deepEqual(sent(), [[payload.eventName, payload.data, channelName]]);
+});
 
 test("late listeners receive the current channel state and reconnect independently", t => {
     const {pusher, source} = setup(t);
