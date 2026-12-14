@@ -9,10 +9,20 @@ published npm package, see [Usage with npm 2.0.9](../README.md#usage-with-npm-20
 driver. Register it under a key in `run` and use that key for both the source
 and sink in your application. The driver passes the Pusher app key and
 `pusher-js` `Options` to the Pusher client. Supply the `cluster` for the same app.
-For private and presence channels, set `channelAuthorization` to use your
-authorization endpoint. See the [source build example](../README.md#usage-with-the-source-build)
+For private, presence, and private encrypted channels, configure
+`channelAuthorization` to use your authorization endpoint. The built-in defaults
+are `endpoint: "/pusher/auth"` and `transport: "ajax"`. Set `transport: "jsonp"`
+to use JSONP, or supply `customHandler` to handle authorization yourself.
+See the [source build example](../README.md#usage-with-the-source-build)
 for `forceTLS` and AJAX authorization, and [Encrypted channels](../README.md#encrypted-channels)
 for the `nacl` option.
+
+For existing applications using built-in authorization, the source build also
+accepts the legacy `authEndpoint`, `authTransport`, `auth.params`, and
+`auth.headers` options when `channelAuthorization` is absent. When migrating,
+move these settings to `channelAuthorization.endpoint`, `.transport`, `.params`,
+and `.headers`, respectively. Supplying `channelAuthorization` uses its own
+settings and defaults.
 
 For built-in AJAX and JSONP channel authorization, supply extra request parameters
 through `channelAuthorization.params` or `channelAuthorization.paramsProvider`.
