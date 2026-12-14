@@ -11,8 +11,8 @@
     "lint": "oxlint -c .oxlintrc.json src example test",
     "test:all": "npm test && npm --prefix example test",
     "watch": "tsc --watch",
-    "format": "prettier --write \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\" \"example/test/**/*.js\"",
-    "format:check": "prettier --check \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\" \"example/test/**/*.js\""
+    "format": "prettier --write \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\" \"example/test/**/*.js\" \"{package,tsconfig,.oxlintrc,.prettierrc}.json\" example/package.json example/src/tsconfig.json",
+    "format:check": "prettier --check \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\" \"example/test/**/*.js\" \"{package,tsconfig,.oxlintrc,.prettierrc}.json\" example/package.json example/src/tsconfig.json"
   },
   "repository": {
     "type": "git",
