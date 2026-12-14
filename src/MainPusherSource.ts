@@ -258,7 +258,7 @@ export class MainPusherSource implements PusherSource {
                 const observer = {
                     next: (error: SendError) => {
                         try {
-                            listener.next(error);
+                            listener.next({...error, payload: {...error.payload}});
                         } catch (cause) {
                             console.error("Pusher send error listener threw", cause);
                         }
