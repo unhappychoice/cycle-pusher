@@ -955,10 +955,15 @@ export class MainPusherSource implements PusherSource {
                 const roster = this.channelState.memberStreams.get(channelName);
                 if (roster) roster.entries = undefined;
             }
-            if (listeners) this.dispatch(listeners, data);
             if (eventName === SUBSCRIPTION_SUCCEEDED && channel.subscribed) {
-                this.completeSubscription(channelName, channel);
+                this.completeSubscription(
+                    channelName,
+                    channel,
+                    listeners && (() => this.dispatch(listeners, data))
+                );
+                return;
             }
+            if (listeners) this.dispatch(listeners, data);
         };
         channel.bind_global(callback);
         receiver.unbindGlobal = () => channel.unbind_global(callback);
@@ -981,17 +986,25 @@ export class MainPusherSource implements PusherSource {
     }
 
     private updateSubscriptionState(channelName: string, state: SubscriptionState): void {
+        this.commitSubscriptionState(channelName, state)?.();
+    }
+
+    private commitSubscriptionState(channelName: string, state: SubscriptionState): (() => void) | undefined {
         const receiver = this.channelState.receivers.get(channelName);
         if (!receiver || (state.status !== "failed" && receiver.subscriptionState.status === state.status)) {
             return;
         }
         receiver.subscriptionState = Object.freeze(state);
-        this.dispatch(receiver.subscriptionListeners, state, () => receiver.subscriptionState === state);
+        const listeners = receiver.subscriptionListeners;
+        const snapshot = (listeners.snapshot ??= [...listeners.active]);
+        return () => this.dispatch(listeners, state, () => receiver.subscriptionState === state, snapshot);
     }
 
-    private completeSubscription(channelName: string, channel: Channel): void {
+    private completeSubscription(channelName: string, channel: Channel, publish?: () => void): void {
         this.failedSubscriptions.delete(channelName);
-        this.updateSubscriptionState(channelName, {status: "ready"});
+        const notifyReady = this.commitSubscriptionState(channelName, {status: "ready"});
+        publish?.();
+        notifyReady?.();
         this.drain(channel, channelName);
     }
 
