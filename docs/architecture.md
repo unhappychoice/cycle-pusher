@@ -7,24 +7,31 @@ This guide describes the source in this repository.
 ## Follow an event through the driver
 
 - **Outgoing events.** [`src/driver.ts`](../src/driver.ts) creates the Pusher client
-  from the app key and options, validates that outgoing event names start with
-  `client-`, and forwards valid payloads to `MainPusherSource`. The source queues
-  payloads for registered channels until their subscriptions succeed, then passes
-  `eventName` and `data` to the channel's `trigger` method. `selectSendErrors` exposes
+  from the app key and options and forwards each truthy sink payload to
+  [`MainPusherSource.send`](../src/MainPusherSource.ts). This method checks that
+  `eventName` is a string starting with `client-` before looking up the channel.
+  The source queues sends for registered private and presence channels until
+  their subscriptions succeed, then passes `eventName` and `data` to the
+  channel's `trigger` method. `selectSendErrors` exposes
   send failures by channel. The optional `onSendFailure` callback receives invalid
   event name, missing-channel, and trigger failures.
   Queued sends keep the channel registered until they are processed. An accepted
   send retains the channel until `releaseOutboundChannel` is called.
-- **Incoming events.** The driver returns a
-  [`MainPusherSource`](../src/MainPusherSource.ts) backed by the same client.
-  The first stream listener for a channel starts the Pusher subscription if
-  needed. Payload, roster, and encrypted metadata selectors share a global
+- **Channel registration.** The first listener on a stream from `select`,
+  `selectWithMetadata`, `selectMembers`, `selectMemberAdded`, `selectMemberRemoved`,
+  or `selectSubscriptionState` registers the channel and starts its Pusher
+  subscription if needed. Listening to `selectSendErrors` does not register
+  the channel. If that is the only listener on a new channel, sending a valid
+  client event makes the stream emit a `SendError` with reason
+  `channel-not-registered`.
+- **Incoming events.** The driver returns a `MainPusherSource` backed by the same
+  client. Payload, roster, and encrypted metadata selectors share a global
   event handler that dispatches by event name. Other metadata selectors share
   an event-specific handler for each event so they can receive sender IDs.
   Starting another selector can retry a failed authorization on the same
   channel. The source unbinds each handler after its last listener leaves and
-  releases the subscription once all receive listeners are gone and the channel
-  has no queued sends or outbound retention.
+  releases the subscription once all receive and subscription state listeners
+  are gone and the channel has no queued sends or outbound retention.
 - **Presence rosters.** `selectMembers` reads the Pusher presence channel's roster
   if the channel is already subscribed and updates it on subscription success,
   member joins, and member departures. The roster clears when Pusher starts
