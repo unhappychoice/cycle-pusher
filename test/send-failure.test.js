@@ -334,6 +334,37 @@ test("reports queued and later sends when a retained channel fails reauthorizati
     ]);
 });
 
+test("snapshots a nested invalid event before the sink input is reused", t => {
+    const rejected = {...valid, eventName: "message"};
+    const input = {...rejected};
+    const readName = t.mock.fn(() => rejected.eventName);
+    Object.defineProperty(input, "eventName", {get: readName});
+    const failures = [];
+    const {sink, source} = setupDriver(t.mock, {
+        onSendFailure: failure => {
+            failures.push(failure);
+            if (failures.length !== 1) return;
+            sink.shamefullySendNext(input);
+            Object.defineProperty(input, "eventName", {value: "client-ok"});
+            input.channelName = "private-other";
+            input.data = {};
+        }
+    });
+    t.after(() => source.dispose());
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const lookup = t.mock.method(Pusher.instances.at(-1), "channel");
+
+    sink.shamefullySendNext({...valid, eventName: "outer"});
+    assert.equal(failures.length, 1);
+    t.mock.timers.runAll();
+
+    assert.equal(failures.length, 2);
+    assert.deepEqual(failures[1], {payload: rejected, reason: "invalid-event-name"});
+    assert.equal(failures[1].payload.data, rejected.data);
+    assert.equal(readName.mock.callCount(), 1);
+    assert.equal(lookup.mock.callCount(), 0);
+});
+
 test("defers nested invalid-event failures without looking up a channel", t => {
     const payloads = Array.from({length: 10_000}, (_, data) => ({...valid, eventName: "message", data}));
     const notifications = [];
