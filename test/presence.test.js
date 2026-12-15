@@ -770,20 +770,49 @@ test("a member-added listener can edit its payload before a later roster listene
     assert.deepEqual(rosters, [[], [{id: "ada", info: {profile: {name: "Ada"}}}]]);
 });
 
-test("editing member info from a metadata selector leaves the later roster intact", t => {
-    const {source, send} = presence(t);
-    const events = [];
-    source.selectWithMetadata(room, MEMBER_ADDED).addListener({
-        next: event => {
+[MEMBER_ADDED, MEMBER_REMOVED].forEach(eventName => {
+    test(`metadata selectors share one binding but isolate ${eventName} member info`, t => {
+        const {source, channel, send} = presence(t);
+        t.after(() => source.dispose());
+        const bind = t.mock.method(channel, "bind");
+        const first = observe(source.selectWithMetadata(room, eventName).map(event => {
             event.data.info.profile.name = "Edited";
-            events.push(event);
-        }
-    });
-    send("subscription_succeeded", {presence: {hash: {}, count: 0}});
-    send("member_added", {user_id: "ada", user_info: {profile: {name: "Ada"}}});
+            return event;
+        }));
+        const second = observe(source.selectWithMetadata(room, eventName));
+        const info = {profile: {name: "Ada"}};
+        send("subscription_succeeded", {presence: {hash: {}, count: 0}});
+        send("member_added", {user_id: "ada", user_info: info});
+        if (eventName === MEMBER_REMOVED) send("member_removed", {user_id: "ada"});
 
-    assert.deepEqual(events, [{data: {id: "ada", info: {profile: {name: "Edited"}}}, metadata: {}}]);
-    assert.deepEqual(readRoster(source), [{id: "ada", info: {profile: {name: "Ada"}}}]);
+        assert.equal(bind.mock.calls.filter(call => call.arguments[0] === eventName).length, 1);
+        assert.equal(first.values[0].data.info.profile.name, "Edited");
+        assert.deepEqual(second.values, [{data: {id: "ada", info: {profile: {name: "Ada"}}}, metadata: {}}]);
+        assert.equal(info.profile.name, "Ada");
+        assert.deepEqual(readRoster(source), eventName === MEMBER_ADDED ? [{id: "ada", info}] : []);
+    });
+});
+
+test("metadata selectors share one binding but isolate subscription rosters", t => {
+    const {source, channel, send} = presence(t);
+    t.after(() => source.dispose());
+    const bind = t.mock.method(channel, "bind");
+    const first = observe(source.selectWithMetadata(room, SUBSCRIPTION_SUCCEEDED).map(({data}) => {
+        data.me.info.profile.name = "Edited";
+        delete data.members.ada;
+        return data;
+    }));
+    const second = observe(source.selectWithMetadata(room, SUBSCRIPTION_SUCCEEDED));
+    channel.members.setMyID("ada");
+    send("subscription_succeeded", {presence: {hash: {ada: {profile: {name: "Ada"}}}, count: 1}});
+
+    assert.equal(bind.mock.calls.filter(call => call.arguments[0] === SUBSCRIPTION_SUCCEEDED).length, 1);
+    assert.equal(first.values[0].get("ada"), null);
+    const ada = {id: "ada", info: {profile: {name: "Ada"}}};
+    assert.deepEqual(second.values[0].data.get("ada"), ada);
+    assert.deepEqual(second.values[0].data.me, ada);
+    assert.deepEqual(channel.members.get("ada"), ada);
+    assert.deepEqual(channel.members.me, ada);
 });
 
 test("incremental presence updates preserve the roster prototype and selector subscriptions", t => {
