@@ -286,7 +286,11 @@ Invalid event names are reported through the optional `onSendFailure` callback.
 | `trigger-rejected` | Pusher returned `false` when the driver attempted the send. |
 | `trigger-error` | Pusher threw while attempting the send. |
 
-Failed sends are removed from the queue. Sends added during a drain are processed
+Connection loss and subscription failures free pending capacity immediately.
+The driver reports affected sends in batches of up to 100 across channels,
+yielding between batches. Disposing the driver cancels outstanding notifications.
+
+Sends added during a drain are processed
 in a later batch after earlier sends. If another failure from the table occurs
 while a send-error notification is being delivered, both its stream notification
 and any corresponding callback are deferred to a later turn.
