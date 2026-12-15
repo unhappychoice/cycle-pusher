@@ -76,11 +76,17 @@ until Pusher acknowledges the replacement subscription. See the
 Listening to a selector starts the channel subscription if needed. Selectors
 for the same channel share that subscription.
 
-If a subscription acknowledgement times out, the driver reconnects automatically
-once for that channel. If the retry also times out, the connection stays open and
-the expired acknowledgement is ignored. Start listening to a new receive selector for
-the affected channel to retry on a fresh connection. A successful acknowledgement
-restores the channel's automatic recovery.
+Each channel has one automatic retry for subscription acknowledgement timeouts.
+When a timeout triggers a reconnect, it uses that retry for the initiating
+channel and every other active channel already awaiting acknowledgement.
+Channels still awaiting authorization retain their retry. A successful
+acknowledgement restores the retry for that channel.
+
+If a channel times out after using its retry, the driver keeps the connection
+open and ignores any late acknowledgement for that attempt. This can happen
+on the channel's first reported timeout if another channel triggered the
+reconnect. To retry on a fresh connection, start listening to a new receive
+selector for the affected channel, such as `select(channelName, eventName)`.
 
 | Method | Stream emits |
 | --- | --- |

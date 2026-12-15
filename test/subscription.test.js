@@ -235,6 +235,7 @@ test("coalesces acknowledgement timeouts across channels and allows an explicit 
     t.mock.timers.tick(1);
     const timeout = {type: "SubscriptionError", error: "Channel subscription acknowledgement timed out"};
     assert.deepEqual(errors, [timeout]);
+    peerErrors.forEach(next => assert.equal(next.mock.callCount(), 0));
     assert.equal(initial.close.mock.callCount(), 1);
     assert.equal(connect.mock.callCount(), 1);
     assert.equal(pusher.channel(channel).subscriptionPending, false);
