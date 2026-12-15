@@ -673,6 +673,7 @@ export class MainPusherSource implements PusherSource {
                 "closed",
                 () => {
                     stopWatchingTransport();
+                    this.acknowledgements.reset();
                     this.resetSubscriptionStates();
                     this.emitChannelReset();
                 },
