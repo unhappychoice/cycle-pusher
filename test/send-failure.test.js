@@ -215,6 +215,30 @@ function setupDriver(mock, options) {
     return {failures, sent, sink, source, subscription, channel: socket.channel(valid.channelName)};
 }
 
+test("a sink error preserves queued sends and active receive selectors", t => {
+    const {failures, sent, sink, source, channel} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const received = [];
+    const errors = [];
+    source.select(valid.channelName, valid.eventName).addListener({next: data => received.push(data)});
+    source.selectSendErrors(valid.channelName).addListener({next: error => errors.push(error)});
+    channel.subscribed = false;
+    channel.subscriptionPending = true;
+
+    sink.shamefullySendNext(valid);
+    sink.shamefullySendError(new Error("Upstream failed"));
+    assert.deepEqual(sent, []);
+
+    channel.subscribed = true;
+    channel.subscriptionPending = false;
+    channel.emit("pusher:subscription_succeeded");
+    channel.emit(valid.eventName, {text: "Reply"});
+    assert.deepEqual(sent, [[valid.eventName, valid.data, valid.channelName]]);
+    assert.deepEqual(received, [{text: "Reply"}]);
+    assert.deepEqual(failures, []);
+    assert.deepEqual(errors, []);
+});
+
 test("reports a queued trigger failure through the callback and source", ({mock}) => {
     const {failures, sent, sink, source, channel} = setupDriver(mock);
     const rejected = {...valid, eventName: "client-reject"};
