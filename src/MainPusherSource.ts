@@ -207,11 +207,10 @@ export class MainPusherSource implements PusherSource {
         if (this.disposed) return Stream.empty();
         this.requireChannelName(channelName);
         const events$ = this.selectEvents(channelName, [eventName]);
-        if (isMemberEvent(eventName)) return events$.filter(isMember).map(toMember);
-        if (eventName === SUBSCRIPTION_SUCCEEDED) {
-            return events$.map(data => this.snapshotSubscriptionData(channelName, data));
-        }
-        return events$;
+        const snapshot = this.eventSnapshotter(channelName, eventName);
+        if (!snapshot) return events$;
+        const valid$ = isMemberEvent(eventName) ? events$.filter(isMember) : events$;
+        return valid$.map(snapshot);
     }
 
     public selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata> {
@@ -222,6 +221,7 @@ export class MainPusherSource implements PusherSource {
             return this.selectEvents(channelName, [eventName]).map(data => ({data, metadata: {}}));
         }
 
+        const snapshot = this.eventSnapshotter(channelName, eventName);
         return this.listenToChannel<EventWithMetadata>(
             channelName,
             (receiver, listener) => {
@@ -231,11 +231,7 @@ export class MainPusherSource implements PusherSource {
                         if (isMemberEvent(eventName) && !isMember(data)) return;
                         const userId = metadata?.user_id;
                         emit({
-                            data: isMemberEvent(eventName)
-                                ? toMember(data)
-                                : eventName === SUBSCRIPTION_SUCCEEDED
-                                  ? this.snapshotSubscriptionData(channelName, data)
-                                  : data,
+                            data,
                             metadata: userId === undefined ? {} : {user_id: String(userId)}
                         });
                     };
@@ -245,7 +241,10 @@ export class MainPusherSource implements PusherSource {
             },
             true,
             eventName === SUBSCRIPTION_ERROR ? data => ({data, metadata: {}}) : undefined
-        ).map(({data, metadata}) => ({data, metadata: {...metadata}}));
+        ).map(({data, metadata}) => ({
+            data: snapshot ? snapshot(data) : data,
+            metadata: {...metadata}
+        }));
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
@@ -749,10 +748,14 @@ export class MainPusherSource implements PusherSource {
         }
     }
 
-    private snapshotSubscriptionData(channelName: string, data: any): any {
-        if (!data || !channelName.startsWith("presence-")) return data;
-        const channel = this.pusher.channel(channelName) as PresenceChannel | undefined;
-        return data === channel?.members ? snapshotMembers(data) : data;
+    private eventSnapshotter(channelName: string, eventName: string): ((data: any) => any) | undefined {
+        if (isMemberEvent(eventName)) return toMember;
+        if (eventName !== SUBSCRIPTION_SUCCEEDED) return undefined;
+        return data => {
+            if (!data || !channelName.startsWith("presence-")) return data;
+            const channel = this.pusher.channel(channelName) as PresenceChannel | undefined;
+            return data === channel?.members ? snapshotMembers(data) : data;
+        };
     }
 
     private selectEvents(
