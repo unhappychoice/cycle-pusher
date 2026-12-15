@@ -1526,7 +1526,7 @@ function assertAjaxAuthorizationRetry(t, responseText, message, status) {
     assert.equal(logs.some(message => message.includes(endpointCanary)), false);
 }
 
-test("encrypted authorization preserves frozen responses and coalesces a burst of key refreshes", async (t) => {
+test("encrypted authorization preserves frozen responses and drains a bounded burst in FIFO batches", async (t) => {
     const channel = "private-encrypted-room";
     const auth = "test-key:signature";
     const sharedSecret = Buffer.alloc(32).toString("base64");
@@ -1565,20 +1565,85 @@ test("encrypted authorization preserves frozen responses and coalesces a burst o
         if (message === 1) throw listenerError;
     });
     const replacementKey = Buffer.alloc(32, 1);
-    const payloads = Array.from({length: 50}, (_, index) => index);
+    const payloads = Array.from({length: 10_000}, (_, index) => index);
     payloads.forEach(data => emitEncryptedMessage(pusher.connection, nacl, channel, replacementKey, data));
     assert.equal(requests.mock.callCount(), 2);
     assert.deepEqual(messages, []);
 
     const replacement = Object.freeze({auth, shared_secret: replacementKey.toString("base64")});
     respond(replacement);
-    assert.deepEqual(messages, payloads);
+    assert.deepEqual(messages, payloads.slice(0, 32));
+    for (let count = 64; count <= 256; count += 32) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.deepEqual(messages, payloads.slice(0, count));
+    }
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(messages, payloads.slice(0, 256));
     assert.deepEqual(report.mock.calls.map(call => call.arguments), [
         ["Pusher encrypted channel refresh callback threw", listenerError],
     ]);
     assert.equal(requests.mock.callCount(), 2);
     assert.equal(sendEvent.mock.callCount(), 1);
 });
+
+for (const outcome of ["close", "dispose", "replace channel", "dispose in listener", "rotate again"]) {
+    test(`encrypted key refresh between batches: ${outcome}`, (t) => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const requests = [];
+        const nacl = require("tweetnacl");
+        const channel = "private-encrypted-room";
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            nacl,
+            channelAuthorization: {customHandler: (_, callback) => requests.push(callback)},
+        })(Stream.never());
+        t.after(() => source.dispose());
+        const pusher = Pusher.instances.at(-1);
+        const transport = completeHandshake(t, pusher.connection, "123.456");
+        const messages = [];
+        source.select(channel, "message").addListener({next: message => messages.push(message)});
+        const reply = key => requests.at(-1)(null, {
+            auth: "test-key:signature", shared_secret: key.toString("base64"),
+        });
+        reply(Buffer.alloc(32));
+        transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+
+        const key = Buffer.alloc(32, 1);
+        const payloads = Array.from({length: 65}, (_, index) => index);
+        payloads.forEach(data => emitEncryptedMessage(transport, nacl, channel, key, data));
+        const original = pusher.channel(channel);
+        const emit = t.mock.method(original, "emit");
+        if (outcome === "dispose in listener") {
+            original.bind("message", message => {
+                if (message === 32) source.dispose();
+            });
+        }
+        reply(key);
+        assert.equal(emit.mock.callCount(), 32);
+        const nextKey = Buffer.alloc(32, 2);
+        emitEncryptedMessage(transport, nacl, channel, nextKey, 65);
+        assert.equal(requests.length, 2);
+
+        if (outcome === "close") transport.emit("closed");
+        if (outcome === "dispose") source.dispose();
+        if (outcome === "replace channel") {
+            pusher.unsubscribe(channel);
+            pusher.channels.add(channel, pusher);
+        }
+        t.mock.timers.tick(1);
+        if (outcome === "rotate again") {
+            assert.equal(requests.length, 3);
+            reply(nextKey);
+            assert.deepEqual(messages, [...payloads, 65]);
+        } else {
+            const delivered = outcome === "dispose in listener" ? 33 : 32;
+            assert.equal(emit.mock.callCount(), delivered);
+            assert.deepEqual(messages, payloads.slice(0, delivered));
+            assert.equal(requests.length, 2);
+        }
+    });
+}
 
 for (const outcome of ["failure", "timeout", "close"]) {
     test(`an encrypted key refresh can be retried after ${outcome}`, (t) => {

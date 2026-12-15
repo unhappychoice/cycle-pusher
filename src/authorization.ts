@@ -15,6 +15,8 @@ type PendingAuthorizations = {
 };
 
 const AUTHORIZATION_TIMEOUT_MS = 10_000;
+const MAX_REFRESH_WAITERS = 256;
+const REFRESH_BATCH_SIZE = 32;
 const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
 // A 32-byte secretbox key is encoded as 43 Base64 characters and one pad character.
 const ENCRYPTED_CHANNEL_SECRET = /^[A-Za-z0-9+/]{43}=$/;
@@ -99,7 +101,11 @@ export const installChannelAuthorization = (
     connection.bind("connecting", reset);
     connection.bind("disconnected", reset);
 
-    socket.config.channelAuthorizer = (params, callback) => {
+    socket.config.channelAuthorizer = (params, callback) => authorizeChannel(params, [callback]);
+    const authorizeChannel = (
+        params: Parameters<ChannelAuthorizer>[0],
+        callbacks: AuthorizationCallback[]
+    ) => {
         const transport = connection.connection;
         const group = pending.get(transport) ?? createPendingAuthorizations();
         const {cancellations, keyRefreshes, close} = group;
@@ -109,26 +115,35 @@ export const installChannelAuthorization = (
         const refreshChannel = channel && !channel.subscriptionPending ? channel : undefined;
         const existingRefresh = refreshChannel && keyRefreshes.get(refreshChannel);
         if (existingRefresh && existingRefresh.socketId === params.socketId) {
-            existingRefresh.callbacks.push(callback);
+            if (existingRefresh.callbacks.length < MAX_REFRESH_WAITERS)
+                existingRefresh.callbacks.push(...callbacks);
             return;
         }
-        const refresh = refreshChannel ? {socketId: params.socketId, callbacks: [callback]} : undefined;
+        const refresh = refreshChannel ? {socketId: params.socketId, callbacks} : undefined;
         if (refreshChannel && refresh) keyRefreshes.set(refreshChannel, refresh);
 
         let abortRequested = false;
         let responseReceived = false;
         let request: AuthorizationRequest | undefined;
         let removeSignInWaiter: (() => void) | undefined;
-        const settle = () => {
-            if (!cancellations.delete(cancel)) return false;
+        let settled = false;
+        let batchTimer: ReturnType<typeof setTimeout> | undefined;
+        const release = () => {
+            if (!cancellations.delete(cancel)) return;
+            clearTimeout(batchTimer);
             if (refreshChannel && keyRefreshes.get(refreshChannel) === refresh)
                 keyRefreshes.delete(refreshChannel);
-            removeSignInWaiter?.();
-            clearTimeout(timer);
             if (cancellations.size === 0) {
                 pending.delete(transport);
                 transport?.unbind("closed", close);
             }
+        };
+        const settle = () => {
+            if (settled) return false;
+            settled = true;
+            removeSignInWaiter?.();
+            clearTimeout(timer);
+            if (!refresh) release();
             return true;
         };
         const abort = () => {
@@ -137,24 +152,43 @@ export const installChannelAuthorization = (
             request?.abort();
         };
         const cancel = () => {
-            if (settle()) abort();
+            const pendingRequest = settle();
+            if (refresh) {
+                callbacks.length = 0;
+                release();
+            }
+            if (pendingRequest) abort();
         };
         const deliver: AuthorizationCallback = (error, data) => {
             const isCurrentSocket = () =>
                 connection.state === "connected" && connection.socket_id === params.socketId;
-            if (!refresh) {
-                if (isCurrentSocket()) callback(error, data);
+            if (!refreshChannel) {
+                if (isCurrentSocket()) callbacks[0]!(error, data);
                 return;
             }
-            refresh.callbacks.forEach(waiter => {
-                if (!isCurrentSocket() || connection.connection !== transport) return;
-                try {
-                    // Each encrypted authorize callback consumes shared_secret.
-                    waiter(error, data && {...data});
-                } catch (cause) {
-                    console.error("Pusher encrypted channel refresh callback threw", cause);
+            // Waiters arriving during delivery need a newer key. Finish installing this one first.
+            let remaining = callbacks.length;
+            const isCurrent = () =>
+                cancellations.has(cancel) &&
+                isCurrentSocket() &&
+                connection.connection === transport &&
+                socket.channel(params.channelName) === refreshChannel;
+            const drain = () => {
+                const count = Math.min(remaining, REFRESH_BATCH_SIZE);
+                for (let index = 0; index < count; index++) {
+                    if (!isCurrent()) return cancel();
+                    deliverRefresh(callbacks.shift()!, error, data);
                 }
-            });
+                if (!isCurrent()) return cancel();
+                remaining -= count;
+                if (remaining > 0) {
+                    batchTimer = setTimeout(drain, 0);
+                    return;
+                }
+                release();
+                if (callbacks.length) authorizeChannel(params, callbacks);
+            };
+            drain();
         };
         const timer = setTimeout(() => {
             if (!settle()) return;
@@ -174,7 +208,7 @@ export const installChannelAuthorization = (
             if (settle()) deliver(error, data);
         };
         const onResult: AuthorizationCallback = (error, data) => {
-            if (responseReceived || !cancellations.has(cancel)) return;
+            if (responseReceived || settled) return;
             responseReceived = true;
             let sharedSecret: string | undefined;
             if (!error && params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)) {
@@ -244,6 +278,19 @@ export const installChannelAuthorization = (
         connection.unbind("disconnected", reset);
         reset();
     };
+};
+
+const deliverRefresh = (
+    waiter: AuthorizationCallback,
+    error: Error | null,
+    data: Parameters<AuthorizationCallback>[1]
+): void => {
+    try {
+        // Each encrypted authorize callback consumes shared_secret.
+        waiter(error, data && {...data});
+    } catch (cause) {
+        console.error("Pusher encrypted channel refresh callback threw", cause);
+    }
 };
 
 const waitForSignIn = (
