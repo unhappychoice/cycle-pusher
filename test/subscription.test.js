@@ -416,6 +416,43 @@ test("keeps a replacement send queued when a timeout observer retries the subscr
     assert.deepEqual(metadataErrors, [{data: timeout, metadata: {}}]);
 });
 
+test("transport closure cancels the pending acknowledgement deadline before reconnecting", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const failures = t.mock.fn();
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: (_, callback) => callback(null, {auth: "test"})},
+    }, failures)(Stream.never());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const disconnect = t.mock.method(pusher, "disconnect");
+    const {connection} = pusher;
+    t.mock.method(connection, "connect", () => connection.updateState("connecting"));
+    const initial = completeHandshake(t, connection, "123.456");
+    const channelName = "private-chat";
+    const payload = {channelName, eventName: "client-message", data: "queued"};
+    const errors = t.mock.fn();
+    source.select(channelName, "pusher:subscription_error").addListener({next: errors});
+    const trigger = t.mock.method(pusher.channel(channelName), "trigger");
+
+    t.mock.timers.tick(9_500);
+    initial.emit("closed");
+    source.send(payload);
+    t.mock.timers.tick(600);
+    assert.equal(failures.mock.callCount(), 0);
+    assert.equal(errors.mock.callCount(), 0);
+    assert.equal(disconnect.mock.callCount(), 0);
+
+    t.mock.timers.tick(400);
+    assert.equal(connection.state, "connecting");
+    const replacement = completeHandshake(t, connection, "789.012");
+    assert.equal(trigger.mock.callCount(), 0);
+    replacement.emit("message", {channel: channelName, event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [[payload.eventName, payload.data]]);
+    assert.equal(failures.mock.callCount(), 0);
+});
+
 test("queues client events after the transport closes until the channel resubscribes", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
