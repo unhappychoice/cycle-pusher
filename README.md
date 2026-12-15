@@ -425,6 +425,13 @@ Encrypted channels receive server-published events and reject client-event sends
 The driver reports these rejected sends to the optional [`onSendFailure` callback](#send-failures)
 with reason `trigger-error`.
 
+In the source build, encrypted events that need a replacement key share one authorization
+request per channel and connection. The driver queues up to 256 events, dropping new events
+that need a refresh while the queue is full. It retries queued events in arrival order,
+up to 32 at a time, yielding to the event loop between batches. Events that need another
+key during delivery wait for the next request. Closing the connection, replacing the channel,
+or disposing the driver discards pending retries.
+
 ### Isolation
 
 Channel namespace isolation requires [building the current source](#build-from-source).
