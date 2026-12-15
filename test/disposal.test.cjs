@@ -102,6 +102,46 @@ require.cache[pusherModule].exports = realPusher;
 
 const payload = {channelName: "private-room", eventName: "client-message", data: "outbound"};
 
+test("connection transitions reach later observers when an earlier observer throws", t => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    t.after(() => source.dispose());
+    const {connectionEvents} = FakePusher.instances.at(-1);
+    const states = [];
+    const state$ = source.connectionState();
+    t.mock.method(console, "error", () => {});
+    const fail = t.mock.fn(() => { throw new Error("State observer failed"); });
+    assert.doesNotThrow(() => state$.addListener({next: fail}));
+    state$.addListener({next: state => states.push(state)});
+    assert.deepEqual(states, ["connected"]);
+
+    for (const current of ["connecting", "unavailable", "disconnected"]) {
+        assert.doesNotThrow(() => {
+            connectionEvents.emit("state_change", {current});
+            connectionEvents.emit(current);
+        });
+    }
+    assert.deepEqual(states, ["connected", "connecting", "unavailable", "disconnected"]);
+    assert.deepEqual(fail.mock.calls.map(call => call.arguments[0]), states);
+
+    const replay = t.mock.fn(() => { throw new Error("Replay observer failed"); });
+    assert.doesNotThrow(() => state$.addListener({next: replay}));
+    assert.deepEqual(replay.mock.calls.map(call => call.arguments), [["disconnected"]]);
+});
+
+test("channel resets reach later observers when an earlier observer throws", t => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    t.after(() => source.dispose());
+    const {connectionEvents} = FakePusher.instances.at(-1);
+    const resets$ = source.selectChannelResets();
+    const next = t.mock.fn();
+    resets$.addListener({next: () => { throw new Error("Reset observer failed"); }});
+    resets$.addListener({next});
+
+    assert.doesNotThrow(() => connectionEvents.emit("connecting"));
+    assert.doesNotThrow(() => connectionEvents.emit("disconnected"));
+    assert.deepEqual(next.mock.calls.map(call => call.arguments), [[undefined], [undefined]]);
+});
+
 test("channel reset selectors notify current listeners when subscriptions reset", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());

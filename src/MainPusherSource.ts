@@ -1,5 +1,6 @@
 import Pusher, {Channel, PresenceChannel} from "pusher-js";
 import Stream, {InternalProducer, Listener, MemoryStream, Subscription} from "xstream";
+import {ChannelResetStream, ConnectionStateStream} from "./connectionStreams";
 import {
     ConnectionState,
     EventWithMetadata,
@@ -54,11 +55,11 @@ export class MainPusherSource implements PusherSource {
         outboundChannels: new Set(),
         cancelledChannels: new Map()
     };
-    private readonly channelResets$ = Stream.create<void>({
-        start: listener => {
-            if (this.disposed) listener.complete();
+    private readonly channelResets$ = new ChannelResetStream({
+        _start: listener => {
+            if (this.disposed) listener._c();
         },
-        stop: () => {}
+        _stop: () => {}
     });
     private readonly rosterResets$ = Stream.create<void>();
     private disposed = false;
@@ -90,7 +91,7 @@ export class MainPusherSource implements PusherSource {
                 this.failedSubscriptions.clear();
                 this.resetSubscriptionStates();
                 this.rosterResets$.shamefullySendNext(undefined);
-                this.emitChannelReset();
+                this.channelResets$.shamefullySendNext(undefined);
             });
         });
         this.bindConnection("connected", () => {
@@ -624,26 +625,19 @@ export class MainPusherSource implements PusherSource {
         const connection = this.pusher.connection;
         let unbind: Array<() => void> = [];
 
-        return Stream.createWithMemory<ConnectionState>({
-            start: listener => {
-                if (this.disposed) return listener.complete();
-                const publish = (state: ConnectionState) => {
-                    try {
-                        listener.next(state);
-                    } catch (error) {
-                        console.error("Pusher connection state listener threw", error);
-                    }
-                };
+        return new ConnectionStateStream({
+            _start: listener => {
+                if (this.disposed) return listener._c();
                 unbind = [
                     this.bindConnection("state_change", ({current}: {current: ConnectionState}) => {
-                        if (CHANNEL_RESET_STATES.indexOf(current) === -1) publish(current);
+                        if (CHANNEL_RESET_STATES.indexOf(current) === -1) listener._n(current);
                     }),
                     // The SDK and driver reset channels in earlier handlers for these events.
-                    ...CHANNEL_RESET_STATES.map(state => this.bindConnection(state, () => publish(state)))
+                    ...CHANNEL_RESET_STATES.map(state => this.bindConnection(state, () => listener._n(state)))
                 ];
-                listener.next(connection.state as ConnectionState);
+                listener._n(connection.state as ConnectionState);
             },
-            stop: () => {
+            _stop: () => {
                 unbind.forEach(remove => remove());
                 unbind = [];
             }
@@ -674,7 +668,7 @@ export class MainPusherSource implements PusherSource {
                 () => {
                     stopWatchingTransport();
                     this.resetSubscriptionStates();
-                    this.emitChannelReset();
+                    this.channelResets$.shamefullySendNext(undefined);
                 },
                 transport
             );
@@ -682,14 +676,6 @@ export class MainPusherSource implements PusherSource {
         this.bindConnection("connected", watchTransport);
         watchTransport();
         return stopWatchingTransport;
-    }
-
-    private emitChannelReset(): void {
-        try {
-            this.channelResets$.shamefullySendNext(undefined);
-        } catch {
-            // Keep public observer failures out of Pusher's connection dispatch.
-        }
     }
 
     private unregisterClient(): void {
