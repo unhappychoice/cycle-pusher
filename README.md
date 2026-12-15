@@ -286,7 +286,11 @@ Invalid event names are reported through the optional `onSendFailure` callback.
 | `trigger-rejected` | Pusher returned `false` when the driver attempted the send. |
 | `trigger-error` | Pusher threw while attempting the send. |
 
-Failed sends are removed from the queue. Sends added during a drain are processed
+Connection loss and subscription failures free pending capacity immediately.
+The driver reports affected sends in batches of up to 100 across channels,
+yielding between batches. Disposing the driver cancels outstanding notifications.
+
+Sends added during a drain are processed
 in a later batch after earlier sends. If another failure from the table occurs
 while a send-error notification is being delivered, both its stream notification
 and any corresponding callback are deferred to a later turn.
@@ -372,13 +376,18 @@ the affected channel on the existing connection.
 
 Once Pusher sends the subscription request, the server has 10 seconds to
 acknowledge it. Each acknowledgement timeout emits `pusher:subscription_error`
-with type `SubscriptionError`. On the first timeout for a channel, the driver
-reconnects automatically and Pusher resubscribes to registered channels. If the
-retry also times out, the driver keeps the shared connection open and ignores the
-expired acknowledgement. Start listening to a new selector for the affected
-channel to retry on a fresh connection. See the
-[API reference](./docs/api-reference.md#receiving-events) for the automatic
-reconnect limit and retry behavior.
+with type `SubscriptionError`. If the channel still has an automatic retry
+available, the driver reconnects and Pusher resubscribes to registered channels.
+This uses the one automatic retry for **every active channel already waiting
+for acknowledgement**. Channels still awaiting authorization keep their retry.
+
+For example, if A and B are waiting and A times out, both retry together.
+If B then times out on the new connection, the driver keeps the connection
+open and ignores B's late acknowledgement, even though this is B's first
+reported timeout. To retry, start listening to a new
+[receive selector](./docs/api-reference.md#receiving-events) for B. This opens
+a fresh connection. A successful acknowledgement restores the channel's
+automatic retry.
 
 ### Sender IDs on presence client events
 
@@ -424,6 +433,13 @@ encryption-enabled Pusher server SDK. See [Pusher's encrypted channel setup](htt
 Encrypted channels receive server-published events and reject client-event sends.
 The driver reports these rejected sends to the optional [`onSendFailure` callback](#send-failures)
 with reason `trigger-error`.
+
+In the source build, encrypted events that need a replacement key share one authorization
+request per channel and connection. The driver queues up to 256 events, dropping new events
+that need a refresh while the queue is full. It retries queued events in arrival order,
+up to 32 at a time, yielding to the event loop between batches. Events that need another
+key during delivery wait for the next request. Closing the connection, replacing the channel,
+or disposing the driver discards pending retries.
 
 ### Isolation
 

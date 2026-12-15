@@ -215,6 +215,30 @@ function setupDriver(mock, options) {
     return {failures, sent, sink, source, subscription, channel: socket.channel(valid.channelName)};
 }
 
+test("a sink error preserves queued sends and active receive selectors", t => {
+    const {failures, sent, sink, source, channel} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const received = [];
+    const errors = [];
+    source.select(valid.channelName, valid.eventName).addListener({next: data => received.push(data)});
+    source.selectSendErrors(valid.channelName).addListener({next: error => errors.push(error)});
+    channel.subscribed = false;
+    channel.subscriptionPending = true;
+
+    sink.shamefullySendNext(valid);
+    sink.shamefullySendError(new Error("Upstream failed"));
+    assert.deepEqual(sent, []);
+
+    channel.subscribed = true;
+    channel.subscriptionPending = false;
+    channel.emit("pusher:subscription_succeeded");
+    channel.emit(valid.eventName, {text: "Reply"});
+    assert.deepEqual(sent, [[valid.eventName, valid.data, valid.channelName]]);
+    assert.deepEqual(received, [{text: "Reply"}]);
+    assert.deepEqual(failures, []);
+    assert.deepEqual(errors, []);
+});
+
 test("reports a queued trigger failure through the callback and source", ({mock}) => {
     const {failures, sent, sink, source, channel} = setupDriver(mock);
     const rejected = {...valid, eventName: "client-reject"};
@@ -308,6 +332,37 @@ test("reports queued and later sends when a retained channel fails reauthorizati
     assert.deepEqual(sent.filter(([event]) => event === valid.eventName), [
         [valid.eventName, valid.data, channelName]
     ]);
+});
+
+test("snapshots a nested invalid event before the sink input is reused", t => {
+    const rejected = {...valid, eventName: "message"};
+    const input = {...rejected};
+    const readName = t.mock.fn(() => rejected.eventName);
+    Object.defineProperty(input, "eventName", {get: readName});
+    const failures = [];
+    const {sink, source} = setupDriver(t.mock, {
+        onSendFailure: failure => {
+            failures.push(failure);
+            if (failures.length !== 1) return;
+            sink.shamefullySendNext(input);
+            Object.defineProperty(input, "eventName", {value: "client-ok"});
+            input.channelName = "private-other";
+            input.data = {};
+        }
+    });
+    t.after(() => source.dispose());
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const lookup = t.mock.method(Pusher.instances.at(-1), "channel");
+
+    sink.shamefullySendNext({...valid, eventName: "outer"});
+    assert.equal(failures.length, 1);
+    t.mock.timers.runAll();
+
+    assert.equal(failures.length, 2);
+    assert.deepEqual(failures[1], {payload: rejected, reason: "invalid-event-name"});
+    assert.equal(failures[1].payload.data, rejected.data);
+    assert.equal(readName.mock.callCount(), 1);
+    assert.equal(lookup.mock.callCount(), 0);
 });
 
 test("defers nested invalid-event failures without looking up a channel", t => {
