@@ -40,6 +40,8 @@ export class MainPusherSource implements PusherSource {
     private failedSubscriptions = new Set<string>();
     private pending = new Map<string, SendQueue<PayloadInput>>();
     private pendingSendCount = 0;
+    private failedQueues = new SendQueue<FailedQueue>();
+    private failureTimer: ReturnType<typeof setTimeout> | undefined;
     private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private draining = new Set<string>();
     private sendErrors = new Map<string, SendErrorStream>();
@@ -122,6 +124,9 @@ export class MainPusherSource implements PusherSource {
         this.connectionUnbind.clear();
         this.acknowledgements.reset();
         this.clearSubscriptionTimers();
+        clearTimeout(this.failureTimer);
+        this.failureTimer = undefined;
+        this.failedQueues.clear();
         this.pending.clear();
         this.pendingSendCount = 0;
         this.failedSubscriptions.clear();
@@ -525,10 +530,34 @@ export class MainPusherSource implements PusherSource {
         const pending = this.pending;
         this.pending = new Map();
         this.pendingSendCount = 0;
-        pending.forEach((queue, channelName) => {
-            queue.forEach(payload => this.report({payload, reason: "connection-unavailable", cause: state}));
-            this.releaseReceiveChannel(channelName);
-        });
+        pending.forEach(queue => this.enqueueFailures(queue, "connection-unavailable", state));
+        pending.forEach((_queue, channelName) => this.releaseReceiveChannel(channelName));
+        this.flushFailures();
+    }
+
+    private enqueueFailures(
+        queue: SendQueue<PayloadInput>,
+        reason: FailedQueue["reason"],
+        cause: unknown
+    ): void {
+        if (queue.length) this.failedQueues.push({queue, reason, cause});
+    }
+
+    private flushFailures(): void {
+        if (this.failureTimer !== undefined) return;
+        let remaining = this.reportingSendError ? 0 : SEND_BATCH_SIZE;
+        while (remaining-- > 0 && this.failedQueues.length && this.failureTimer === undefined) {
+            const {queue, reason, cause} = this.failedQueues.peek();
+            const payload = queue.dequeue();
+            if (!queue.length) this.failedQueues.dequeue();
+            this.report({payload, reason, cause});
+        }
+        if (this.failedQueues.length) {
+            this.failureTimer ??= setTimeout(() => {
+                this.failureTimer = undefined;
+                this.flushFailures();
+            }, 0);
+        }
     }
 
     private drain(channel: Channel, channelName: string): void {
@@ -583,9 +612,10 @@ export class MainPusherSource implements PusherSource {
         const queued = this.pending.get(channelName);
         this.pending.delete(channelName);
         this.pendingSendCount -= queued?.length ?? 0;
+        if (queued) this.enqueueFailures(queued, "subscription-error", cause);
         notify?.();
         this.releaseReceiveChannel(channelName);
-        queued?.forEach(payload => this.report({payload, reason: "subscription-error", cause}));
+        this.flushFailures();
     }
 
     private createSendFailure({payload, reason, cause}: SendError): SendFailure | undefined {
@@ -1125,9 +1155,15 @@ class SendQueue<T> {
         this.head = this.tail = 0;
     }
 
-    forEach(report: (payload: T) => void): void {
-        this.entries.forEach(report);
+    peek(): T {
+        return this.entries.get(this.head)!;
     }
+}
+
+interface FailedQueue {
+    queue: SendQueue<PayloadInput>;
+    reason: "connection-unavailable" | "subscription-error";
+    cause: unknown;
 }
 
 interface ChannelState {

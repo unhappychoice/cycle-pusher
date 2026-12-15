@@ -8,13 +8,16 @@ const pusherModule = require.resolve("pusher-js");
 require("pusher-js");
 
 class FakePusher {
+    static instances = [];
     config = {};
 
     constructor() {
         this.channels = new Map();
+        this.channels.remove = name => this.channels.delete(name);
         this.channels.add = name => this.addChannel(name);
         this.connection = new EventEmitter();
         attachMockTransport(this.connection);
+        this.connection.unbind = this.connection.off.bind(this.connection);
         this.connection.bind = this.connection.on.bind(this.connection);
         this.connection.state = "connecting";
         this.connection.on("connecting", () => {
@@ -46,16 +49,20 @@ class FakePusher {
     addChannel(name) {
         if (this.channels.has(name)) return this.channels.get(name);
         const channel = {
+            name,
             subscribed: false,
             subscriptionPending: false,
             sent: [],
             bind_global(callback) { this.emit = callback; },
+            unbind_global() { delete this.emit; },
             bind() {},
             trigger(event, data) { this.sent.push([event, data]); return true; }
         };
         this.channels.set(name, channel);
         return channel;
     }
+
+    disconnect() {}
 
     connect() {
         this.changeState("connected");
@@ -136,28 +143,81 @@ const pendingCapacity = 1000;
 });
 
 ["subscription-error", "connection-unavailable"].forEach(reason => {
-    test(`reclaims pending capacity after ${reason}`, t => {
-        t.mock.timers.enable({apis: ["setTimeout"]});
-        const {sink, socket, channel, errors} = setup();
+    const cause = reason === "subscription-error" ? {status: 403} : "unavailable";
+    const backlog = Array.from({length: pendingCapacity}, (_, data) => ({...payload, data}));
+    const fail = ({socket, channel, sink}) => {
         socket.connect();
-        for (let index = 0; index < pendingCapacity; index++) sink.shamefullySendNext(payload);
-
+        backlog.forEach(event => sink.shamefullySendNext(event));
         if (reason === "subscription-error") {
             channel.subscriptionPending = false;
-            channel.emit("pusher:subscription_error");
+            channel.emit("pusher:subscription_error", cause);
         } else {
-            socket.changeState("unavailable");
+            socket.changeState(cause);
         }
-        assert.deepEqual(errors.map(error => error.reason), Array(pendingCapacity).fill(reason));
+    };
+
+    test(`batches queued failures and immediately reclaims capacity after ${reason}`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const context = setup();
+        const {sink, socket, channel, errors, source} = context;
+        const boundaries = [];
+        source.selectSendErrors(payload.channelName).addListener({
+            next: () => {
+                if (errors.length % 100 === 0) setTimeout(() => boundaries.push(errors.length), 0);
+            }
+        });
+        fail(context);
+        assert.equal(errors.length, 100);
 
         socket.changeState("connecting");
-        for (let index = 0; index <= pendingCapacity; index++) sink.shamefullySendNext(payload);
-        assert.deepEqual(errors.slice(pendingCapacity), [{payload, reason: "queue-overflow"}]);
+        backlog.forEach(event => sink.shamefullySendNext(event));
+        assert.equal(errors.length, 100);
         socket.connect();
         succeed(channel);
         t.mock.timers.runAll();
-        assert.equal(channel.sent.length, pendingCapacity);
+        assert.deepEqual(boundaries, [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]);
+        assert.deepEqual(errors, backlog.map(payload => ({payload, reason, cause})));
+        assert.deepEqual(channel.sent, backlog.map(event => [event.eventName, event.data]));
     });
+
+    test(`disposal releases queued notifications after ${reason}`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const context = setup();
+        const {source, errors} = context;
+        fail(context);
+        const timer = source.failureTimer;
+        assert.notEqual(timer, undefined);
+        const cancel = t.mock.method(globalThis, "clearTimeout");
+        source.dispose();
+        assert.ok(cancel.mock.calls.some(({arguments: [handle]}) => handle === timer));
+        assert.equal(source.failedQueues.length, 0);
+        t.mock.timers.runAll();
+        assert.equal(errors.length, 100);
+    });
+});
+
+test("shares a failure batch across channels and preserves overlapping failure causes", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, source, socket, errors} = setup();
+    const other = {...payload, channelName: "private-other"};
+    source.select(other.channelName, "message").addListener({});
+    source.selectSendErrors(other.channelName).addListener({next: error => errors.push(error)});
+    const events = Array.from({length: 150}, (_, data) => ({...(data < 75 ? payload : other), data}));
+    events.forEach(event => sink.shamefullySendNext(event));
+    socket.changeState("unavailable");
+    assert.equal(errors.length, 100);
+
+    socket.changeState("connecting");
+    sink.shamefullySendNext(other);
+    socket.connect();
+    const cause = {status: 403};
+    socket.channel(other.channelName).emit("pusher:subscription_error", cause);
+    assert.equal(errors.length, 100);
+    t.mock.timers.runAll();
+    assert.deepEqual(errors, [
+        ...events.map(payload => ({payload, reason: "connection-unavailable", cause: "unavailable"})),
+        {payload: other, reason: "subscription-error", cause}
+    ]);
 });
 
 test("sends a copied child payload to the nested source channel", () => {
@@ -623,7 +683,8 @@ test("yields while draining a large backlog and keeps synchronous retries at the
     assert.deepEqual(errors, [{payload: backlog[0], reason: "trigger-rejected"}]);
 });
 
-test("reports only unsent events when the connection becomes unavailable between batches", async () => {
+test("reports only unsent events when the connection becomes unavailable between batches", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
     const {sink, socket, channel, errors} = setup();
     const backlog = Array.from({length: 300}, (_, data) => ({...payload, data}));
     backlog.forEach(event => sink.shamefullySendNext(event));
@@ -631,7 +692,7 @@ test("reports only unsent events when the connection becomes unavailable between
     socket.connect();
     setTimeout(() => socket.changeState("unavailable"), 0);
     succeed(channel);
-    await new Promise(resolve => setTimeout(resolve, 0));
+    t.mock.timers.runAll();
 
     assert.deepEqual(channel.sent, backlog.slice(0, 100).map(event => [event.eventName, event.data]));
     assert.deepEqual(errors, backlog.slice(100).map(payload => ({
