@@ -196,6 +196,27 @@ const pendingCapacity = 1000;
     });
 });
 
+test("shares the same turn's budget across consecutive subscription failures", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, source, socket, channel, errors} = setup();
+    const other = {...payload, channelName: "private-other"};
+    source.select(other.channelName, "message").addListener({});
+    source.selectSendErrors(other.channelName).addListener({next: error => errors.push(error)});
+    socket.connect();
+    const events = Array.from({length: 150}, (_, data) => ({...(data < 75 ? payload : other), data}));
+    events.forEach(event => sink.shamefullySendNext(event));
+    const expected = events.map(payload => ({
+        payload, reason: "subscription-error", cause: {status: payload.data < 75 ? 403 : 500}
+    }));
+
+    channel.emit("pusher:subscription_error", {status: 403});
+    assert.equal(errors.length, 75);
+    socket.channel(other.channelName).emit("pusher:subscription_error", {status: 500});
+    assert.deepEqual(errors, expected.slice(0, 100));
+    t.mock.timers.runAll();
+    assert.deepEqual(errors, expected);
+});
+
 test("shares a failure batch across channels and preserves overlapping failure causes", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const {sink, source, socket, errors} = setup();

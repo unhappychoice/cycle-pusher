@@ -41,6 +41,7 @@ export class MainPusherSource implements PusherSource {
     private pending = new Map<string, SendQueue<PayloadInput>>();
     private pendingSendCount = 0;
     private failedQueues = new SendQueue<FailedQueue>();
+    private remainingFailures = SEND_BATCH_SIZE;
     private failureTimer: ReturnType<typeof setTimeout> | undefined;
     private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private draining = new Set<string>();
@@ -544,17 +545,20 @@ export class MainPusherSource implements PusherSource {
     }
 
     private flushFailures(): void {
-        if (this.failureTimer !== undefined) return;
-        let remaining = this.reportingSendError ? 0 : SEND_BATCH_SIZE;
-        while (remaining-- > 0 && this.failedQueues.length && this.failureTimer === undefined) {
+        if (!this.failedQueues.length) return;
+        if (this.reportingSendError) this.remainingFailures = 0;
+        while (this.remainingFailures > 0 && this.failedQueues.length) {
+            this.remainingFailures--;
             const {queue, reason, cause} = this.failedQueues.peek();
             const payload = queue.dequeue();
             if (!queue.length) this.failedQueues.dequeue();
             this.report({payload, reason, cause});
         }
-        if (this.failedQueues.length) {
+        // Even a partial batch shares its remaining budget with later failures this turn.
+        if (!this.disposed) {
             this.failureTimer ??= setTimeout(() => {
                 this.failureTimer = undefined;
+                this.remainingFailures = SEND_BATCH_SIZE;
                 this.flushFailures();
             }, 0);
         }
