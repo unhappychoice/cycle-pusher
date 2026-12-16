@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const {EventEmitter} = require("node:events");
 const {before, test} = require("node:test");
 const Stream = require("xstream").default;
 
@@ -18,13 +19,14 @@ before(t => {
     const document = {
         body: {},
         head,
+        getElementsByTagName: () => [head],
         location: {protocol: "https:"},
         createElement(type) {
             assert.equal(type, "script");
             return {remove() { scripts.delete(this); }};
         },
     };
-    globalThis.window = {JSON, crypto: globalThis.crypto, navigator: {}};
+    globalThis.window = {JSON, crypto: globalThis.crypto, navigator: {}, clearTimeout: id => clearTimeout(id)};
     globalThis.self = globalThis.window;
     globalThis.document = document;
     Pusher = require("pusher-js/dist/web/pusher.js");
@@ -192,4 +194,106 @@ function assertSubscription(sendEvent, auth) {
 
 function assertAuthError(errors, error) {
     assert.deepEqual(errors.mock.calls.map(call => call.arguments), [[{type: "AuthError", error}]]);
+}
+
+const signinData = {auth: "signin", user_data: JSON.stringify({id: "alice"})};
+const token = "synthetic-signin-token";
+
+for (const [outcome, error] of [
+    ["success"],
+    ["error", "User authentication script failed to load"],
+    ["missing callback", "JSONP user authentication failed"],
+    ["invalid response", "Invalid user authentication response"],
+    ["timeout", "User authentication timed out"],
+    ["closed"],
+    ["connecting"],
+    ["disconnected"],
+    ["disposal"],
+    ["insertion failure", "JSONP user authentication setup failed"],
+]) {
+    test(`browser JSONP sign-in cleans up after ${outcome} and allows another sign-in`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const {source, pusher, sendEvent, errors} = signinClient(t);
+        const {connection} = pusher;
+        let first;
+        if (outcome === "insertion failure") {
+            const insert = t.mock.method(head, "insertBefore", script => {
+                scripts.add(script);
+                first = signinRequest();
+                throw new Error(token);
+            });
+            pusher.signin();
+            insert.mock.restore();
+        } else {
+            pusher.signin();
+            first = signinRequest();
+        }
+        switch (outcome) {
+            case "success": first.callback(signinData); break;
+            case "error": first.script.onerror(); break;
+            case "missing callback": first.script.onload(); break;
+            case "invalid response": first.callback({auth: "missing user data"}); break;
+            case "timeout": t.mock.timers.tick(10_000); break;
+            case "closed": connection.connection.emit("closed"); break;
+            case "connecting":
+            case "disconnected": connection.updateState(outcome); break;
+            case "disposal": source.dispose(); break;
+        }
+        assertClean(first);
+        assert.equal(scripts.size, 0);
+        assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments),
+            outcome === "success" ? [["pusher:signin", signinData]] : []);
+        if (error) assertAuthError(errors, error);
+        else assert.equal(errors.mock.callCount(), 0);
+
+        sendEvent.mock.resetCalls();
+        const retry = outcome === "disposal" ? signinClient(t) : {pusher, sendEvent};
+        if (outcome === "disposal") retry.pusher.signin();
+        else {
+            connection.updateState("connecting");
+            handshake(connection);
+        }
+        const second = signinRequest();
+        assert.notEqual(second.id, first.id);
+        first.callback({...signinData, auth: "stale"});
+        assert.equal(sendEvent.mock.callCount(), 0);
+        assert.equal(errors.mock.callCount(), error ? 1 : 0);
+        second.callback(signinData);
+        assert.deepEqual(retry.sendEvent.mock.calls.map(call => call.arguments), [["pusher:signin", signinData]]);
+        assertClean(second);
+    });
+}
+
+function signinClient(t) {
+    const userAuthentication = {
+        transport: "jsonp", params: {token}, paramsProvider: () => ({dynamic: "a+b"}),
+    };
+    const source = makePusherDriver("test-key", {cluster: "test", userAuthentication})(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    handshake(pusher.connection);
+    const errors = t.mock.fn();
+    pusher.user.bind("pusher:signin_error", errors);
+    return {source, pusher, errors, sendEvent: t.mock.method(pusher, "send_event", () => true)};
+}
+
+function handshake(connection) {
+    const transport = new EventEmitter();
+    Object.assign(transport, {
+        id: socketId, bind: transport.on, unbind: transport.off, close() {}, handlesActivityChecks: () => true,
+    });
+    connection.handshakeCallbacks.connected({connection: transport, activityTimeout: 120_000});
+}
+
+function signinRequest() {
+    assert.equal(scripts.size, 1);
+    const [script] = scripts;
+    const url = new URL(script.src, "https://example.test");
+    assert.equal(url.pathname, "/pusher/user-auth");
+    assert.equal(url.searchParams.get("socket_id"), socketId);
+    assert.equal(url.searchParams.has("channel_name"), false);
+    assert.equal(url.searchParams.get("token"), token);
+    assert.equal(url.searchParams.get("dynamic"), "a+b");
+    const [, id] = /^Pusher\.auth_callbacks\['(\d+)'\]$/.exec(url.searchParams.get("callback"));
+    return {script, id, callback: window.Pusher.auth_callbacks[id]};
 }
