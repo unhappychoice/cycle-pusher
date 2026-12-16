@@ -3,28 +3,41 @@ import {ConnectionState} from "./interfaces";
 
 export class ConnectionStateStream extends MemoryStream<ConnectionState> {
     private latest: ConnectionState | undefined;
+    private replayedDuringReset: WeakSet<InternalListener<ConnectionState>> | undefined;
+
+    public prepareReset(state: ConnectionState): void {
+        this.latest = state;
+        this.replayedDuringReset = new WeakSet();
+    }
 
     public _add(listener: InternalListener<ConnectionState>): void {
         // Starting the producer can synchronously publish the initial state.
         const replay = this.latest;
         Stream.prototype._add.call(this, listener);
-        if (replay !== undefined) this.notify(listener, replay);
+        if (replay !== undefined) {
+            this.replayedDuringReset?.add(listener);
+            this.notify(listener, replay);
+        }
     }
 
     public _n(state: ConnectionState): void {
+        const replayed = state === this.latest ? this.replayedDuringReset : undefined;
+        this.replayedDuringReset = undefined;
         this.latest = state;
-        const listeners = this._ils.slice();
+        const listeners = this._ils.filter(listener => !replayed?.has(listener));
         if (this._d) this.notify(this._dl, state);
         listeners.forEach(listener => this.notify(listener, state));
     }
 
     public _stopNow(): void {
         this.latest = undefined;
+        this.replayedDuringReset = undefined;
         super._stopNow();
     }
 
     public _x(): void {
         this.latest = undefined;
+        this.replayedDuringReset = undefined;
         super._x();
     }
 

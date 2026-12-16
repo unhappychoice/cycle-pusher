@@ -657,12 +657,13 @@ export class MainPusherSource implements PusherSource {
         const connection = this.pusher.connection;
         let unbind: Array<() => void> = [];
 
-        return new ConnectionStateStream({
+        const states = new ConnectionStateStream({
             _start: listener => {
                 if (this.disposed) return listener._c();
                 unbind = [
                     this.bindConnection("state_change", ({current}: {current: ConnectionState}) => {
-                        if (CHANNEL_RESET_STATES.indexOf(current) === -1) listener._n(current);
+                        if (CHANNEL_RESET_STATES.indexOf(current) !== -1) states.prepareReset(current);
+                        else listener._n(current);
                     }),
                     // The SDK and driver reset channels in earlier handlers for these events.
                     ...CHANNEL_RESET_STATES.map(state => this.bindConnection(state, () => listener._n(state)))
@@ -674,6 +675,7 @@ export class MainPusherSource implements PusherSource {
                 unbind = [];
             }
         });
+        return states;
     }
 
     private collectListeners<T>(events: ChannelListeners<T>, listeners: Set<Listener<any>>): void {
