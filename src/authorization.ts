@@ -21,27 +21,40 @@ const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
 // A 32-byte secretbox key is encoded as 43 Base64 characters and one pad character.
 const ENCRYPTED_CHANNEL_SECRET = /^[A-Za-z0-9+/]{43}=$/;
 
-export const installUserAuthentication = (socket: Pusher, options: Options): void => {
-    const authentication = {transport: "ajax", ...options.userAuthentication};
+const installUserAuthentication = (socket: Pusher, options: Options): (() => void) | undefined => {
+    const authentication = {
+        endpoint: "/pusher/user-auth",
+        transport: "ajax" as const,
+        ...options.userAuthentication
+    };
     if (authentication.transport !== "ajax") return;
     if ("customHandler" in authentication && authentication.customHandler != null) return;
 
-    const {userAuthenticator} = socket.config;
+    let cancelPending: (() => void) | undefined;
     const {connection} = socket;
     socket.config.userAuthenticator = (params, callback) => {
+        cancelPending?.();
         const transport = connection.connection;
         const {socketId} = params;
-        let settled = false;
-        const onResult: Parameters<typeof userAuthenticator>[1] = (error, data) => {
-            if (
-                settled ||
-                !transport ||
-                connection.connection !== transport ||
-                connection.socket_id !== socketId
-            ) {
+        let request: AuthorizationRequest | undefined;
+        let cancelled = false;
+        const release = () => {
+            cancelPending = undefined;
+            transport?.unbind("closed", cancel);
+        };
+        const cancel = () => {
+            if (cancelPending !== cancel) return;
+            cancelled = true;
+            release();
+            request?.abort();
+        };
+        cancelPending = cancel;
+        transport?.bind("closed", cancel);
+        const onResult: Parameters<typeof socket.config.userAuthenticator>[1] = (error, data) => {
+            if (cancelPending !== cancel) return;
+            release();
+            if (!transport || connection.connection !== transport || connection.socket_id !== socketId)
                 return;
-            }
-            settled = true;
             if (error) return callback(sanitizeAjaxError(error, "User authentication"), data);
             if (typeof data?.auth !== "string" || typeof data.user_data !== "string") {
                 return callback(new Error("Invalid user authentication response"), null);
@@ -49,12 +62,15 @@ export const installUserAuthentication = (socket: Pusher, options: Options): voi
             callback(null, data);
         };
         try {
-            userAuthenticator(params, onResult);
+            const query = encodeQuery([["socket_id", socketId], ...customParamEntries(authentication)]);
+            request = requestAjax(authentication, query, "user-authentication", onResult);
+            if (cancelled) request?.abort();
         } catch (error) {
-            if (settled) throw error;
+            if (cancelPending !== cancel) throw error;
             onResult(new Error("AJAX user authentication setup failed"), null);
         }
     };
+    return () => cancelPending?.();
 };
 
 export const resolveChannelAuthorization = (options: Options) => {
@@ -91,17 +107,21 @@ export type ChannelAuthorization = {
     dispose(): void;
 };
 
-export const installChannelAuthorization = (
+export const installAuthorization = (
     socket: Pusher,
+    options: Options,
     transportOptions?: TransportOptions
 ): ChannelAuthorization => {
+    const cancelSignIn = installUserAuthentication(socket, options);
     const {channelAuthorizer} = socket.config;
     const signInWaiters = new WeakMap<Promise<unknown>, SignInWaiters>();
     const pending = new Map<AuthorizationTransport, PendingAuthorizations>();
-    const reset = () =>
+    const reset = () => {
+        cancelSignIn?.();
         Array.from(pending.values(), ({cancellations}) => [...cancellations]).forEach(cancellations =>
             cancellations.forEach(cancel => cancel())
         );
+    };
     const {connection} = socket;
     connection.bind("connecting", reset);
     connection.bind("disconnected", reset);
@@ -372,7 +392,7 @@ const composeAuthorizationQuery = (
     options: TransportOptions,
     params: Parameters<ChannelAuthorizer>[0]
 ): string | Error => {
-    const customEntries = [...paramEntries(options.params), ...paramEntries(options.paramsProvider?.())];
+    const customEntries = customParamEntries(options);
     const reservedParams = options.transport === "jsonp" ? reservedJsonpParams : reservedAuthorizationParams;
     const reservedEntry = customEntries.find(([key]) => reservedParams.indexOf(key) !== -1);
     if (reservedEntry) return new Error(`Reserved channel authorization parameter: ${reservedEntry[0]}`);
@@ -381,10 +401,18 @@ const composeAuthorizationQuery = (
         ["channel_name", params.channelName],
         ...customEntries
     ];
-    return queryParams
+    return encodeQuery(queryParams);
+};
+
+const customParamEntries = (options: TransportOptions) => [
+    ...paramEntries(options.params),
+    ...paramEntries(options.paramsProvider?.())
+];
+
+const encodeQuery = (entries: [string, string | undefined][]): string =>
+    entries
         .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
         .join("&");
-};
 
 const buildJsonpUrl = (endpoint: string, query: string): string => {
     const fragmentIndex = endpoint.indexOf("#");
@@ -443,14 +471,23 @@ const authorizeAjax = (
     query: string,
     callback: AuthorizationCallback
 ): AuthorizationRequest | undefined => {
+    const onResult: AuthorizationCallback = (error, data) =>
+        callback(sanitizeAjaxError(error, "Channel authorization"), data);
+    return requestAjax(options, query, "channel-authorization", onResult);
+};
+
+const requestAjax = (
+    options: TransportOptions,
+    query: string,
+    kind: "channel-authorization" | "user-authentication",
+    callback: Parameters<AjaxTransport>[4]
+): AuthorizationRequest | undefined => {
     const runtime = Pusher.Runtime;
     // Pusher 8's AJAX transport returns the XHR even though the shared transport type returns void.
     const ajax = runtime.getAuthorizers().ajax as (
         ...args: Parameters<AjaxTransport>
     ) => AuthorizationRequest | undefined;
-    const onResult: AuthorizationCallback = (error, data) =>
-        callback(sanitizeAjaxError(error, "Channel authorization"), data);
-    return ajax(runtime, query, options, "channel-authorization" as Parameters<AjaxTransport>[3], onResult);
+    return ajax(runtime, query, options, kind as Parameters<AjaxTransport>[3], callback);
 };
 
 const sanitizeAjaxError = (

@@ -1041,6 +1041,79 @@ test("successful AJAX sign-in redacts credentials in the outgoing debug log", {t
     assert.doesNotMatch(logs.join("\n"), /signin-(signature|profile)-marker/);
 });
 
+test("reconnecting aborts each stalled AJAX sign-in once and disposal aborts the last one", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {source, pusher, requests, sendEvent} = setupAjaxSignin(t);
+    const {connection} = pusher;
+    const errors = t.mock.fn();
+    pusher.user.bind("pusher:signin_error", errors);
+    pusher.signin();
+
+    for (const id of ["234.567", "345.678", "456.789"]) {
+        const retired = requests.at(-1);
+        connection.connection.emit("closed");
+        assert.equal(retired.abort.mock.callCount(), 1);
+        connection.updateState("connecting");
+        completeHandshake(t, connection, id);
+        assert.deepEqual(requests.at(-1).send.mock.calls[0].arguments, [`socket_id=${id}`]);
+        assert.deepEqual(requests.filter(xhr => !xhr.abort.mock.callCount()), [requests.at(-1)]);
+    }
+
+    source.dispose();
+    assert.deepEqual(requests.map(xhr => xhr.abort.mock.callCount()), [1, 1, 1, 1]);
+    assert.equal(errors.mock.callCount(), 0);
+    assert.equal(sendEvent.mock.callCount(), 0);
+});
+
+test("replacing a transport without a close event cancels only the pending AJAX sign-in", t => {
+    const {source, pusher, requests, sendEvent} = setupAjaxSignin(t);
+    const {connection} = pusher;
+    const errors = t.mock.fn();
+    pusher.user.bind("pusher:signin_error", errors);
+    const initialListeners = connection.connection.listenerCount("closed");
+    pusher.signin();
+    connection.updateState("connecting");
+    const current = completeHandshake(t, connection, "123.456");
+    assert.equal(requests[0].abort.mock.callCount(), 1);
+    const data = {auth: "signin", user_data: JSON.stringify({id: "bob"})};
+    finishAuthorization(requests[1], data);
+    finishAuthorization(requests[0], data);
+    assert.equal(current.listenerCount("closed"), initialListeners);
+    source.dispose();
+    assert.equal(requests[1].abort.mock.callCount(), 0);
+    assert.equal(errors.mock.callCount(), 0);
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [["pusher:signin", data]]);
+});
+
+test("AJAX sign-in preserves custom parameters and ignores a changed socket ID", t => {
+    const {pusher, requests, sendEvent} = setupAjaxSignin(t, {
+        params: {scope: "a b"},
+        paramsProvider: () => ({token: "a&b"}),
+    });
+    const {connection} = pusher;
+    const initialListeners = connection.connection.listenerCount("closed");
+    pusher.signin();
+    assert.deepEqual(requests[0].send.mock.calls[0].arguments, ["socket_id=123.456&scope=a%20b&token=a%26b"]);
+    connection.socket_id = "789.012";
+    finishAuthorization(requests[0], {auth: "signin", user_data: JSON.stringify({id: "alice"})});
+    assert.equal(sendEvent.mock.callCount(), 0);
+    assert.equal(connection.connection.listenerCount("closed"), initialListeners);
+});
+
+test("disposal during AJAX sign-in setup aborts the request once it is available", t => {
+    const {source, pusher, requests} = setupAjaxSignin(t, {
+        headersProvider: () => {
+            source.dispose();
+            return {};
+        },
+    });
+    const errors = t.mock.fn();
+    pusher.user.bind("pusher:signin_error", errors);
+    pusher.signin();
+    assert.equal(requests[0].abort.mock.callCount(), 1);
+    assert.equal(errors.mock.callCount(), 0);
+});
+
 for (const [scenario, status, retiredResult] of [
     ["a valid response", 200, {auth: "retired-signature", user_data: JSON.stringify({id: "alice"})}],
     ["a malformed response", 200, null],
@@ -1089,7 +1162,7 @@ function setupAjaxSignin(t, userAuthentication) {
     const pusher = Pusher.instances.at(-1);
     completeHandshake(t, pusher.connection, "123.456");
     const sendEvent = t.mock.method(pusher, "send_event", () => true);
-    return {pusher, requests, sendEvent};
+    return {source, pusher, requests, sendEvent};
 }
 
 test("presence authorization times out while waiting for sign-in and only the retry subscribes", async t => {
