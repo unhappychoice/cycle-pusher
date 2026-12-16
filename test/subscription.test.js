@@ -1007,39 +1007,53 @@ test("default AJAX sign-in sends the authentication response to Pusher", t => {
     assert.equal(errors.mock.callCount(), 0);
 });
 
-test("successful AJAX sign-in redacts credentials in the outgoing debug log", {timeout: 2000}, async t => {
-    const auth = "test-key:signin-signature-marker";
-    const profile = "signin-profile-marker";
-    const data = {auth, user_data: JSON.stringify({id: "alice", name: profile})};
-    const logs = [];
-    const previousLog = Pusher.log;
-    Pusher.log = message => logs.push(message);
-    t.after(() => { Pusher.log = previousLog; });
+for (const destination of ["custom logger", "console"]) {
+    test(`successful AJAX sign-in redacts sent and received credentials in the ${destination}`, {timeout: 2000}, async t => {
+        const auth = "test-key:signin-signature-marker";
+        const profile = "signin-profile-marker";
+        const data = {auth, user_data: JSON.stringify({id: "alice", name: profile})};
+        const {logs, consoleLog} = captureDebugLogs(t, destination);
 
-    const requests = mockAuthorizationRequests(t);
-    const {promise: sentFrame, resolve: send} = Promise.withResolvers();
-    const webSocket = {send, close() {}};
-    t.mock.method(Pusher.Runtime, "createWebSocket", () => webSocket);
-    const source = makePusherDriver("test-key", {
-        cluster: "test",
-        enabledTransports: ["ws"],
-        enableStats: false,
-    })(Stream.empty());
-    t.after(() => source.dispose());
+        const requests = mockAuthorizationRequests(t);
+        const {promise: sentFrame, resolve: send} = Promise.withResolvers();
+        const webSocket = {send, close() {}};
+        t.mock.method(Pusher.Runtime, "createWebSocket", () => webSocket);
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            enabledTransports: ["ws"],
+            enableStats: false,
+        })(Stream.empty());
+        t.after(() => source.dispose());
 
-    webSocket.onopen();
-    webSocket.onmessage({data: JSON.stringify({
-        event: "pusher:connection_established",
-        data: {socket_id: "123.456", activity_timeout: 120},
-    })});
-    Pusher.instances.at(-1).signin();
-    assert.equal(requests.length, 1);
-    finishAuthorization(requests[0], data);
+        webSocket.onopen();
+        webSocket.onmessage({data: JSON.stringify({
+            event: "pusher:connection_established",
+            data: {socket_id: "123.456", activity_timeout: 120},
+        })});
+        const pusher = Pusher.instances.at(-1);
+        pusher.signin();
+        assert.equal(requests.length, 1);
+        finishAuthorization(requests[0], data);
 
-    assert.deepEqual(JSON.parse(await sentFrame), {event: "pusher:signin", data});
-    assert.ok(logs.some(log => log.includes("Event sent") && log.includes("pusher:signin")));
-    assert.doesNotMatch(logs.join("\n"), /signin-(signature|profile)-marker/);
-});
+        assert.deepEqual(JSON.parse(await sentFrame), {event: "pusher:signin", data});
+        webSocket.onmessage({data: JSON.stringify({
+            event: "pusher:signin_success",
+            data: JSON.stringify({user_data: data.user_data}),
+        })});
+        await pusher.user.signinDonePromise;
+        assert.deepEqual(pusher.user.user_data, {id: "alice", name: profile});
+
+        const warn = t.mock.method(console, "warn", () => {});
+        webSocket.onmessage({data: "malformed-frame"});
+        if (destination === "console") assert.match(warn.mock.calls[0].arguments[0], /MessageParseError/);
+        webSocket.onmessage({data: JSON.stringify({event: "notice", data: "unrelated-message"})});
+        assert.ok(logs.some(log => log.includes("Event sent") && log.includes("pusher:signin")));
+        assert.ok(logs.some(log => log.includes("Event recd") && log.includes("pusher:signin_success")));
+        assert.ok(logs.some(log => log.includes("Event recd") && log.includes("unrelated-message")));
+        assert.doesNotMatch(logs.join("\n"), /signin-(signature|profile)-marker/);
+        if (destination === "custom logger") assert.equal(consoleLog.mock.callCount(), 0);
+    });
+}
 
 for (const [scenario, status, retiredResult] of [
     ["a valid response", 200, {auth: "retired-signature", user_data: JSON.stringify({id: "alice"})}],
@@ -1343,23 +1357,28 @@ test("legacy AJAX authorization forwards the endpoint, parameters, and headers",
 const authorizationCanary = "test-key:authorization-response-canary";
 const endpointCanary = "authorization-endpoint-canary";
 
+function captureDebugLogs(t, destination) {
+    const logs = [];
+    const previousLog = Pusher.log;
+    const previousLogToConsole = Pusher.logToConsole;
+    const capture = message => logs.push(message);
+    Pusher.log = destination === "custom logger" ? capture : undefined;
+    Pusher.logToConsole = destination === "console";
+    t.after(() => {
+        Pusher.log = previousLog;
+        Pusher.logToConsole = previousLogToConsole;
+    });
+    const consoleLog = t.mock.method(console, "log", destination === "console" ? capture : () => {});
+    return {logs, consoleLog};
+}
+
 for (const destination of ["custom logger", "console"]) {
     test(`successful presence subscriptions redact credentials in the ${destination}`, {timeout: 2000}, async t => {
         const auth = "test-key:subscription-signature-marker";
         const profile = "subscription-profile-marker";
         const channel = "presence-chat";
         const channel_data = JSON.stringify({user_id: "member", user_info: {name: profile}});
-        const logs = [];
-        const previousLog = Pusher.log;
-        const previousLogToConsole = Pusher.logToConsole;
-        const capture = message => logs.push(message);
-        Pusher.log = destination === "custom logger" ? capture : undefined;
-        Pusher.logToConsole = destination === "console";
-        t.after(() => {
-            Pusher.log = previousLog;
-            Pusher.logToConsole = previousLogToConsole;
-        });
-        const consoleLog = t.mock.method(console, "log", destination === "console" ? capture : () => {});
+        const {logs, consoleLog} = captureDebugLogs(t, destination);
 
         const {promise: sentFrame, resolve: send} = Promise.withResolvers();
         const webSocket = {send, close() {}};
