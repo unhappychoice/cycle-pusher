@@ -125,6 +125,65 @@ test('replays a buffered failure and retries when a fresh message selector start
     });
 });
 
+function failingAuthorization(t) {
+    t.mock.method(Pusher.prototype, 'connect', () => {});
+    let attempts = 0;
+    const authorize = (_params, callback) => callback(new Error(`Denied ${++attempts}`), null);
+    const pusher = new Pusher('test-app-key', {
+        cluster: 'eu',
+        channelAuthorization: { customHandler: authorize },
+    });
+    pusher.connection.state = 'connected';
+    pusher.connection.socket_id = '1.2';
+    const source = new MainPusherSource(pusher);
+    t.after(() => source.dispose());
+    return { source, attempts: () => attempts };
+}
+
+['select', 'selectWithMetadata'].forEach(selector => {
+    test(`${selector} started from a failed state receives each authorization failure once in order`, t => {
+        const { source, attempts } = failingAuthorization(t);
+        const channel = 'private-room';
+        const received = [];
+        const failure = attempt => {
+            const data = { type: 'AuthError', error: `Denied ${attempt}` };
+            return selector === 'select' ? data : { data, metadata: {} };
+        };
+
+        let listening = false;
+        source.selectSubscriptionState(channel).addListener({ next: state => {
+            if (state.status !== 'failed' || listening) return;
+            listening = true;
+            source[selector](channel, 'pusher:subscription_error')
+                .addListener({ next: error => received.push(error) });
+        } });
+        assert.deepEqual(received, [failure(1)]);
+        assert.equal(attempts(), 1);
+
+        source.select(channel, 'message').addListener({ next: assert.fail });
+        assert.deepEqual(received, [failure(1), failure(2)]);
+        assert.equal(attempts(), 2);
+    });
+});
+
+test('an existing error listener receives the original failure before a retry from failed state', t => {
+    const { source, attempts } = failingAuthorization(t);
+    const channel = 'private-room';
+    const received = [];
+    const retried = [];
+    source.selectSubscriptionState(channel).addListener({ next: state => {
+        if (state.status !== 'failed' || attempts() !== 2) return;
+        source.selectWithMetadata(channel, 'pusher:subscription_error')
+            .addListener({ next: event => retried.push(event.data.error) });
+    } });
+    source.select(channel, 'pusher:subscription_error')
+        .addListener({ next: error => received.push(error.error) });
+
+    source.select(channel, 'message').addListener({ next: assert.fail });
+    assert.deepEqual(received, ['Denied 1', 'Denied 2', 'Denied 3']);
+    assert.deepEqual(retried, ['Denied 3']);
+});
+
 test('delivers a synchronous channel authorization failure exactly once', (t) => {
     t.mock.method(Pusher.prototype, 'connect', () => {});
     const payload = { channelName: 'private-room', eventName: 'client-message', data: {} };
