@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const {before, test} = require("node:test");
+const attachMockTransport = require("./mock-transport.cjs");
 const Stream = require("xstream").default;
 
 const endpoint = "/test/channel-auth";
@@ -18,6 +19,7 @@ before(t => {
     const document = {
         body: {},
         head,
+        getElementsByTagName: () => [head],
         location: {protocol: "https:"},
         createElement(type) {
             assert.equal(type, "script");
@@ -31,6 +33,48 @@ before(t => {
     t.mock.module("pusher-js", {defaultExport: Pusher});
     t.mock.method(Pusher.prototype, "connect", () => {});
     ({makePusherDriver} = require("../dist"));
+});
+
+for (const option of ["params", "paramsProvider"]) {
+    for (const key of ["socket_id", "callback"]) {
+        test(`browser JSONP sign-in rejects ${key} in ${option} before inserting a script`, t => {
+            const insert = t.mock.method(head, "insertBefore", assert.fail);
+            const params = {[key]: "secret"};
+            const {pusher, sendEvent} = connect(t, false, {}, {
+                transport: "jsonp", [option]: option === "params" ? params : () => params,
+            });
+            const errors = t.mock.fn();
+            pusher.user.bind("pusher:signin_error", errors);
+            pusher.signin();
+
+            assertAuthError(errors, `Reserved user authentication parameter: ${key}`);
+            assert.equal(insert.mock.callCount(), 0);
+            assert.equal(sendEvent.mock.callCount(), 0);
+            assert.deepEqual(Object.keys(window.Pusher.auth_callbacks), []);
+        });
+    }
+}
+
+test("browser JSONP sign-in sends ordinary parameters from one provider call", t => {
+    const paramsProvider = t.mock.fn(() => ({dynamic: "a+b"}));
+    const {pusher, sendEvent} = connect(t, false, {}, {
+        endpoint: "/test/user-auth", transport: "jsonp", params: {channel_name: "a b"}, paramsProvider,
+    });
+    pusher.signin();
+
+    const [script] = scripts;
+    const url = new URL(script.src, "https://example.test");
+    assert.equal(url.pathname, "/test/user-auth");
+    assert.deepEqual(url.searchParams.getAll("socket_id"), [socketId]);
+    assert.equal(url.searchParams.get("channel_name"), "a b");
+    assert.equal(url.searchParams.get("dynamic"), "a+b");
+    assert.equal(paramsProvider.mock.callCount(), 1);
+    const [, id] = /^Pusher\.auth_callbacks\['(\d+)'\]$/.exec(url.searchParams.get("callback"));
+    const data = {auth: "signin", user_data: '{"id":"alice"}'};
+    window.Pusher.auth_callbacks[id](data);
+    delete window.Pusher.auth_callbacks[id];
+    script.remove();
+    assert.deepEqual(sendEvent.mock.calls[0].arguments, ["pusher:signin", data]);
 });
 
 for (const option of ["params", "paramsProvider"]) {
@@ -144,7 +188,7 @@ test("browser JSONP authorization cleans up when script insertion throws", t => 
     assertClean(retry);
 });
 
-function connect(t, legacy = false, authorizationOverrides = {}) {
+function connect(t, legacy = false, authorizationOverrides = {}, userAuthentication) {
     const params = {marker: "test marker & value"};
     const options = legacy
         ? {authEndpoint: endpoint, authTransport: "jsonp", auth: {params}}
@@ -152,12 +196,13 @@ function connect(t, legacy = false, authorizationOverrides = {}) {
             endpoint: modernEndpoint, transport: "jsonp", params, paramsProvider: () => ({dynamic: "a+b"}),
             ...authorizationOverrides,
         }};
-    const source = makePusherDriver("test-key", {cluster: "test", ...options})(Stream.empty());
+    const source = makePusherDriver("test-key", {cluster: "test", userAuthentication, ...options})(Stream.empty());
     t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
     pusher.connection.state = "connected";
     pusher.connection.socket_id = socketId;
-    return {source, sendEvent: t.mock.method(pusher, "send_event", () => true)};
+    attachMockTransport(pusher.connection);
+    return {source, pusher, sendEvent: t.mock.method(pusher, "send_event", () => true)};
 }
 
 function currentRequest(legacy = false) {

@@ -22,8 +22,11 @@ const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
 const ENCRYPTED_CHANNEL_SECRET = /^[A-Za-z0-9+/]{43}=$/;
 
 export const installUserAuthentication = (socket: Pusher, options: Options): void => {
-    const authentication = {transport: "ajax", ...options.userAuthentication};
-    if (authentication.transport !== "ajax") return;
+    const authentication = {
+        endpoint: "/pusher/user-auth",
+        transport: "ajax" as const,
+        ...options.userAuthentication
+    };
     if ("customHandler" in authentication && authentication.customHandler != null) return;
 
     const {userAuthenticator} = socket.config;
@@ -49,10 +52,26 @@ export const installUserAuthentication = (socket: Pusher, options: Options): voi
             callback(null, data);
         };
         try {
-            userAuthenticator(params, onResult);
+            const query = composeAuthorizationQuery(
+                authentication,
+                [["socket_id", socketId]],
+                "user authentication"
+            );
+            if (query instanceof Error) return onResult(query, null);
+            const runtime = Pusher.Runtime;
+            runtime.getAuthorizers()[authentication.transport]!(
+                runtime,
+                query,
+                authentication,
+                "user-authentication" as Parameters<AjaxTransport>[3],
+                onResult
+            );
         } catch (error) {
             if (settled) throw error;
-            onResult(new Error("AJAX user authentication setup failed"), null);
+            onResult(
+                new Error(`${authentication.transport.toUpperCase()} user authentication setup failed`),
+                null
+            );
         }
     };
 };
@@ -255,7 +274,14 @@ export const installChannelAuthorization = (
         };
         try {
             if (transportOptions) {
-                const query = composeAuthorizationQuery(transportOptions, params);
+                const query = composeAuthorizationQuery(
+                    transportOptions,
+                    [
+                        ["socket_id", params.socketId],
+                        ["channel_name", params.channelName]
+                    ],
+                    "channel authorization"
+                );
                 if (query instanceof Error) return onResult(query, null);
                 const authorize = transportOptions.transport === "jsonp" ? authorizeJsonp : authorizeAjax;
                 request = authorize(transportOptions, query, onResult);
@@ -355,23 +381,19 @@ const isValidPresenceChannelData = (channelData: string): boolean => {
     }
 };
 
-const reservedAuthorizationParams = ["socket_id", "channel_name"];
-const reservedJsonpParams = [...reservedAuthorizationParams, "callback"];
+const reservedJsonpParams = ["socket_id", "channel_name", "callback"];
 
 const composeAuthorizationQuery = (
     options: TransportOptions,
-    params: Parameters<ChannelAuthorizer>[0]
+    required: [string, string][],
+    kind: "user authentication" | "channel authorization"
 ): string | Error => {
     const customEntries = [...paramEntries(options.params), ...paramEntries(options.paramsProvider?.())];
-    const reservedParams = options.transport === "jsonp" ? reservedJsonpParams : reservedAuthorizationParams;
-    const reservedEntry = customEntries.find(([key]) => reservedParams.indexOf(key) !== -1);
-    if (reservedEntry) return new Error(`Reserved channel authorization parameter: ${reservedEntry[0]}`);
-    const queryParams: [string, string | undefined][] = [
-        ["socket_id", params.socketId],
-        ["channel_name", params.channelName],
-        ...customEntries
-    ];
-    return queryParams
+    const reserved = required.map(([key]) => key);
+    if (options.transport === "jsonp") reserved.push("callback");
+    const collision = customEntries.find(([key]) => reserved.indexOf(key) !== -1);
+    if (collision) return new Error(`Reserved ${kind} parameter: ${collision[0]}`);
+    return [...required, ...customEntries]
         .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
         .join("&");
 };

@@ -32,6 +32,11 @@ transport, the driver emits `pusher:subscription_error` with type `AuthError` an
 the message `Reserved channel authorization parameter: <key>` before sending
 the request. Remove the reserved key from the options and retry the subscription.
 
+For built-in user authentication, omit `socket_id` from `userAuthentication.params`
+and the result of `userAuthentication.paramsProvider`. JSONP also reserves `callback`.
+On a collision, Pusher emits `pusher:signin_error` with type `AuthError` and the
+message `Reserved user authentication parameter: <key>` without sending a request.
+
 ## Connection state
 
 `connectionState()` returns a shared `MemoryStream<ConnectionState>` that emits
