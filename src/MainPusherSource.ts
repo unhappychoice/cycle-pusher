@@ -1,5 +1,6 @@
 import Pusher, {Channel, PresenceChannel} from "pusher-js";
 import Stream, {InternalProducer, Listener, MemoryStream, Subscription} from "xstream";
+import {ChannelAuthorization} from "./authorization";
 import {ChannelResetStream, ConnectionStateStream} from "./connectionStreams";
 import {
     ConnectionState,
@@ -81,7 +82,7 @@ export class MainPusherSource implements PusherSource {
         private pusher: Pusher,
         private readonly onSendFailure?: (failure: SendFailure) => void,
         private readonly releaseNetworkCallbacks?: () => void,
-        private readonly disposeAuthorization?: () => void
+        private readonly authorization?: ChannelAuthorization
     ) {
         this.connectionState$ = this.observeConnection();
         const stopWatchingTransport = this.watchTransportClosures();
@@ -121,7 +122,7 @@ export class MainPusherSource implements PusherSource {
         this.sendErrorFlushTimer = undefined;
         this.deferredSendErrors.clear();
         this.sinkSubscription?.unsubscribe();
-        this.disposeAuthorization?.();
+        this.authorization?.dispose();
         this.connectionUnbind.forEach(unbind => unbind());
         this.connectionUnbind.clear();
         this.acknowledgements.reset();
@@ -1075,7 +1076,11 @@ export class MainPusherSource implements PusherSource {
 
         this.failedSubscriptions.delete(channelName);
         const channel = receiverChannel ?? this.pusher.channel(channelName);
-        if (channel?.subscriptionPending) this.watchCancelledChannel(channel);
+        if (channel?.subscriptionPending) {
+            // Pusher can remove the channel immediately if no subscribe frame was sent.
+            if (this.authorization?.cancelInitial(channel)) channel.subscriptionPending = false;
+            else this.watchCancelledChannel(channel);
+        }
         this.pusher.unsubscribe(channelName);
         if (
             cancelledChannels.size >= MAX_CANCELLED_CHANNELS &&
