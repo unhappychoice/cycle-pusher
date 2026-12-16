@@ -23,12 +23,12 @@ export const makePusherDriver = (
         const {options, transportOptions} = resolveChannelAuthorization(configuration);
         const {socket, releaseNetworkCallbacks} = createPusherClient(app_key, options);
         installUserAuthentication(socket, options);
-        const disposeAuthorization = installChannelAuthorization(socket, transportOptions);
+        const authorization = installChannelAuthorization(socket, transportOptions);
         const source = new MainPusherSource(
             socket,
             reportSendFailure,
             releaseNetworkCallbacks,
-            disposeAuthorization
+            authorization
         );
         source.attachSink(
             payload$.subscribe({

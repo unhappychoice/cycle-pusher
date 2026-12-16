@@ -549,12 +549,16 @@ test("transport closure invalidates subscription state without a channel reset l
     assert.deepEqual(late.mock.calls.map(call => call.arguments), [[{status: "joining"}]]);
 });
 
-test("a late acknowledgement cleans up a subscription cancelled after its retry times out", (t) => {
+function mockTeardownTimers(t) {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const mockTimeout = globalThis.setTimeout;
     // xstream omits the delay when scheduling producer teardown.
     t.mock.method(globalThis, "setTimeout", (callback, timeout = 0, ...args) =>
         mockTimeout(callback, timeout, ...args));
+}
+
+test("a late acknowledgement cleans up a subscription cancelled after its retry times out", (t) => {
+    mockTeardownTimers(t);
     t.mock.method(Pusher.prototype, "connect", () => {});
     const source = makePusherDriver("test-key", {
         cluster: "test",
@@ -587,11 +591,7 @@ test("a late acknowledgement cleans up a subscription cancelled after its retry 
 
 for (const outcome of ["resume", "late acknowledgement", "churn"]) {
     test(`an abandoned acknowledgement timeout keeps the socket open (${outcome})`, (t) => {
-        t.mock.timers.enable({apis: ["setTimeout"]});
-        const mockTimeout = globalThis.setTimeout;
-        // xstream omits the delay when scheduling producer teardown.
-        t.mock.method(globalThis, "setTimeout", (callback, timeout = 0, ...args) =>
-            mockTimeout(callback, timeout, ...args));
+        mockTeardownTimers(t);
         t.mock.method(Pusher.prototype, "connect", () => {});
         const source = makePusherDriver("test-key", {
             cluster: "test",
@@ -1584,6 +1584,95 @@ test("encrypted authorization preserves frozen responses and drains a bounded bu
     ]);
     assert.equal(requests.mock.callCount(), 2);
     assert.equal(sendEvent.mock.callCount(), 1);
+});
+
+test("releasing an encrypted channel aborts its refresh on each rejoin", (t) => {
+    mockTeardownTimers(t);
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const requests = mockAuthorizationRequests(t);
+    const nacl = require("tweetnacl");
+    const channel = "private-encrypted-room";
+    const source = makePusherDriver("test-key", {cluster: "test", nacl})(Stream.never());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const transport = completeHandshake(t, pusher.connection, "123.456");
+    const messages = [];
+    const listener = {next: message => messages.push(message)};
+    const key = Buffer.alloc(32, 1);
+    const reply = (xhr, secret) => finishAuthorization(xhr, {
+        auth: "test-key:signature", shared_secret: secret.toString("base64"),
+    });
+    const join = () => {
+        const stream = source.select(channel, "message");
+        stream.addListener(listener);
+        reply(requests.at(-1), Buffer.alloc(32));
+        transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+        return stream;
+    };
+
+    const pending = source.select(channel, "message");
+    pending.addListener(listener);
+    pending.removeListener(listener);
+    t.mock.timers.tick(1);
+    assert.equal(requests[0].abort.mock.callCount(), 0);
+    assert.equal(pusher.channel(channel).subscriptionCancelled, true);
+
+    const released = Array.from({length: 3}, () => {
+        const stream = join();
+        const original = pusher.channel(channel);
+        emitEncryptedMessage(transport, nacl, channel, key, "first");
+        const refresh = requests.at(-1);
+        emitEncryptedMessage(transport, nacl, channel, key, "second");
+        assert.equal(requests.at(-1), refresh);
+        stream.removeListener(listener);
+        t.mock.timers.tick(1);
+        assert.equal(pusher.channel(channel), undefined);
+        assert.equal(refresh.abort.mock.callCount(), 1);
+        assert.equal(pusher.connection.connection, transport);
+        return {original, refresh};
+    });
+
+    join();
+    emitEncryptedMessage(transport, nacl, channel, key, "replacement");
+    released.forEach(({original, refresh}) => {
+        reply(refresh, key);
+        assert.deepEqual(Buffer.from(original.key), Buffer.alloc(32));
+    });
+    reply(requests.at(-1), key);
+    assert.deepEqual(messages, ["replacement"]);
+});
+
+test("deferred teardown leaves a replacement SDK channel's refresh active", (t) => {
+    mockTeardownTimers(t);
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const requests = mockAuthorizationRequests(t);
+    const nacl = require("tweetnacl");
+    const channel = "private-encrypted-room";
+    const source = makePusherDriver("test-key", {cluster: "test", nacl})(Stream.never());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const transport = completeHandshake(t, pusher.connection, "123.456");
+    const response = {auth: "test-key:signature", shared_secret: Buffer.alloc(32).toString("base64")};
+    const acknowledgement = {channel, event: "pusher_internal:subscription_succeeded", data: {}};
+    const subscription = source.select(channel, "message").subscribe({next() {}});
+    finishAuthorization(requests[0], response);
+    transport.emit("message", acknowledgement);
+    const key = Buffer.alloc(32, 1);
+    emitEncryptedMessage(transport, nacl, channel, key, "old");
+    subscription.unsubscribe();
+
+    pusher.unsubscribe(channel);
+    const replacement = pusher.subscribe(channel);
+    finishAuthorization(requests[2], response);
+    transport.emit("message", acknowledgement);
+    const messages = [];
+    replacement.bind("message", message => messages.push(message));
+    emitEncryptedMessage(transport, nacl, channel, key, "new");
+    t.mock.timers.tick(1);
+    assert.equal(requests[1].abort.mock.callCount(), 1);
+    assert.equal(requests[3].abort.mock.callCount(), 0);
+    finishAuthorization(requests[3], {...response, shared_secret: key.toString("base64")});
+    assert.deepEqual(messages, ["new"]);
 });
 
 for (const outcome of ["close", "dispose", "replace channel", "dispose in listener", "rotate again"]) {
