@@ -142,6 +142,29 @@ test("channel resets reach later observers when an earlier observer throws", t =
     assert.deepEqual(next.mock.calls.map(call => call.arguments), [[undefined], [undefined]]);
 });
 
+test("throwing debug listeners do not interrupt connection state or channel reset delivery", t => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    t.after(() => source.dispose());
+    const {connectionEvents} = FakePusher.instances.at(-1);
+    t.mock.method(console, "error", () => {});
+    const debugState = t.mock.fn(() => { throw new Error("State debug listener failed"); });
+    const debugReset = t.mock.fn(() => { throw new Error("Reset debug listener failed"); });
+    const states = [];
+    const reset = t.mock.fn();
+    source.connectionState().setDebugListener({next: debugState});
+    source.selectChannelResets().setDebugListener({next: debugReset});
+    source.connectionState().addListener({next: state => states.push(state)});
+    source.selectChannelResets().addListener({next: reset});
+
+    connectionEvents.emit("state_change", {current: "connecting"});
+    connectionEvents.emit("connecting");
+
+    assert.deepEqual(states, ["connected", "connecting"]);
+    assert.deepEqual(debugState.mock.calls.map(call => call.arguments[0]), states);
+    assert.equal(debugReset.mock.callCount(), 1);
+    assert.equal(reset.mock.callCount(), 1);
+});
+
 test("channel reset selectors notify current listeners when subscriptions reset", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
