@@ -180,20 +180,67 @@ const pendingCapacity = 1000;
         assert.deepEqual(channel.sent, backlog.map(event => [event.eventName, event.data]));
     });
 
+    test(`bounds repeated queued failures before timers run after ${reason}`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const context = setup();
+        const {socket, errors, source} = context;
+        for (let attempt = 0; attempt < 4; attempt++) {
+            socket.changeState("connecting");
+            fail(context);
+            assert.equal(errors.length, 100);
+        }
+
+        t.mock.timers.runAll();
+        const retained = [...backlog, ...backlog.slice(0, 100)];
+        assert.equal(errors.length, retained.length);
+        assert.deepEqual(errors, retained.map(payload => ({payload, reason, cause})));
+        source.dispose();
+    });
+
     test(`disposal releases queued notifications after ${reason}`, t => {
         t.mock.timers.enable({apis: ["setTimeout"]});
         const context = setup();
         const {source, errors} = context;
         fail(context);
-        const timer = source.failureTimer;
+        context.socket.changeState("connecting");
+        fail(context);
+        assert.equal(source.deferredSendErrors.length, 1000);
+        const timer = source.sendErrorFlushTimer;
         assert.notEqual(timer, undefined);
         const cancel = t.mock.method(globalThis, "clearTimeout");
         source.dispose();
         assert.ok(cancel.mock.calls.some(({arguments: [handle]}) => handle === timer));
-        assert.equal(source.failedQueues.length, 0);
+        assert.equal(source.deferredSendErrors.length, 0);
         t.mock.timers.runAll();
         assert.equal(errors.length, 100);
     });
+});
+
+test("shares deferred capacity and FIFO order with failures raised by a listener", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, source, socket, errors} = setup();
+    const nested = {...payload, data: "nested"};
+    source.selectSendErrors(payload.channelName).addListener({
+        next: error => {
+            if (error.payload.data === 0) sink.shamefullySendNext(nested);
+        }
+    });
+
+    const send = data => sink.shamefullySendNext({...payload, data});
+    const first = Array.from({length: pendingCapacity}, (_, id) => id);
+    first.forEach(send);
+    socket.changeState("unavailable");
+    socket.changeState("connecting");
+    first.forEach(id => send(id + pendingCapacity));
+    socket.changeState("unavailable");
+    assert.equal(errors.length, 100);
+    assert.equal(source.deferredSendErrors.length, 1000);
+
+    t.mock.timers.runAll();
+    assert.deepEqual(errors.map(error => error.payload.data), [
+        ...first, nested.data, ...first.slice(0, 99).map(id => id + pendingCapacity)
+    ]);
+    source.dispose();
 });
 
 test("shares the same turn's budget across consecutive subscription failures", t => {

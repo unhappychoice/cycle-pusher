@@ -396,6 +396,9 @@ test("defers nested invalid-event failures without looking up a channel", t => {
         flushes.shift()();
         assert.equal(notifications.length, count + 1);
     }
+    // The final timer resets the shared per-turn budget.
+    assert.equal(flushes.length, 1);
+    flushes.shift()();
     assert.equal(flushes.length, 0);
     assert.equal(maxDepth, 1);
     assert.deepEqual(notifications, expected);
@@ -447,6 +450,9 @@ test("batches deferred send failures in order using the payload fields at send t
         flushes.shift()();
     }
     assert.equal(notifications.length, (burst.length + 2) * 2);
+    assert.equal(flushes.length, 1);
+    flushes.shift()();
+    // The final timer resets the shared per-turn budget.
     assert.equal(flushes.length, 1);
     flushes.shift()();
     assert.equal(flushes.length, 0);
