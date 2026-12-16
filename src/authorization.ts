@@ -7,7 +7,7 @@ type AuthorizationRequest = {abort(): void};
 type AuthorizationCallback = Parameters<ChannelAuthorizer>[1];
 type AuthorizationTransport = Pusher["connection"]["connection"];
 type SignInWaiters = {ready: boolean; callbacks: Set<() => void>};
-type KeyRefresh = {socketId: string; callbacks: AuthorizationCallback[]};
+type KeyRefresh = {socketId: string; callbacks: AuthorizationCallback[]; cancel: () => void};
 type PendingAuthorizations = {
     cancellations: Set<() => void>;
     keyRefreshes: Map<Channel, KeyRefresh>;
@@ -86,10 +86,15 @@ export const resolveChannelAuthorization = (options: Options) => {
     return {options: withChannelAuthorization(options, transportOptions), transportOptions};
 };
 
+export type ChannelAuthorization = {
+    cancelKeyRefresh(channel: Channel): void;
+    dispose(): void;
+};
+
 export const installChannelAuthorization = (
     socket: Pusher,
     transportOptions?: TransportOptions
-): (() => void) => {
+): ChannelAuthorization => {
     const {channelAuthorizer} = socket.config;
     const signInWaiters = new WeakMap<Promise<unknown>, SignInWaiters>();
     const pending = new Map<AuthorizationTransport, PendingAuthorizations>();
@@ -119,8 +124,6 @@ export const installChannelAuthorization = (
                 existingRefresh.callbacks.push(...callbacks);
             return;
         }
-        const refresh = refreshChannel ? {socketId: params.socketId, callbacks} : undefined;
-        if (refreshChannel && refresh) keyRefreshes.set(refreshChannel, refresh);
 
         let abortRequested = false;
         let responseReceived = false;
@@ -199,6 +202,8 @@ export const installChannelAuthorization = (
             }
         }, AUTHORIZATION_TIMEOUT_MS);
 
+        const refresh = refreshChannel ? {socketId: params.socketId, callbacks, cancel} : undefined;
+        if (refreshChannel && refresh) keyRefreshes.set(refreshChannel, refresh);
         cancellations.add(cancel);
         if (cancellations.size === 1) {
             pending.set(transport, group);
@@ -273,10 +278,15 @@ export const installChannelAuthorization = (
         }
     };
 
-    return () => {
-        connection.unbind("connecting", reset);
-        connection.unbind("disconnected", reset);
-        reset();
+    return {
+        cancelKeyRefresh(channel) {
+            pending.forEach(({keyRefreshes}) => keyRefreshes.get(channel)?.cancel());
+        },
+        dispose() {
+            connection.unbind("connecting", reset);
+            connection.unbind("disconnected", reset);
+            reset();
+        }
     };
 };
 
