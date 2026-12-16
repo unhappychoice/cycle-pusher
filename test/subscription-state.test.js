@@ -182,6 +182,35 @@ test("authorization failure is replayed with its original cause and a receive se
     assert.deepEqual(late.values, [failed, joining, ready]);
 });
 
+test("a successful retry releases replay records for earlier authorization failures", t => {
+    const authorize = t.mock.fn((_, callback) => callback(new Error("Denied"), null));
+    const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
+    const name = "private-room";
+    pusher.connection.state = "connected";
+    const stream = source.selectSubscriptionState(name);
+    stream.addListener({});
+
+    const listen = error => {
+        const listener = {next: state => { listener.current = state; }};
+        stream.addListener(listener);
+        assert.deepEqual(listener.current, {status: "failed", cause: {type: "AuthError", error}});
+        return listener;
+    };
+    const first = listen("Denied");
+    authorize.mock.mockImplementation((_, callback) => callback(new Error("Expired"), null));
+    source.select(name, "message").addListener({});
+    const second = listen("Expired");
+
+    authorize.mock.mockImplementation((_, callback) => callback(null, {auth: "test:signature"}));
+    source.select(name, "message").addListener({});
+    confirm(pusher, name);
+
+    for (const listener of [first, second]) {
+        assert.deepEqual(listener.current, ready);
+        assert.equal(stream.replayed.has(listener), false);
+    }
+});
+
 test("a scoped state listener retains the shared channel until its last selector stops", async t => {
     const {pusher, source} = setup(t);
     const scoped = source.isolateSource(source, "outer");

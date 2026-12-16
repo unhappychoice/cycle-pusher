@@ -74,8 +74,12 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
 
     private deliver(listener: InternalListener<SubscriptionState>, update: VersionedState): void {
         const replay = this.replayed.get(listener);
-        // A synchronous replay already covers pending updates through its version.
-        if (replay && (replay.version >= update.version || replay.state === update.state)) return;
+        if (replay) {
+            // A committed state can be replayed before its notification is queued.
+            if (update.version <= replay.version && update.state !== replay.state) return;
+            this.replayed.delete(listener);
+            if (update.state === replay.state) return;
+        }
         this.notify(listener, update.state);
     }
 
