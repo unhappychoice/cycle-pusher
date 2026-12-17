@@ -9,7 +9,7 @@ export class ConnectionStateStream extends StateStream<ConnectionState> {
 }
 
 export class ChannelResetStream extends Stream<void> {
-    public _n(): void {
+    public override _n(): void {
         const listeners = this._ils.slice();
         if (this._d) listeners.unshift(this._dl);
         listeners.forEach(listener => {

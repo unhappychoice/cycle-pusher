@@ -38,8 +38,11 @@ const installUserAuthentication = (socket: Pusher, options: Options): (() => voi
         const {socketId} = params;
         let request: AuthorizationRequest | undefined;
         let cancelled = false;
+        const isCurrent = () =>
+            transport && connection.connection === transport && connection.socket_id === socketId;
         const release = () => {
             cancelPending = undefined;
+            clearTimeout(timer);
             transport?.unbind("closed", cancel);
         };
         const cancel = () => {
@@ -48,13 +51,20 @@ const installUserAuthentication = (socket: Pusher, options: Options): (() => voi
             release();
             request?.abort();
         };
+        const timer = setTimeout(() => {
+            if (cancelPending !== cancel) return;
+            try {
+                cancel();
+            } finally {
+                if (isCurrent()) callback(new Error("User authentication timed out"), null);
+            }
+        }, AUTHORIZATION_TIMEOUT_MS);
         cancelPending = cancel;
         transport?.bind("closed", cancel);
         const onResult: Parameters<typeof socket.config.userAuthenticator>[1] = (error, data) => {
             if (cancelPending !== cancel) return;
             release();
-            if (!transport || connection.connection !== transport || connection.socket_id !== socketId)
-                return;
+            if (!isCurrent()) return;
             if (error) return callback(sanitizeAjaxError(error, "User authentication"), data);
             if (typeof data?.auth !== "string" || typeof data.user_data !== "string") {
                 return callback(new Error("Invalid user authentication response"), null);
@@ -184,7 +194,10 @@ export const installAuthorization = (
         };
         const deliver: AuthorizationCallback = (error, data) => {
             const isCurrentSocket = () =>
-                connection.state === "connected" && connection.socket_id === params.socketId;
+                Boolean(transport) &&
+                connection.connection === transport &&
+                connection.state === "connected" &&
+                connection.socket_id === params.socketId;
             if (!refreshChannel) {
                 if (isCurrentSocket()) callbacks[0]!(error, data);
                 return;
@@ -194,7 +207,6 @@ export const installAuthorization = (
             const isCurrent = () =>
                 cancellations.has(cancel) &&
                 isCurrentSocket() &&
-                connection.connection === transport &&
                 socket.channel(params.channelName) === refreshChannel;
             const drain = () => {
                 const count = Math.min(remaining, REFRESH_BATCH_SIZE);

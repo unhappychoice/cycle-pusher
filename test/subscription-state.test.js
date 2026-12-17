@@ -165,6 +165,7 @@ test("authorization failure is replayed with its original cause and a receive se
     const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
     const name = "private-room";
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
     const errors = [];
     const first = observe(source.selectSubscriptionState(name));
     source.select(name, "pusher:subscription_error").addListener({next: error => errors.push(error)});
@@ -187,6 +188,7 @@ test("a successful retry releases replay records for earlier authorization failu
     const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
     const name = "private-room";
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
     const stream = source.selectSubscriptionState(name);
     stream.addListener({});
 
@@ -310,6 +312,32 @@ test("disposal during a state notification completes the remaining listeners wit
     assert.deepEqual(notifications, ["joining", "complete"]);
 });
 
+test("a throwing debug listener does not interrupt subscription state delivery or completion", t => {
+    const {pusher, source} = setup(t);
+    const stream = source.selectSubscriptionState("room");
+    const log = t.mock.method(console, "error", () => {});
+    const failure = new Error("Debug listener failed");
+    const complete = t.mock.fn();
+    const states = [];
+    stream.setDebugListener({
+        next: state => {
+            states.push(state);
+            if (state.status === "ready") throw failure;
+        },
+        complete
+    });
+    const listener = observe(stream);
+
+    confirm(pusher, "room");
+    source.dispose();
+
+    assert.deepEqual(states, [joining, ready]);
+    assert.deepEqual(listener.values, [joining, ready]);
+    assert.deepEqual(log.mock.calls.map(call => call.arguments), [["Pusher receive selector threw", failure]]);
+    assert.equal(complete.mock.callCount(), 1);
+    assert.equal(listener.complete.mock.callCount(), 1);
+});
+
 test("disposal completes later listeners on a shared state stream when a callback throws", t => {
     const {source} = setup(t);
     const stream = source.selectSubscriptionState("room");
@@ -339,6 +367,7 @@ test("disposing during a retry state notification prevents authorization", t => 
     const authorize = t.mock.fn((_, callback) => callback(new Error("Denied"), null));
     const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
     const name = "private-room";
+    attachMockTransport(pusher.connection);
     pusher.connection.updateState("connected", {socket_id: "123.456"});
     const stream = source.selectSubscriptionState(name);
     const initial = observe(stream);

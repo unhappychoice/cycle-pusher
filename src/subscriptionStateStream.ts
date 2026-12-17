@@ -10,7 +10,7 @@ export class SubscriptionStateStream extends StateStream<SubscriptionState> {
         super(producer, "Pusher receive selector threw", currentState);
     }
 
-    public _c(): void {
+    public override _c(): void {
         const listeners = this._ils.slice();
         if (this._d) listeners.unshift(this._dl);
         this._x();

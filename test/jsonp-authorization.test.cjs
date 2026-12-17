@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const attachMockTransport = require("./mock-transport.cjs");
 const {before, test} = require("node:test");
 const Stream = require("xstream").default;
 
@@ -156,6 +157,7 @@ function connect(t, legacy = false, authorizationOverrides = {}) {
     t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
     pusher.connection.socket_id = socketId;
     return {source, sendEvent: t.mock.method(pusher, "send_event", () => true)};
 }

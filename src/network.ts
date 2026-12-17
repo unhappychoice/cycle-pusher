@@ -8,7 +8,9 @@ export const createPusherClient = (key: string, options: Options) => {
         existing: new Set(network?.callbacks.get(name))
     }));
     const socket = new Pusher(key, options);
-    redactCredentialLogs(socket);
+    redactOutgoingLogs(socket);
+    const connected = () => redactIncomingLogs(socket);
+    socket.connection.bind("connected", connected);
     const release = events.map(({name, existing}) =>
         (network?.callbacks.get(name) ?? [])
             .filter(binding => {
@@ -25,44 +27,68 @@ export const createPusherClient = (key: string, options: Options) => {
     );
     return {
         socket,
-        releaseNetworkCallbacks: () => release.forEach(bindings => bindings.forEach(unbind => unbind()))
+        releaseNetworkCallbacks: () => {
+            socket.connection.unbind("connected", connected);
+            release.forEach(bindings => bindings.forEach(unbind => unbind()));
+        }
     };
 };
 
 const claimedBindings = new WeakSet<object>();
 
+// The encrypted builds export a subclass, while the logger reads the base class.
+const parent = Object.getPrototypeOf(Pusher) as typeof Pusher;
+const logger = parent.Runtime ? parent : Pusher;
 const sentEventPrefix = 'Pusher :  : ["Event sent",';
+const receivedEventPrefix = 'Pusher :  : ["Event recd",';
 
-const redactCredentialLogs = (socket: Pusher): void => {
+const redactIncomingLogs = (socket: Pusher): void => {
+    const transport = socket.connection.connection?.transport;
+    if (!transport) return;
+    const {emit} = transport;
+    transport.emit = (...args) => {
+        const dispatch = () => emit.apply(transport, args);
+        if (args[0] !== "message" || (!logger.log && !logger.logToConsole)) return dispatch();
+        if (!isSigninSuccess(args[1].data)) return dispatch();
+        // The SDK logs the decoded event before any connection or user callbacks run.
+        return withEventLog(receivedEventPrefix, {event: "pusher:signin_success", data: {}}, dispatch);
+    };
+};
+
+const isSigninSuccess = (frame: string): boolean => {
+    try {
+        return JSON.parse(frame)?.event === "pusher:signin_success";
+    } catch {
+        // Let the SDK report malformed frames through its normal warning handler.
+        return false;
+    }
+};
+
+const redactOutgoingLogs = (socket: Pusher): void => {
     const {send_event: sendEvent} = socket;
-    // The encrypted builds export a subclass, while the logger reads the base class.
-    const parent = Object.getPrototypeOf(Pusher) as typeof Pusher;
-    const logger = parent.Runtime ? parent : Pusher;
     socket.send_event = (...args) => {
         const [event, data, channel] = args;
-        const {log} = logger;
-        if ((event !== "pusher:subscribe" && event !== "pusher:signin") || (!log && !logger.logToConsole)) {
-            return sendEvent.apply(socket, args);
-        }
-
-        // The SDK logs synchronously before encoding and sending the original frame.
-        const eventLogPrefix = `${sentEventPrefix}{"event":"${event}",`;
-        const forward = log ? (message: string) => log.call(logger, message) : console.log.bind(console);
-        const redact = (message: string) => {
-            if (!message.startsWith(eventLogPrefix)) return forward(message);
-            logger.log = log;
-            const redacted = {
-                event,
-                data: event === "pusher:subscribe" ? {channel: data.channel} : {},
-                channel
-            };
-            forward(`${sentEventPrefix}${JSON.stringify(redacted)}]`);
-        };
-        logger.log = redact;
-        try {
-            return sendEvent.apply(socket, args);
-        } finally {
-            if (logger.log === redact) logger.log = log;
-        }
+        const send = () => sendEvent.apply(socket, args);
+        if (event !== "pusher:subscribe" && event !== "pusher:signin") return send();
+        const redacted = {event, data: event === "pusher:subscribe" ? {channel: data.channel} : {}, channel};
+        return withEventLog(sentEventPrefix, redacted, send);
     };
+};
+
+const withEventLog = <T>(prefix: string, redacted: {event: string; data: object}, run: () => T): T => {
+    const {log} = logger;
+    if (!log && !logger.logToConsole) return run();
+
+    const forward = log ? (message: string) => log.call(logger, message) : console.log.bind(console);
+    const redact = (message: string) => {
+        logger.log = log;
+        const matches = message.startsWith(`${prefix}{"event":"${redacted.event}",`);
+        forward(matches ? `${prefix}${JSON.stringify(redacted)}]` : message);
+    };
+    logger.log = redact;
+    try {
+        return run();
+    } finally {
+        if (logger.log === redact) logger.log = log;
+    }
 };

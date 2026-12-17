@@ -19,7 +19,7 @@ export class StateStream<T> extends MemoryStream<T> {
         super(producer);
     }
 
-    public _add(listener: InternalListener<T>): void {
+    public override _add(listener: InternalListener<T>): void {
         this.replayed.delete(listener);
         // Starting the producer can synchronously publish the initial state.
         const state = this.currentState ? this.currentState() : this.latest;
@@ -31,7 +31,7 @@ export class StateStream<T> extends MemoryStream<T> {
         }
     }
 
-    public _n(state: T): void {
+    public override _n(state: T): void {
         this.latest = state;
         const notification = {state, version: ++this.version};
         if (this.pending) {
@@ -54,12 +54,12 @@ export class StateStream<T> extends MemoryStream<T> {
         }
     }
 
-    public _stopNow(): void {
+    public override _stopNow(): void {
         this.latest = undefined;
         super._stopNow();
     }
 
-    public _x(): void {
+    public override _x(): void {
         this.latest = undefined;
         if (this.pending) this.pending.length = 0;
         super._x();
