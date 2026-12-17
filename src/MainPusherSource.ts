@@ -412,7 +412,7 @@ export class MainPusherSource implements PusherSource {
         if (errors.length) throw errors[0];
     }
 
-    private completeListener(listener: Listener<any>): void {
+    private completeListener<T>(listener: Listener<T>): void {
         // xstream passes the stream itself to producer.start. Cancel its deferred stop too.
         if (listener instanceof Stream) listener.addListener({});
         listener.complete();
