@@ -680,18 +680,23 @@ export class MainPusherSource implements PusherSource {
         const states = new ConnectionStateStream({
             _start: listener => {
                 if (this.disposed) return listener._c();
-                let lastChange: ConnectionState | undefined;
+                // Accept standalone named events until the first state_change.
+                let pendingReset: ConnectionState | "unobserved" | undefined = "unobserved";
                 unbind = [
                     this.bindConnection("state_change", ({current}: {current: ConnectionState}) => {
-                        lastChange = current;
-                        if (CHANNEL_RESET_STATES.indexOf(current) !== -1) states.prepareReset(current);
+                        pendingReset = CHANNEL_RESET_STATES.indexOf(current) !== -1 ? current : undefined;
+                        if (pendingReset) states.prepareReset(current);
                         else listener._n(current);
                     }),
                     // The SDK and driver reset channels in earlier handlers for these events.
                     ...CHANNEL_RESET_STATES.map(state =>
                         this.bindConnection(state, () => {
-                            // A reset callback can synchronously trigger another transition.
-                            if (lastChange === undefined || lastChange === state) listener._n(state);
+                            // Consume the latest transition before a listener can trigger another reset.
+                            if (pendingReset !== "unobserved") {
+                                if (pendingReset !== state) return;
+                                pendingReset = undefined;
+                            }
+                            listener._n(state);
                         })
                     )
                 ];

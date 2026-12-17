@@ -90,7 +90,7 @@ for (const current of ['connecting', 'disconnected']) {
     });
 }
 
-test('disconnecting during reset replay supersedes the pending connecting notification', () => {
+function createConnection() {
     const connection = new EventEmitter();
     connection.bind = connection.on;
     connection.unbind = connection.off;
@@ -101,6 +101,11 @@ test('disconnecting during reset replay supersedes the pending connecting notifi
         connection.emit('state_change', {previous, current});
         connection.emit(current);
     };
+    return {connection, changeState};
+}
+
+test('disconnecting during reset replay supersedes the pending connecting notification', () => {
+    const {connection, changeState} = createConnection();
     const source = new MainPusherSource({connection});
     const state$ = source.connectionState();
     const existing = [];
@@ -119,4 +124,26 @@ test('disconnecting during reset replay supersedes the pending connecting notifi
     assert.deepEqual(after, ['disconnected']);
     assert.deepEqual(existing, ['connected', 'disconnected']);
     assert.deepEqual(during, ['connecting', 'disconnected']);
+});
+
+test('reconnecting during a nested reset publishes only the innermost connecting notification', () => {
+    const {connection, changeState} = createConnection();
+    const source = new MainPusherSource({connection});
+    const state$ = source.connectionState();
+    const existing = [];
+    const during = [];
+    const after = [];
+    state$.addListener({next: state => existing.push(state)});
+    const transitions = ['disconnected', 'connecting'];
+    source.selectChannelResets().addListener({next: () => {
+        const next = transitions.shift();
+        if (next) changeState(next);
+        else state$.addListener({next: state => during.push(state)});
+    }});
+
+    changeState('connecting');
+    state$.addListener({next: state => after.push(state)});
+    assert.deepEqual(existing, ['connected', 'connecting']);
+    assert.deepEqual(during, ['connecting']);
+    assert.deepEqual(after, ['connecting']);
 });
