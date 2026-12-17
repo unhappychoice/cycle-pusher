@@ -18,7 +18,7 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
         super(producer);
     }
 
-    public _add(listener: InternalListener<SubscriptionState>): void {
+    public override _add(listener: InternalListener<SubscriptionState>): void {
         this.replayed.delete(listener);
         const state = this.currentState();
         const version = this.version;
@@ -29,7 +29,7 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
         }
     }
 
-    public _n(state: SubscriptionState): void {
+    public override _n(state: SubscriptionState): void {
         const notification = {state, version: ++this.version};
         if (this.pending) {
             this.pending.push(notification);
@@ -51,7 +51,7 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
         }
     }
 
-    public _c(): void {
+    public override _c(): void {
         const listeners = this._ils.slice();
         if (this._d) listeners.unshift(this._dl);
         this._x();
@@ -67,15 +67,19 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
         if (errors.length) throw errors[0];
     }
 
-    public _x(): void {
+    public override _x(): void {
         if (this.pending) this.pending.length = 0;
         super._x();
     }
 
     private deliver(listener: InternalListener<SubscriptionState>, update: VersionedState): void {
         const replay = this.replayed.get(listener);
-        // A synchronous replay already covers pending updates through its version.
-        if (replay && (replay.version >= update.version || replay.state === update.state)) return;
+        if (replay) {
+            // A committed state can be replayed before its notification is queued.
+            if (update.version <= replay.version && update.state !== replay.state) return;
+            this.replayed.delete(listener);
+            if (update.state === replay.state) return;
+        }
         this.notify(listener, update.state);
     }
 

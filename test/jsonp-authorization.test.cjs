@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const {EventEmitter} = require("node:events");
+const attachMockTransport = require("./mock-transport.cjs");
 const {before, test} = require("node:test");
 const Stream = require("xstream").default;
 
@@ -158,6 +159,7 @@ function connect(t, legacy = false, authorizationOverrides = {}) {
     t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
     pusher.connection.socket_id = socketId;
     return {source, sendEvent: t.mock.method(pusher, "send_event", () => true)};
 }
@@ -263,6 +265,21 @@ for (const [outcome, error] of [
         assertClean(second);
     });
 }
+
+test("a replacement JSONP sign-in retires the previous request on the same socket", t => {
+    const {pusher, sendEvent} = signinClient(t);
+    pusher.signin();
+    const first = signinRequest();
+    const result = t.mock.fn();
+    pusher.config.userAuthenticator({socketId}, result);
+    assertClean(first);
+    const second = signinRequest();
+    first.callback(signinData);
+    assert.equal(sendEvent.mock.callCount(), 0);
+    second.callback(signinData);
+    assert.deepEqual(result.mock.calls.map(call => call.arguments), [[null, signinData]]);
+    assertClean(second);
+});
 
 function signinClient(t) {
     const userAuthentication = {
