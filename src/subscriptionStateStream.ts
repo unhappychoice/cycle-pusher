@@ -1,54 +1,13 @@
-import {InternalListener, InternalProducer, MemoryStream, Stream} from "xstream";
+import {InternalProducer} from "xstream";
 import {SubscriptionState} from "./interfaces";
+import {StateStream} from "./stateStream";
 
-type VersionedState = {
-    state: SubscriptionState;
-    version: number;
-};
-
-export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
-    private pending: VersionedState[] | undefined;
-    private version = 0;
-    private readonly replayed = new WeakMap<InternalListener<SubscriptionState>, VersionedState>();
-
+export class SubscriptionStateStream extends StateStream<SubscriptionState> {
     constructor(
-        private readonly currentState: () => SubscriptionState | undefined,
+        currentState: () => SubscriptionState | undefined,
         producer: InternalProducer<SubscriptionState>
     ) {
-        super(producer);
-    }
-
-    public _add(listener: InternalListener<SubscriptionState>): void {
-        this.replayed.delete(listener);
-        const state = this.currentState();
-        const version = this.version;
-        Stream.prototype._add.call(this, listener);
-        if (state) {
-            this.replayed.set(listener, {state, version});
-            this.notify(listener, state);
-        }
-    }
-
-    public _n(state: SubscriptionState): void {
-        const notification = {state, version: ++this.version};
-        if (this.pending) {
-            this.pending.push(notification);
-            return;
-        }
-
-        const pending = (this.pending = [notification]);
-        try {
-            for (const update of pending) {
-                const listeners = this._ils.slice();
-                if (this._d) this.notify(this._dl, update.state);
-                for (const listener of listeners) {
-                    if (pending.length === 0) break;
-                    this.deliver(listener, update);
-                }
-            }
-        } finally {
-            this.pending = undefined;
-        }
+        super(producer, "Pusher receive selector threw", currentState);
     }
 
     public _c(): void {
@@ -65,29 +24,5 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
             }
         }
         if (errors.length) throw errors[0];
-    }
-
-    public _x(): void {
-        if (this.pending) this.pending.length = 0;
-        super._x();
-    }
-
-    private deliver(listener: InternalListener<SubscriptionState>, update: VersionedState): void {
-        const replay = this.replayed.get(listener);
-        if (replay) {
-            // A committed state can be replayed before its notification is queued.
-            if (update.version <= replay.version && update.state !== replay.state) return;
-            this.replayed.delete(listener);
-            if (update.state === replay.state) return;
-        }
-        this.notify(listener, update.state);
-    }
-
-    private notify(listener: InternalListener<SubscriptionState>, state: SubscriptionState): void {
-        try {
-            listener._n(state);
-        } catch (error) {
-            console.error("Pusher receive selector threw", error);
-        }
     }
 }
