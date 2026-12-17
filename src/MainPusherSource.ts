@@ -321,7 +321,7 @@ export class MainPusherSource implements PusherSource {
 
         if (this.disposed) return Stream.empty();
         let detach: (() => void) | undefined;
-        const stream = Stream.createWithMemory<Member[]>({
+        return Stream.createWithMemory<Member[]>({
             start: listener => {
                 if (this.disposed) return listener.complete();
                 const roster = this.channelMembers(channelName);
@@ -338,11 +338,7 @@ export class MainPusherSource implements PusherSource {
                         emitted = true;
                         listener.error(error);
                     },
-                    complete: () => {
-                        // Cancel xstream's deferred stop before completing a detached stream.
-                        stream.addListener({});
-                        listener.complete();
-                    }
+                    complete: () => this.completeListener(listener)
                 };
                 roster.active.add(rosterListener);
                 roster.snapshot = undefined;
@@ -365,7 +361,6 @@ export class MainPusherSource implements PusherSource {
                 remove?.();
             }
         });
-        return stream;
     }
 
     public selectMemberAdded(channelName: string): Stream<Member> {
@@ -413,14 +408,14 @@ export class MainPusherSource implements PusherSource {
                 stream.shamefullySendComplete();
             })
         );
-        listeners.forEach(listener =>
-            complete(() => {
-                // xstream passes the stream itself to producer.start. Cancel its deferred stop too.
-                if (listener instanceof Stream) listener.addListener({});
-                listener.complete();
-            })
-        );
+        listeners.forEach(listener => complete(() => this.completeListener(listener)));
         if (errors.length) throw errors[0];
+    }
+
+    private completeListener<T>(listener: Listener<T>): void {
+        // xstream passes the stream itself to producer.start. Cancel its deferred stop too.
+        if (listener instanceof Stream) listener.addListener({});
+        listener.complete();
     }
 
     private bindConnection<T>(
