@@ -145,6 +145,34 @@ test("starts and stops matching selectors with one registry operation each and n
     assert.equal(events.has("update"), false);
 });
 
+for (const [scenario, select] of [
+    ["send errors", source => source.selectSendErrors("private-room")],
+    ["one roster", source => source.selectMembers("presence-room")],
+    ["distinct rosters", (source, index) => source.selectMembers(`presence-room-${index}`)]
+]) {
+    test(`bulk selector teardown takes linear listener work for ${scenario}`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const {source, channels} = makeSource();
+        const count = 128;
+        const subscriptions = Array.from({length: count}, (_, index) => select(source, index).subscribe({}));
+        const remove = Stream.prototype._remove;
+        let work = 0;
+        t.mock.method(Stream.prototype, "_remove", function (listener) {
+            // xstream searches up to the removed slot and shifts the remaining suffix.
+            work += this._ils.length;
+            return remove.call(this, listener);
+        });
+
+        subscriptions.reverse().forEach(subscription => subscription.unsubscribe());
+        t.mock.timers.runAll();
+
+        assert.ok(work >= count && work <= 8 * count, `${work} listener slots for ${count} selectors`);
+        assert.equal(source.sendErrors.size, 0);
+        assert.equal(source.channelState.memberStreams.size, 0);
+        assert.equal(channels.size, 0);
+    });
+}
+
 test("reuses dispatch snapshots until selector membership changes", () => {
     const {source, channels} = makeSource();
     observe(source.select("room", "message"));
