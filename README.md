@@ -372,8 +372,20 @@ In the source build, private and presence channel authorization times out after
 10 seconds and emits `pusher:subscription_error`. This deadline includes any
 sign-in wait after a presence authorization response without `channel_data`.
 The built-in AJAX authorizer aborts an expired request that is still in flight.
-To retry after an authorization timeout, start listening to a new selector for
-the affected channel on the existing connection.
+
+While the failed subscription is active, another `selectSubscriptionState(channelName)`
+listener receives the current `failed` snapshot without retrying authorization.
+After fixing the endpoint, start listening to a fresh receive selector for the
+same channel to retry on the existing connection. For example, to retry
+`presence-room` and receive `message` events, run this in your retry handler:
+
+```typescript
+sources.pusher.select("presence-room", "message")
+    .addListener({next: data => console.log("Received", data)});
+```
+
+Calling `select` alone only creates the stream. See the
+[authorization troubleshooting and retry steps](./docs/troubleshooting.md#a-private-or-presence-channel-fails-to-subscribe).
 
 Once Pusher sends the subscription request, the server has 10 seconds to
 acknowledge it. Each acknowledgement timeout emits `pusher:subscription_error`

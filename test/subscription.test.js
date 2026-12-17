@@ -101,6 +101,9 @@ test("a class-based AJAX authorization aborts at the deadline and can be retried
     const errorSubscription = source.select(channel, "pusher:subscription_error")
         .subscribe({next: error => errors.push(error)});
     t.after(() => errorSubscription.unsubscribe());
+    const states = [];
+    const stateSubscription = source.selectSubscriptionState(channel).subscribe({next: state => states.push(state)});
+    t.after(() => stateSubscription.unsubscribe());
 
     sink.shamefullySendNext(outgoing);
     assert.equal(requests.length, 1);
@@ -113,10 +116,19 @@ test("a class-based AJAX authorization aborts at the deadline and can be retried
     assert.deepEqual(errors, [{type: "AuthError", error: "Channel authorization timed out"}]);
     assert.deepEqual(sendErrors, [{payload: outgoing, reason: "subscription-error", cause: errors[0]}]);
 
-    const messageSubscription = source.select(channel, "message")
-        .subscribe({next: message => messages.push(message)});
+    const failed = {status: "failed", cause: errors[0]};
+    assert.deepEqual(states, [{status: "joining"}, failed]);
+    const lateStates = [];
+    const late = source.selectSubscriptionState(channel).subscribe({next: state => lateStates.push(state)});
+    t.after(() => late.unsubscribe());
+    assert.deepEqual(lateStates, [failed]);
+
+    const messages$ = source.select(channel, "message");
+    assert.equal(requests.length, 1);
+    const messageSubscription = messages$.subscribe({next: message => messages.push(message)});
     t.after(() => messageSubscription.unsubscribe());
     assert.equal(requests.length, 2);
+    assert.deepEqual(lateStates, [failed, {status: "joining"}]);
     requests.forEach(xhr => {
         assert.deepEqual(xhr.open.mock.calls[0].arguments, ["POST", endpoint, true]);
         assert.deepEqual(xhr.send.mock.calls[0].arguments, [
