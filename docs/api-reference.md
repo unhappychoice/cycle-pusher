@@ -92,20 +92,25 @@ selector for the affected channel, such as `select(channelName, eventName)`.
 | --- | --- |
 | `select(channelName, eventName)` | Data for the requested event. Presence member events are converted to `{id, info}`. |
 | `selectWithMetadata(channelName, eventName)` | `{data, metadata}` with `metadata.user_id` when Pusher supplies it. Encrypted channels emit empty metadata. |
-| `selectMembers(channelName)` | The current presence roster as an array of `{id, info}` members, updated as members join or leave. Emits `[]` on connection resets. |
+| `selectMembers(channelName)` | The current presence roster as an array of `{id, info}` members, updated as members join or leave. Emits `[]` when Pusher enters `connecting` or `disconnected`. |
 | `selectMemberAdded(channelName)` | The `{id, info}` member that joined. |
 | `selectMemberRemoved(channelName)` | The `{id, info}` member that left. |
 
 The three member selectors require a channel name beginning with `presence-`.
 
 `selectMembers(channelName)` emits the current roster for an already subscribed
-channel, or the first synchronized roster on subscription success. An active
-selector emits `[]` when the connection enters `connecting` or `disconnected`,
-even before the first subscription acknowledgement.
+channel, or the first synchronized roster on subscription success.
 
-To distinguish a reset from a synchronized empty roster, observe
-`selectSubscriptionState(channelName)` alongside the roster. Treat the roster
-as synchronized when the channel state is `ready`, regardless of its length.
+When the active transport closes, `selectChannelResets()` emits immediately and
+the subscription returns to `joining`. Existing roster listeners receive no new
+value at that point. During the reconnect delay, a new `selectMembers` listener
+also receives the previous roster if the SDK still marks the channel as subscribed.
+When Pusher enters `connecting` or `disconnected`, all active roster listeners
+receive `[]`, even if the first subscription acknowledgement is still pending.
+
+To hide stale members during the reconnect delay, observe
+`selectSubscriptionState(channelName)` alongside the roster and display members
+only while the status is `ready`. An empty roster while `ready` is synchronized.
 
 To isolate a component, use `@cycle/isolate` with a string scope. The driver's
 `isolateSource(source, scope)` and `isolateSink(sink, scope)` hooks both apply
@@ -114,10 +119,14 @@ the [same channel namespace](../README.md#isolation).
 ## Sending client events
 
 Return a stream of `{channelName, eventName, data}` payloads on the driver's
-sink. Start listening on the target channel to register it. The driver queues
-payloads until the connection and channel subscription are ready. Use a
-`client-` event name on an authorized private or presence channel with Client
-Events enabled.
+sink. Listen to a [receive selector](#receiving-events) or
+[`selectSubscriptionState(channelName)`](#subscription-state) to register the
+target channel. Listening only to `selectSendErrors(channelName)` leaves a new
+channel unregistered, so a valid `client-*` send fails with `channel-not-registered`.
+
+The driver queues payloads until the connection and channel subscription are
+ready. Use a `client-` event name on an authorized private or presence channel
+with Client Events enabled.
 
 An accepted send keeps the channel subscribed after its last receive listener
 stops. Call `releaseOutboundChannel(channelName)` when leaving a room to clear
@@ -128,9 +137,14 @@ you use with `select`. A later accepted send can retain the channel again.
 Sends to registered public channels are rejected before queueing and emit a
 `public-channel` error through `selectSendErrors(channelName)`.
 
-Use that selector to observe other failures for the channel, including authorization
-failures, subscription confirmation timeouts, connection failures, and overflow of
-the 1,000-event pending queue shared across channels. See
+Listen to `selectSendErrors(channelName)` before sending. While at least one
+send-error selector is active for the channel, a new listener immediately
+receives the most recent error, if any. The driver clears that error when the
+last send-error selector stops. It saves no errors reported while none are active.
+
+The stream also reports authorization failures, subscription confirmation
+timeouts, connection failures, and overflow of the 1,000-event pending queue
+shared across channels. See
 [Client events](../README.md#client-events) for the error reasons and queue behavior.
 
 The optional `onSendFailure` callback receives the payload and a `reason` of

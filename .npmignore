@@ -28,3 +28,7 @@ setup.sh
 tslint.json
 
 npm-debug.log
+
+# Documentation site tooling and output
+docs/.vitepress/
+docs/package*.json

@@ -36,6 +36,23 @@ tests use a mocked Pusher connection, so they need no Pusher account.
 The example type check uses the locally built package's public declarations.
 The example build checks that the browser bundle can be generated.
 
+## Publish the documentation
+
+Run `npm --prefix docs ci` and `npm --prefix docs run build` to check the
+VitePress site locally. The **Documentation** workflow builds the site even
+when GitHub Pages is disabled. It skips artifact upload and deployment until
+Pages is enabled.
+
+To publish for the first time after the workflow lands on `master`:
+
+1. Open **Settings → Pages** in the repository. Under **Build and deployment**,
+   set **Source** to **GitHub Actions**.
+2. Open **Actions → Documentation → Run workflow**, select `master`, and click
+   **Run workflow**. Open the URL in the successful **deploy** job to verify the site.
+
+Subsequent pushes to `master` that change `docs/` or `.github/workflows/docs.yml`
+publish the site automatically.
+
 ## Open a pull request
 
 Keep the change focused and use Conventional Commits for commit messages. Push
