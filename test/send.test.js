@@ -108,6 +108,19 @@ function succeed(channel) {
 
 const pendingCapacity = 1000;
 
+test("sends sequential events on a ready channel without creating pending queues", t => {
+    const {sink, source, socket, channel} = setup();
+    socket.connect();
+    succeed(channel);
+    const enqueue = t.mock.method(source.pending, "set");
+    const events = Array.from({length: 10}, (_, id) => ({...payload, data: {id}}));
+
+    events.forEach(event => sink.shamefullySendNext(event));
+
+    assert.deepEqual(channel.sent, events.map(event => [event.eventName, event.data]));
+    assert.equal(enqueue.mock.callCount(), 0);
+});
+
 [1, 2].forEach(channelCount => {
     test(`bounds a stalled send burst across ${channelCount} registered channel(s)`, t => {
         t.mock.timers.enable({apis: ["setTimeout"]});
