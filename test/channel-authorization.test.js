@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const attachMockTransport = require('./mock-transport.cjs');
 const { test } = require('node:test');
 const Pusher = require('pusher-js');
 const { MainPusherSource } = require('../dist/MainPusherSource');
@@ -17,6 +18,7 @@ test('replays a buffered authorization failure to a metadata selector before ret
         channelAuthorization: { customHandler: authorize },
     });
     pusher.connection.state = 'connected';
+    attachMockTransport(pusher.connection);
     pusher.connection.socket_id = '1.2';
     t.mock.method(pusher, 'send_event', () => true);
     const source = new MainPusherSource(pusher);
@@ -55,6 +57,7 @@ test('replays a buffered failure and retries when a fresh message selector start
         channelAuthorization: { customHandler: authorize },
     });
     pusher.connection.state = 'connected';
+    attachMockTransport(pusher.connection);
     pusher.connection.socket_id = '1.2';
     t.mock.method(pusher, 'send_event', () => true);
     const source = new MainPusherSource(pusher);
@@ -103,6 +106,7 @@ test('replays a buffered failure and retries when a fresh message selector start
             channelAuthorization: { customHandler: authorize },
         });
         pusher.connection.state = 'connected';
+        attachMockTransport(pusher.connection);
         pusher.connection.socket_id = '1.2';
         t.mock.method(pusher, 'send_event', () => true);
         const source = new MainPusherSource(pusher);
@@ -139,6 +143,7 @@ test('delivers a synchronous channel authorization failure exactly once', (t) =>
         channelAuthorization: { customHandler: authorize },
     });
     pusher.connection.state = 'connected';
+    attachMockTransport(pusher.connection);
     pusher.connection.socket_id = '1.2';
     source = new MainPusherSource(pusher);
     const sendErrors = [];

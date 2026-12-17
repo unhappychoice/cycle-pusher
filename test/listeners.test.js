@@ -45,6 +45,7 @@ class OfflinePusher extends Pusher {
     }
 
     changeState(state) {
+        if (state === "connected") attachMockTransport(this.connection);
         this.connection.state = state;
         this.connection.emit(state);
     }
@@ -352,6 +353,7 @@ test("sending to a cancelled channel leaves it eligible for cleanup", async t =>
     const pusher = connect.mock.calls[0].this;
     pusher.send_event = () => true;
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
     const channelName = "room";
     const receiver = listen(source.select(channelName, "message"));
     receiver.stop();
