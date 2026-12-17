@@ -307,16 +307,20 @@ export class MainPusherSource implements PusherSource {
         } else if (this.pendingSendCount >= MAX_PENDING_SENDS) {
             this.report({payload, reason: "queue-overflow"});
         } else {
-            const queued = this.pending.get(payload.channelName);
-            if (queued) queued.push(payload);
-            else this.pending.set(payload.channelName, new SendQueue(payload));
-            this.pendingSendCount++;
-            const receiver = this.getReceiver(payload.channelName, channel);
+            const receiver = this.getReceiver(channelName, channel);
             if (!receiver.unbindGlobal && !receiver.unbindOutbound) {
-                this.bindOutbound(payload.channelName, receiver);
+                this.bindOutbound(channelName, receiver);
             }
-            this.waitForSubscription(payload.channelName);
-            this.drain(channel, payload.channelName);
+            const queued = this.pending.get(channelName);
+            if (!queued && !this.draining.has(channelName) && this.canSend(channel)) {
+                this.sendImmediately(channel, payload);
+                return;
+            }
+            if (queued) queued.push(payload);
+            else this.pending.set(channelName, new SendQueue(payload));
+            this.pendingSendCount++;
+            this.waitForSubscription(channelName);
+            this.drain(channel, channelName);
         }
     }
 
@@ -567,6 +571,17 @@ export class MainPusherSource implements PusherSource {
                 this.remainingFailures = SEND_BATCH_SIZE;
                 this.flushFailures();
             }, 0);
+        }
+    }
+
+    private sendImmediately(channel: Channel, payload: PayloadInput): void {
+        const {channelName} = payload;
+        this.draining.add(channelName);
+        try {
+            this.trigger(channel, payload);
+        } finally {
+            this.releaseReceiveChannel(channelName);
+            this.continueDrain(channel, channelName);
         }
     }
 
