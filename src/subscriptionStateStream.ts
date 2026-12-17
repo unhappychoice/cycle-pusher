@@ -18,7 +18,7 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
         super(producer);
     }
 
-    public _add(listener: InternalListener<SubscriptionState>): void {
+    public override _add(listener: InternalListener<SubscriptionState>): void {
         this.replayed.delete(listener);
         const state = this.currentState();
         const version = this.version;
@@ -29,7 +29,7 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
         }
     }
 
-    public _n(state: SubscriptionState): void {
+    public override _n(state: SubscriptionState): void {
         const notification = {state, version: ++this.version};
         if (this.pending) {
             this.pending.push(notification);
@@ -51,7 +51,7 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
         }
     }
 
-    public _c(): void {
+    public override _c(): void {
         const listeners = this._ils.slice();
         if (this._d) listeners.unshift(this._dl);
         this._x();
@@ -67,7 +67,7 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
         if (errors.length) throw errors[0];
     }
 
-    public _x(): void {
+    public override _x(): void {
         if (this.pending) this.pending.length = 0;
         super._x();
     }
