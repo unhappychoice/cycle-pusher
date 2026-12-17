@@ -113,6 +113,7 @@ export const resolveChannelAuthorization = (options: Options) => {
 };
 
 export type ChannelAuthorization = {
+    cancelInitial(channel: Channel): boolean;
     cancelKeyRefresh(channel: Channel): void;
     dispose(): void;
 };
@@ -122,6 +123,7 @@ export const installAuthorization = (
     options: Options,
     transportOptions?: TransportOptions
 ): ChannelAuthorization => {
+    const initial = new WeakMap<Channel, () => void>();
     const cancelSignIn = installUserAuthentication(socket, options);
     const {channelAuthorizer} = socket.config;
     const signInWaiters = new WeakMap<Promise<unknown>, SignInWaiters>();
@@ -144,10 +146,11 @@ export const installAuthorization = (
         const transport = connection.connection;
         const group = pending.get(transport) ?? createPendingAuthorizations();
         const {cancellations, keyRefreshes, close} = group;
-        const channel = params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)
-            ? socket.channel(params.channelName)
-            : undefined;
-        const refreshChannel = channel && !channel.subscriptionPending ? channel : undefined;
+        const channel = socket.channel(params.channelName);
+        const refreshChannel =
+            channel && !channel.subscriptionPending && params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)
+                ? channel
+                : undefined;
         const existingRefresh = refreshChannel && keyRefreshes.get(refreshChannel);
         if (existingRefresh && existingRefresh.socketId === params.socketId) {
             if (existingRefresh.callbacks.length < MAX_REFRESH_WAITERS)
@@ -163,6 +166,7 @@ export const installAuthorization = (
         let batchTimer: ReturnType<typeof setTimeout> | undefined;
         const release = () => {
             if (!cancellations.delete(cancel)) return;
+            if (channel && initial.get(channel) === cancel) initial.delete(channel);
             clearTimeout(batchTimer);
             if (refreshChannel && keyRefreshes.get(refreshChannel) === refresh)
                 keyRefreshes.delete(refreshChannel);
@@ -234,6 +238,7 @@ export const installAuthorization = (
             }
         }, AUTHORIZATION_TIMEOUT_MS);
 
+        if (channel?.subscriptionPending) initial.set(channel, cancel);
         const refresh = refreshChannel ? {socketId: params.socketId, callbacks, cancel} : undefined;
         if (refreshChannel && refresh) keyRefreshes.set(refreshChannel, refresh);
         cancellations.add(cancel);
@@ -311,6 +316,12 @@ export const installAuthorization = (
     };
 
     return {
+        cancelInitial(channel) {
+            const cancel = initial.get(channel);
+            if (!cancel) return false;
+            cancel();
+            return true;
+        },
         cancelKeyRefresh(channel) {
             pending.forEach(({keyRefreshes}) => keyRefreshes.get(channel)?.cancel());
         },

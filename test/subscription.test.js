@@ -713,6 +713,70 @@ test("a late acknowledgement cleans up a subscription cancelled after its retry 
     assert.equal(connect.mock.callCount(), 1);
 });
 
+test("abandoning 32 stalled authorizations releases the channels without rotating the socket", (t) => {
+    mockTeardownTimers(t);
+    const requests = mockAuthorizationRequests(t);
+    const connect = t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const transport = completeHandshake(t, pusher.connection, "123.456");
+    const messages = t.mock.fn();
+    source.select("working", "message").addListener({next: messages});
+    transport.emit("message", {channel: "working", event: "pusher_internal:subscription_succeeded", data: {}});
+    const initialConnects = connect.mock.callCount();
+
+    Array.from({length: 32}, (_, index) => {
+        const name = `private-room-${index}`;
+        source.select(name, "message").subscribe({}).unsubscribe();
+        t.mock.timers.tick(0);
+        assert.equal(pusher.channel(name), undefined);
+        assert.equal(requests[index].abort.mock.callCount(), 1);
+    });
+    assert.equal(requests.length, 32);
+    assert.deepEqual(pusher.allChannels().map(({name}) => name), ["working"]);
+    assert.equal(transport.close.mock.callCount(), 0);
+    assert.equal(connect.mock.callCount(), initialConnects);
+    assert.equal(pusher.channel("working").subscribed, true);
+    transport.emit("message", {channel: "working", event: "message", data: "still connected"});
+    assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["still connected"]]);
+
+    const channel = "private-room-0";
+    source.select(channel, "pusher:subscription_error").addListener({next: assert.fail});
+    assert.equal(requests.length, 33);
+    finishAuthorization(requests[0], {auth: "obsolete"});
+    assert.equal(transport.send_event.mock.callCount(), 1);
+    finishAuthorization(requests[32], {auth: "replacement"});
+    assert.deepEqual(transport.send_event.mock.calls[1].arguments, [
+        "pusher:subscribe", {auth: "replacement", channel, channel_data: undefined}, undefined,
+    ]);
+});
+
+test("active listeners and queued sends each keep their initial authorization alive", (t) => {
+    mockTeardownTimers(t);
+    const requests = mockAuthorizationRequests(t);
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const sink = Stream.create();
+    const source = makePusherDriver("test-key", {cluster: "test"})(sink);
+    t.after(() => source.dispose());
+    const transport = completeHandshake(t, Pusher.instances.at(-1).connection, "123.456");
+    const channel = "private-room";
+    const first = source.select(channel, "message").subscribe({});
+    const second = source.select(channel, "other").subscribe({});
+    first.unsubscribe();
+    t.mock.timers.tick(0);
+    assert.equal(requests[0].abort.mock.callCount(), 0);
+
+    sink.shamefullySendNext({channelName: channel, eventName: "client-message", data: "queued"});
+    second.unsubscribe();
+    t.mock.timers.tick(0);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].abort.mock.callCount(), 0);
+    finishAuthorization(requests[0], {auth: "test"});
+    transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.deepEqual(transport.send_event.mock.calls[1].arguments, ["client-message", "queued", channel]);
+});
+
 for (const outcome of ["resume", "late acknowledgement", "churn"]) {
     test(`an abandoned acknowledgement timeout keeps the socket open (${outcome})`, (t) => {
         mockTeardownTimers(t);
@@ -1870,8 +1934,8 @@ test("releasing an encrypted channel aborts its refresh on each rejoin", (t) => 
     pending.addListener(listener);
     pending.removeListener(listener);
     t.mock.timers.tick(1);
-    assert.equal(requests[0].abort.mock.callCount(), 0);
-    assert.equal(pusher.channel(channel).subscriptionCancelled, true);
+    assert.equal(requests[0].abort.mock.callCount(), 1);
+    assert.equal(pusher.channel(channel), undefined);
 
     const released = Array.from({length: 3}, () => {
         const stream = join();
