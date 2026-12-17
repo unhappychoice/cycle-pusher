@@ -310,6 +310,32 @@ test("disposal during a state notification completes the remaining listeners wit
     assert.deepEqual(notifications, ["joining", "complete"]);
 });
 
+test("a throwing debug listener does not interrupt subscription state delivery or completion", t => {
+    const {pusher, source} = setup(t);
+    const stream = source.selectSubscriptionState("room");
+    const log = t.mock.method(console, "error", () => {});
+    const failure = new Error("Debug listener failed");
+    const complete = t.mock.fn();
+    const states = [];
+    stream.setDebugListener({
+        next: state => {
+            states.push(state);
+            if (state.status === "ready") throw failure;
+        },
+        complete
+    });
+    const listener = observe(stream);
+
+    confirm(pusher, "room");
+    source.dispose();
+
+    assert.deepEqual(states, [joining, ready]);
+    assert.deepEqual(listener.values, [joining, ready]);
+    assert.deepEqual(log.mock.calls.map(call => call.arguments), [["Pusher receive selector threw", failure]]);
+    assert.equal(complete.mock.callCount(), 1);
+    assert.equal(listener.complete.mock.callCount(), 1);
+});
+
 test("disposal completes later listeners on a shared state stream when a callback throws", t => {
     const {source} = setup(t);
     const stream = source.selectSubscriptionState("room");
