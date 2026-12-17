@@ -194,7 +194,10 @@ export const installAuthorization = (
         };
         const deliver: AuthorizationCallback = (error, data) => {
             const isCurrentSocket = () =>
-                connection.state === "connected" && connection.socket_id === params.socketId;
+                Boolean(transport) &&
+                connection.connection === transport &&
+                connection.state === "connected" &&
+                connection.socket_id === params.socketId;
             if (!refreshChannel) {
                 if (isCurrentSocket()) callbacks[0]!(error, data);
                 return;
@@ -204,7 +207,6 @@ export const installAuthorization = (
             const isCurrent = () =>
                 cancellations.has(cancel) &&
                 isCurrentSocket() &&
-                connection.connection === transport &&
                 socket.channel(params.channelName) === refreshChannel;
             const drain = () => {
                 const count = Math.min(remaining, REFRESH_BATCH_SIZE);
