@@ -165,6 +165,7 @@ test("authorization failure is replayed with its original cause and a receive se
     const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
     const name = "private-room";
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
     const errors = [];
     const first = observe(source.selectSubscriptionState(name));
     source.select(name, "pusher:subscription_error").addListener({next: error => errors.push(error)});
@@ -187,6 +188,7 @@ test("a successful retry releases replay records for earlier authorization failu
     const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
     const name = "private-room";
     pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
     const stream = source.selectSubscriptionState(name);
     stream.addListener({});
 
@@ -339,6 +341,7 @@ test("disposing during a retry state notification prevents authorization", t => 
     const authorize = t.mock.fn((_, callback) => callback(new Error("Denied"), null));
     const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
     const name = "private-room";
+    attachMockTransport(pusher.connection);
     pusher.connection.updateState("connected", {socket_id: "123.456"});
     const stream = source.selectSubscriptionState(name);
     const initial = observe(stream);
