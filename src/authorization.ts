@@ -38,8 +38,11 @@ const installUserAuthentication = (socket: Pusher, options: Options): (() => voi
         const {socketId} = params;
         let request: AuthorizationRequest | undefined;
         let cancelled = false;
+        const isCurrent = () =>
+            transport && connection.connection === transport && connection.socket_id === socketId;
         const release = () => {
             cancelPending = undefined;
+            clearTimeout(timer);
             transport?.unbind("closed", cancel);
         };
         const cancel = () => {
@@ -48,13 +51,20 @@ const installUserAuthentication = (socket: Pusher, options: Options): (() => voi
             release();
             request?.abort();
         };
+        const timer = setTimeout(() => {
+            if (cancelPending !== cancel) return;
+            try {
+                cancel();
+            } finally {
+                if (isCurrent()) callback(new Error("User authentication timed out"), null);
+            }
+        }, AUTHORIZATION_TIMEOUT_MS);
         cancelPending = cancel;
         transport?.bind("closed", cancel);
         const onResult: Parameters<typeof socket.config.userAuthenticator>[1] = (error, data) => {
             if (cancelPending !== cancel) return;
             release();
-            if (!transport || connection.connection !== transport || connection.socket_id !== socketId)
-                return;
+            if (!isCurrent()) return;
             if (error) return callback(sanitizeAjaxError(error, "User authentication"), data);
             if (typeof data?.auth !== "string" || typeof data.user_data !== "string") {
                 return callback(new Error("Invalid user authentication response"), null);
