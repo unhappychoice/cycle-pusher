@@ -210,6 +210,28 @@ test("source disposal stops channel resets after a same-turn unsubscribe", t => 
     assert.equal(complete.mock.callCount(), 1);
 });
 
+for (const [name, select] of [
+    ["select", source => source.select("room", "message")],
+    ["selectMembers", source => source.selectMembers("presence-room")],
+    ["selectSendErrors", source => source.selectSendErrors("private-room")],
+]) {
+    test(`disposal completes ${name} after a same-turn unsubscribe`, t => {
+        const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+        const subscribe = t.mock.method(FakePusher.instances.at(-1), "subscribe");
+        const stream = select(source);
+        stream.subscribe({}).unsubscribe();
+        const subscriptions = subscribe.mock.callCount();
+        source.dispose();
+
+        const next = t.mock.fn();
+        const complete = t.mock.fn();
+        stream.subscribe({next, complete});
+        assert.equal(next.mock.callCount(), 0);
+        assert.equal(complete.mock.callCount(), 1);
+        assert.equal(subscribe.mock.callCount(), subscriptions);
+    });
+}
+
 test("source disposal completes connection state and removes its binding immediately", () => {
     for (const unsubscribeFirst of [false, true]) {
         const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());

@@ -413,7 +413,13 @@ export class MainPusherSource implements PusherSource {
                 stream.shamefullySendComplete();
             })
         );
-        listeners.forEach(listener => complete(() => listener.complete()));
+        listeners.forEach(listener =>
+            complete(() => {
+                // xstream passes the stream itself to producer.start. Cancel its deferred stop too.
+                if (listener instanceof Stream) listener.addListener({});
+                listener.complete();
+            })
+        );
         if (errors.length) throw errors[0];
     }
 
