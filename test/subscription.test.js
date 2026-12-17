@@ -1049,6 +1049,7 @@ test("AJAX sign-in setup failure settles sign-in and leaves public subscriptions
 });
 
 test("default AJAX sign-in sends the authentication response to Pusher", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
     const {pusher, requests, sendEvent} = setupAjaxSignin(t);
     const errors = t.mock.fn();
     pusher.user.bind("pusher:signin_error", errors);
@@ -1059,6 +1060,8 @@ test("default AJAX sign-in sends the authentication response to Pusher", t => {
     assert.deepEqual(requests[0].send.mock.calls[0].arguments, ["socket_id=123.456"]);
     const data = {auth: "signin", user_data: JSON.stringify({id: "alice"})};
     finishAuthorization(requests[0], data);
+    t.mock.timers.tick(10_000);
+    assert.equal(requests[0].abort.mock.callCount(), 0);
     assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [["pusher:signin", data]]);
     assert.equal(errors.mock.callCount(), 0);
 });
@@ -1111,6 +1114,31 @@ for (const destination of ["custom logger", "console"]) {
     });
 }
 
+test("stalled AJAX sign-in times out once on an open connection and ignores late success", async t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {pusher, requests, sendEvent} = setupAjaxSignin(t);
+    const errors = [];
+    pusher.user.bind("pusher:signin_error", error => errors.push(error));
+    pusher.signin();
+    const settled = t.mock.fn();
+    void pusher.user.signinDonePromise.then(settled);
+    const [request] = requests;
+
+    t.mock.timers.tick(9_999);
+    assert.equal(request.abort.mock.callCount(), 0);
+    assert.deepEqual(errors, []);
+    t.mock.timers.tick(1);
+    await nextTurn();
+    assert.equal(pusher.connection.state, "connected");
+    assert.equal(settled.mock.callCount(), 1);
+    assert.equal(request.abort.mock.callCount(), 1);
+    assert.deepEqual(errors, [{type: "AuthError", error: "User authentication timed out"}]);
+
+    finishAuthorization(request, {auth: "late", user_data: JSON.stringify({id: "alice"})});
+    assert.equal(sendEvent.mock.callCount(), 0);
+    assert.equal(errors.length, 1);
+});
+
 test("reconnecting aborts each stalled AJAX sign-in once and disposal aborts the last one", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const {source, pusher, requests, sendEvent} = setupAjaxSignin(t);
@@ -1130,6 +1158,7 @@ test("reconnecting aborts each stalled AJAX sign-in once and disposal aborts the
     }
 
     source.dispose();
+    t.mock.timers.tick(10_000);
     assert.deepEqual(requests.map(xhr => xhr.abort.mock.callCount()), [1, 1, 1, 1]);
     assert.equal(errors.mock.callCount(), 0);
     assert.equal(sendEvent.mock.callCount(), 0);
