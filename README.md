@@ -314,7 +314,7 @@ connection failures. Each failure contains the outgoing `payload` and a `reason`
 
 ```typescript
 const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
-    console.error(`Could not send ${payload.eventName} to ${payload.channelName}: ${reason}`);
+    console.error(`Could not send to ${payload.channelName}: ${reason}`, payload.eventName);
 });
 ```
 
