@@ -114,10 +114,14 @@ the [same channel namespace](../README.md#isolation).
 ## Sending client events
 
 Return a stream of `{channelName, eventName, data}` payloads on the driver's
-sink. Start listening on the target channel to register it. The driver queues
-payloads until the connection and channel subscription are ready. Use a
-`client-` event name on an authorized private or presence channel with Client
-Events enabled.
+sink. Listen to a [receive selector](#receiving-events) or
+[`selectSubscriptionState(channelName)`](#subscription-state) to register the
+target channel. Listening only to `selectSendErrors(channelName)` leaves a new
+channel unregistered, so a valid `client-*` send fails with `channel-not-registered`.
+
+The driver queues payloads until the connection and channel subscription are
+ready. Use a `client-` event name on an authorized private or presence channel
+with Client Events enabled.
 
 An accepted send keeps the channel subscribed after its last receive listener
 stops. Call `releaseOutboundChannel(channelName)` when leaving a room to clear
@@ -128,9 +132,14 @@ you use with `select`. A later accepted send can retain the channel again.
 Sends to registered public channels are rejected before queueing and emit a
 `public-channel` error through `selectSendErrors(channelName)`.
 
-Use that selector to observe other failures for the channel, including authorization
-failures, subscription confirmation timeouts, connection failures, and overflow of
-the 1,000-event pending queue shared across channels. See
+Listen to `selectSendErrors(channelName)` before sending. While at least one
+send-error selector is active for the channel, a new listener immediately
+receives the most recent error, if any. The driver clears that error when the
+last send-error selector stops. It saves no errors reported while none are active.
+
+The stream also reports authorization failures, subscription confirmation
+timeouts, connection failures, and overflow of the 1,000-event pending queue
+shared across channels. See
 [Client events](../README.md#client-events) for the error reasons and queue behavior.
 
 The optional `onSendFailure` callback receives the payload and a `reason` of
