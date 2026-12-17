@@ -249,14 +249,19 @@ test("presence selectors forward errors while copying nested member info", () =>
     assert.deepEqual(errors, [[failure], [failure]]);
 });
 
-test("presence selectors forward shared roster conversion errors to all active subscribers", () => {
+test("presence selectors forward shared roster conversion errors even if an error handler throws", t => {
+    const report = t.mock.method(console, "error", () => {});
+    const handlerFailure = new Error("Error handler failed");
     const failure = new Error("Roster unavailable");
     const channel = presenceChannel({});
     const source = sourceFor({"presence-room": channel});
     const errors = [[], []];
 
-    errors.forEach(received => source.selectMembers("presence-room").addListener({
-        error: error => received.push(error)
+    errors.forEach((received, index) => source.selectMembers("presence-room").addListener({
+        error: error => {
+            received.push(error);
+            if (index === 0) throw handlerFailure;
+        }
     }));
     Object.defineProperty(channel.members, "members", {
         get() {
@@ -266,6 +271,10 @@ test("presence selectors forward shared roster conversion errors to all active s
 
     channel.emit(MEMBER_ADDED);
     errors.forEach(received => assert.equal(received[0], failure));
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", handlerFailure]
+    ]);
+    assert.equal(source.channelState.memberStreams.size, 0);
 });
 
 test("a presence selector forwards synchronous errors while reading the initial roster", () => {

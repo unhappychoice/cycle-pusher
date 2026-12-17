@@ -65,7 +65,6 @@ export class MainPusherSource implements PusherSource {
         },
         _stop: () => {}
     });
-    private readonly rosterResets$ = Stream.create<void>();
     private disposed = false;
     private acknowledgements = new SubscriptionAcknowledgements(
         (channel, reconnect) => this.recoverSubscription(channel, reconnect),
@@ -94,7 +93,10 @@ export class MainPusherSource implements PusherSource {
                 this.removeCancelledChannels();
                 this.failedSubscriptions.clear();
                 this.resetSubscriptionStates();
-                this.rosterResets$.shamefullySendNext(undefined);
+                [...this.channelState.memberStreams.values()].forEach(roster => {
+                    roster.entries = undefined;
+                    this.dispatch(roster, []);
+                });
                 this.channelResets$.shamefullySendNext(undefined);
             });
         });
@@ -135,7 +137,7 @@ export class MainPusherSource implements PusherSource {
         this.failedSubscriptions.clear();
         const {receivers, memberStreams, outboundChannels, cancelledChannels} = this.channelState;
         const listeners = new Set<Listener<any>>();
-        memberStreams.forEach(roster => roster.selectors.forEach(listener => listeners.add(listener)));
+        memberStreams.forEach(roster => roster.active.forEach(listener => listeners.add(listener)));
         receivers.forEach(receiver => {
             receiver.unbindGlobal?.();
             receiver.unbindOutbound?.();
@@ -262,22 +264,12 @@ export class MainPusherSource implements PusherSource {
             start: listener => {
                 if (this.disposed) return listener.complete();
                 const errors = this.channelSendErrors(channelName);
-                const observer = {
-                    next: (error: SendError) => {
-                        try {
-                            listener.next({...error, payload: {...error.payload}});
-                        } catch (cause) {
-                            console.error("Pusher send error listener threw", cause);
-                        }
-                    }
-                };
                 errors.selectors.add(listener);
                 detach = () => {
                     errors.selectors.delete(listener);
                     if (errors.selectors.size === 0) this.sendErrors.delete(channelName);
-                    errors.stream.removeListener(observer);
                 };
-                errors.stream.addListener(observer);
+                if (errors.latest) this.notifySendError(listener, errors.latest);
             },
             stop: () => {
                 const remove = detach;
@@ -352,13 +344,16 @@ export class MainPusherSource implements PusherSource {
                     },
                     complete: () => listener.complete()
                 };
-                roster.selectors.add(listener);
+                roster.active.add(rosterListener);
+                roster.snapshot = undefined;
                 detach = () => {
-                    roster.selectors.delete(listener);
-                    if (roster.selectors.size === 0) this.channelState.memberStreams.delete(channelName);
-                    roster.stream.removeListener(rosterListener);
+                    roster.active.delete(rosterListener);
+                    roster.snapshot = undefined;
+                    if (roster.active.size > 0) return;
+                    this.channelState.memberStreams.delete(channelName);
+                    roster.subscription?.unsubscribe();
                 };
-                roster.stream.addListener(rosterListener);
+                if (roster.active.size === 1) this.watchRoster(roster);
                 if (emitted || this.disposed) return;
                 if (this.subscribe(channelName, listener) && !emitted) {
                     this.emitInitialMembers(channelName, roster, rosterListener);
@@ -483,14 +478,25 @@ export class MainPusherSource implements PusherSource {
     }
 
     private emitSendError(error: SendError): void {
-        this.sendErrors.get(error.payload.channelName)?.stream.shamefullySendNext(error);
+        const errors = this.sendErrors.get(error.payload.channelName);
+        if (!errors) return;
+        errors.latest = error;
+        [...errors.selectors].forEach(listener => this.notifySendError(listener, error));
+    }
+
+    private notifySendError(listener: Listener<SendError>, error: SendError): void {
+        if (this.disposed) return;
+        try {
+            listener.next({...error, payload: {...error.payload}});
+        } catch (cause) {
+            console.error("Pusher send error listener threw", cause);
+        }
     }
 
     private channelSendErrors(channelName: string): SendErrorStream {
         const existing = this.sendErrors.get(channelName);
         if (existing) return existing;
         const errors = {
-            stream: Stream.createWithMemory<SendError>(),
             selectors: new Set<Listener<SendError>>()
         };
         this.sendErrors.set(channelName, errors);
@@ -741,18 +747,24 @@ export class MainPusherSource implements PusherSource {
             .filter(channel => channel.subscribed)
             .map(channel => (roster.entries ??= readMemberEntries(channel.members)));
 
-        const roster: MemberStream = {
-            stream: Stream.merge(
-                this.rosterResets$.map((): Member[] => {
-                    roster.entries = undefined;
-                    return [];
-                }),
-                changes$
-            ),
-            selectors: new Set()
-        };
+        const roster: MemberStream = {stream: changes$, active: new Set()};
         memberStreams.set(channelName, roster);
         return roster;
+    }
+
+    private watchRoster(roster: MemberStream): void {
+        roster.subscription = roster.stream.subscribe({
+            next: members => this.dispatch(roster, members),
+            error: error => {
+                [...roster.active].forEach(observer => {
+                    try {
+                        observer.error(error);
+                    } catch (cause) {
+                        console.error("Pusher receive selector threw", cause);
+                    }
+                });
+            }
+        });
     }
 
     private requireChannelName(channelName: string): void {
@@ -1170,13 +1182,13 @@ interface ChannelState {
 }
 
 interface SendErrorStream {
-    stream: MemoryStream<SendError>;
+    latest?: SendError;
     selectors: Set<Listener<SendError>>;
 }
 
-interface MemberStream {
+interface MemberStream extends EventListeners<Member[]> {
     stream: Stream<Member[]>;
-    selectors: Set<Listener<Member[]>>;
+    subscription?: Subscription;
     entries?: Member[] | undefined;
 }
 
