@@ -41,14 +41,12 @@ export class MainPusherSource implements PusherSource {
     private connectionState$: MemoryStream<ConnectionState>;
     private pending = new Map<string, SendQueue<PayloadInput>>();
     private pendingSendCount = 0;
-    private failedQueues = new SendQueue<FailedQueue>();
-    private remainingFailures = SEND_BATCH_SIZE;
-    private failureTimer: ReturnType<typeof setTimeout> | undefined;
     private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private draining = new Set<string>();
     private sendErrors = new Map<string, SendErrorStream>();
     private reportingSendError = false;
     private deferredSendErrors = new SendQueue<SendNotification>();
+    private remainingFailures = SEND_BATCH_SIZE;
     private sendErrorFlushTimer: ReturnType<typeof setTimeout> | undefined;
     private connectionUnbind = new Set<() => void>();
     private sinkSubscription?: Subscription;
@@ -127,9 +125,6 @@ export class MainPusherSource implements PusherSource {
         this.connectionUnbind.clear();
         this.acknowledgements.reset();
         this.clearSubscriptionTimers();
-        clearTimeout(this.failureTimer);
-        this.failureTimer = undefined;
-        this.failedQueues.clear();
         this.pending.clear();
         this.pendingSendCount = 0;
         const {receivers, memberStreams, outboundChannels, cancelledChannels} = this.channelState;
@@ -451,9 +446,7 @@ export class MainPusherSource implements PusherSource {
     private report(error: SendNotification): void {
         if (this.disposed) return;
         if (this.reportingSendError) {
-            if (this.deferredSendErrors.length >= MAX_DEFERRED_SEND_ERRORS) return;
-            this.deferredSendErrors.push(error);
-            this.sendErrorFlushTimer ??= setTimeout(() => this.flushSendErrors(), 0);
+            this.deferSendError(error);
             return;
         }
 
@@ -471,17 +464,38 @@ export class MainPusherSource implements PusherSource {
         }
     }
 
+    private deferSendError(error: SendNotification): boolean {
+        if (this.deferredSendErrors.length >= MAX_DEFERRED_SEND_ERRORS) return false;
+        this.deferredSendErrors.push(error);
+        // Notifications raised by a listener must wait for the next turn.
+        if (this.reportingSendError) {
+            this.remainingFailures = 0;
+            this.scheduleSendErrorFlush();
+        }
+        return true;
+    }
+
     private flushSendErrors(): void {
         const queue = this.deferredSendErrors;
-        // Failures added during notification must wait for a later turn.
-        const batchSize = Math.min(queue.length, SEND_BATCH_SIZE);
+        if (!queue.length || this.reportingSendError) return;
+        const batchSize = Math.min(queue.length, this.remainingFailures);
+        this.remainingFailures -= batchSize;
         try {
             for (let index = 0; index < batchSize && queue.length; index++) {
                 this.report(queue.dequeue());
             }
         } finally {
-            this.sendErrorFlushTimer = queue.length ? setTimeout(() => this.flushSendErrors(), 0) : undefined;
+            if (!this.disposed) this.scheduleSendErrorFlush();
         }
+    }
+
+    private scheduleSendErrorFlush(): void {
+        // Even a partial batch shares its remaining budget with later failures this turn.
+        this.sendErrorFlushTimer ??= setTimeout(() => {
+            this.sendErrorFlushTimer = undefined;
+            this.remainingFailures = SEND_BATCH_SIZE;
+            this.flushSendErrors();
+        }, 0);
     }
 
     private emitSendError(error: SendError): void {
@@ -546,34 +560,16 @@ export class MainPusherSource implements PusherSource {
         this.pendingSendCount = 0;
         pending.forEach(queue => this.enqueueFailures(queue, "connection-unavailable", state));
         pending.forEach((_queue, channelName) => this.releaseReceiveChannel(channelName));
-        this.flushFailures();
+        this.flushSendErrors();
     }
 
     private enqueueFailures(
         queue: SendQueue<PayloadInput>,
-        reason: FailedQueue["reason"],
+        reason: "connection-unavailable" | "subscription-error",
         cause: unknown
     ): void {
-        if (queue.length) this.failedQueues.push({queue, reason, cause});
-    }
-
-    private flushFailures(): void {
-        if (!this.failedQueues.length) return;
-        if (this.reportingSendError) this.remainingFailures = 0;
-        while (this.remainingFailures > 0 && this.failedQueues.length) {
-            this.remainingFailures--;
-            const {queue, reason, cause} = this.failedQueues.peek();
-            const payload = queue.dequeue();
-            if (!queue.length) this.failedQueues.dequeue();
-            this.report({payload, reason, cause});
-        }
-        // Even a partial batch shares its remaining budget with later failures this turn.
-        if (!this.disposed) {
-            this.failureTimer ??= setTimeout(() => {
-                this.failureTimer = undefined;
-                this.remainingFailures = SEND_BATCH_SIZE;
-                this.flushFailures();
-            }, 0);
+        while (queue.length) {
+            if (!this.deferSendError({payload: queue.dequeue(), reason, cause})) break;
         }
     }
 
@@ -642,7 +638,7 @@ export class MainPusherSource implements PusherSource {
         if (queued) this.enqueueFailures(queued, "subscription-error", cause);
         notify?.();
         this.releaseReceiveChannel(channelName);
-        this.flushFailures();
+        this.flushSendErrors();
     }
 
     private createSendFailure({payload, reason, cause}: SendError): SendFailure | undefined {
@@ -1177,16 +1173,6 @@ class SendQueue<T> {
         this.entries.clear();
         this.head = this.tail = 0;
     }
-
-    peek(): T {
-        return this.entries.get(this.head)!;
-    }
-}
-
-interface FailedQueue {
-    queue: SendQueue<PayloadInput>;
-    reason: "connection-unavailable" | "subscription-error";
-    cause: unknown;
 }
 
 interface ChannelState {
