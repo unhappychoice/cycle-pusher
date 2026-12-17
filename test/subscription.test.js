@@ -2043,6 +2043,35 @@ test("a late custom authorization result cannot subscribe a channel during its r
     assert.deepEqual(errors, [timeout]);
 });
 
+test("a late error listener retries a synchronous failure during automatic subscription", (t) => {
+    const channelName = "private-chat";
+    const customHandler = t.mock.fn((_, callback) => callback(new Error("Automatic attempt failed"), null));
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    source.select(channelName, "message").addListener({next: assert.fail});
+    assert.equal(customHandler.mock.callCount(), 0);
+
+    completeHandshake(t, Pusher.instances.at(-1).connection, "123.456");
+    assert.equal(customHandler.mock.callCount(), 1);
+    const states = [];
+    source.selectSubscriptionState(channelName).addListener({next: state => states.push(state)});
+    assert.deepEqual(states, [{
+        status: "failed",
+        cause: {type: "AuthError", error: "Automatic attempt failed"},
+    }]);
+    assert.equal(customHandler.mock.callCount(), 1);
+
+    customHandler.mock.mockImplementation((_, callback) => callback(new Error("Retry failed"), null));
+    const errors = [];
+    source.select(channelName, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+    assert.equal(customHandler.mock.callCount(), 2);
+    assert.deepEqual(errors, [{type: "AuthError", error: "Retry failed"}]);
+});
+
 test("a synchronous authorization throw during connection fails queued sends before a retry", (t) => {
     const channelName = "private-chat";
     const failure = new Error("Custom authorization failed");
