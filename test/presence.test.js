@@ -249,14 +249,19 @@ test("presence selectors forward errors while copying nested member info", () =>
     assert.deepEqual(errors, [[failure], [failure]]);
 });
 
-test("presence selectors forward shared roster conversion errors to all active subscribers", () => {
+test("presence selectors forward shared roster conversion errors even if an error handler throws", t => {
+    const report = t.mock.method(console, "error", () => {});
+    const handlerFailure = new Error("Error handler failed");
     const failure = new Error("Roster unavailable");
     const channel = presenceChannel({});
     const source = sourceFor({"presence-room": channel});
     const errors = [[], []];
 
-    errors.forEach(received => source.selectMembers("presence-room").addListener({
-        error: error => received.push(error)
+    errors.forEach((received, index) => source.selectMembers("presence-room").addListener({
+        error: error => {
+            received.push(error);
+            if (index === 0) throw handlerFailure;
+        }
     }));
     Object.defineProperty(channel.members, "members", {
         get() {
@@ -266,6 +271,10 @@ test("presence selectors forward shared roster conversion errors to all active s
 
     channel.emit(MEMBER_ADDED);
     errors.forEach(received => assert.equal(received[0], failure));
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", handlerFailure]
+    ]);
+    assert.equal(source.channelState.memberStreams.size, 0);
 });
 
 test("a presence selector forwards synchronous errors while reading the initial roster", () => {
@@ -435,11 +444,12 @@ test("a presence selector replays its latest roster to a later listener", () => 
         assert.deepEqual(subscription.values, [{status: "ready"}, {status: "joining"}]);
     });
 
-    test(`selectMembers invalidates the roster when Pusher emits ${state}`, () => {
+    test(`selectMembers retains the roster after transport closure until Pusher emits ${state}`, () => {
         const alice = {id: "alice", info: {name: "Alice"}};
         const bob = {id: "bob", info: {name: "Bob"}};
         const connection = createConnection();
         connection.state = "connected";
+        connection.connection = createConnection();
         let emit;
         const channel = {
             subscribed: true,
@@ -459,12 +469,22 @@ test("a presence selector replays its latest roster to a later listener", () => 
             channel: () => channel,
         });
         const members$ = source.selectMembers("presence-room");
-        const independent = observe(source.selectMembers("presence-room"));
+        const resets = observe(source.selectChannelResets());
+        const subscription = observe(source.selectSubscriptionState("presence-room"));
         const first = [];
         const second = [];
 
         members$.addListener({next: roster => first.push(roster)});
         assert.deepEqual(first, [[alice]]);
+
+        const transport = connection.connection;
+        connection.connection = null;
+        transport.emit("closed");
+        assert.deepEqual(resets.values, [undefined]);
+        assert.deepEqual(subscription.values, [{status: "ready"}, {status: "joining"}]);
+        assert.deepEqual(first, [[alice]]);
+        const independent = observe(source.selectMembers("presence-room"));
+        assert.deepEqual(independent.values, [[alice]]);
 
         const states = [];
         let waiting;

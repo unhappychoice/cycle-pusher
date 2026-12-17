@@ -10,7 +10,7 @@ export class ConnectionStateStream extends MemoryStream<ConnectionState> {
         this.replayedDuringReset = new WeakSet();
     }
 
-    public _add(listener: InternalListener<ConnectionState>): void {
+    public override _add(listener: InternalListener<ConnectionState>): void {
         // Starting the producer can synchronously publish the initial state.
         const replay = this.latest;
         Stream.prototype._add.call(this, listener);
@@ -20,7 +20,7 @@ export class ConnectionStateStream extends MemoryStream<ConnectionState> {
         }
     }
 
-    public _n(state: ConnectionState): void {
+    public override _n(state: ConnectionState): void {
         const replayed = state === this.latest ? this.replayedDuringReset : undefined;
         this.replayedDuringReset = undefined;
         this.latest = state;
@@ -29,13 +29,13 @@ export class ConnectionStateStream extends MemoryStream<ConnectionState> {
         listeners.forEach(listener => this.notify(listener, state));
     }
 
-    public _stopNow(): void {
+    public override _stopNow(): void {
         this.latest = undefined;
         this.replayedDuringReset = undefined;
         super._stopNow();
     }
 
-    public _x(): void {
+    public override _x(): void {
         this.latest = undefined;
         this.replayedDuringReset = undefined;
         super._x();
@@ -51,7 +51,7 @@ export class ConnectionStateStream extends MemoryStream<ConnectionState> {
 }
 
 export class ChannelResetStream extends Stream<void> {
-    public _n(): void {
+    public override _n(): void {
         const listeners = this._ils.slice();
         if (this._d) listeners.unshift(this._dl);
         listeners.forEach(listener => {
