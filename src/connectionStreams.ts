@@ -1,39 +1,10 @@
-import {InternalListener, MemoryStream, Stream} from "xstream";
+import {InternalProducer, Stream} from "xstream";
 import {ConnectionState} from "./interfaces";
+import {StateStream} from "./stateStream";
 
-export class ConnectionStateStream extends MemoryStream<ConnectionState> {
-    private latest: ConnectionState | undefined;
-
-    public override _add(listener: InternalListener<ConnectionState>): void {
-        // Starting the producer can synchronously publish the initial state.
-        const replay = this.latest;
-        Stream.prototype._add.call(this, listener);
-        if (replay !== undefined) this.notify(listener, replay);
-    }
-
-    public override _n(state: ConnectionState): void {
-        this.latest = state;
-        const listeners = this._ils.slice();
-        if (this._d) this.notify(this._dl, state);
-        listeners.forEach(listener => this.notify(listener, state));
-    }
-
-    public override _stopNow(): void {
-        this.latest = undefined;
-        super._stopNow();
-    }
-
-    public override _x(): void {
-        this.latest = undefined;
-        super._x();
-    }
-
-    private notify(listener: InternalListener<ConnectionState>, state: ConnectionState): void {
-        try {
-            listener._n(state);
-        } catch (error) {
-            console.error("Pusher connection state listener threw", error);
-        }
+export class ConnectionStateStream extends StateStream<ConnectionState> {
+    constructor(producer: InternalProducer<ConnectionState>) {
+        super(producer, "Pusher connection state listener threw");
     }
 }
 
