@@ -142,6 +142,32 @@ test("channel resets reach later observers when an earlier observer throws", t =
     assert.deepEqual(next.mock.calls.map(call => call.arguments), [[undefined], [undefined]]);
 });
 
+test("disposing during a connection transition stops delivery after completion", t => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    t.after(() => source.dispose());
+    const state$ = source.connectionState();
+    const events = [];
+    state$.addListener({next: state => {
+        if (state === "connecting") source.dispose();
+    }});
+    state$.addListener({next: state => events.push(state), complete: () => events.push("complete")});
+
+    FakePusher.instances.at(-1).connectionEvents.emit("connecting");
+    assert.deepEqual(events, ["connected", "complete"]);
+});
+
+test("disposing during a channel reset stops delivery after completion", t => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    t.after(() => source.dispose());
+    const resets$ = source.selectChannelResets();
+    const events = [];
+    resets$.addListener({next: () => source.dispose()});
+    resets$.addListener({next: () => events.push("reset"), complete: () => events.push("complete")});
+
+    FakePusher.instances.at(-1).connectionEvents.emit("connecting");
+    assert.deepEqual(events, ["complete"]);
+});
+
 test("throwing debug listeners do not interrupt connection state or channel reset delivery", t => {
     const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
     t.after(() => source.dispose());
