@@ -4,7 +4,9 @@ const {mkdtempSync, readFileSync, rmSync, writeFileSync} = require("node:fs");
 const {join} = require("node:path");
 const {test} = require("node:test");
 const {runInNewContext} = require("node:vm");
+const Pusher = require("pusher-js");
 const Stream = require("xstream").default;
+const {makePusherDriver} = require("../dist");
 
 const root = join(__dirname, "..");
 const readme = readFileSync(join(root, "README.md"), "utf8");
@@ -15,6 +17,23 @@ function snippet(heading) {
     assert.ok(code, `Missing TypeScript snippet under "${heading}"`);
     return code[1];
 }
+
+test("README send failures log the channel and reason for missing and non-string event names", t => {
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const report = t.mock.method(console, "error", () => {});
+    const driver = runInNewContext(`${snippet("### Send failures")}\ndriver`, {
+        makePusherDriver, app_key: "test", config: {cluster: "mt1"}, console
+    });
+    const sink = Stream.create();
+    const source = driver(sink);
+    t.after(() => source.dispose());
+
+    const names = [{}, {eventName: Symbol("message")}, {eventName: 42}];
+    names.forEach(name => sink.shamefullySendNext({channelName: "private-room", data: {}, ...name}));
+    assert.deepEqual(report.mock.calls.map(call => [...call.arguments]), names.map(({eventName}) => [
+        "Could not send to private-room: invalid-event-name", eventName
+    ]));
+});
 
 test("README declarations and usage match the built package", async t => {
     const directory = mkdtempSync(join(root, "node_modules", ".readme-test-"));

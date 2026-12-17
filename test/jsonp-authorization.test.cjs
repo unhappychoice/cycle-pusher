@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
-const {before, test} = require("node:test");
 const attachMockTransport = require("./mock-transport.cjs");
+const {before, test} = require("node:test");
 const Stream = require("xstream").default;
 
 const endpoint = "/test/channel-auth";
@@ -200,8 +200,8 @@ function connect(t, legacy = false, authorizationOverrides = {}, userAuthenticat
     t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
     pusher.connection.state = "connected";
-    pusher.connection.socket_id = socketId;
     attachMockTransport(pusher.connection);
+    pusher.connection.socket_id = socketId;
     return {source, pusher, sendEvent: t.mock.method(pusher, "send_event", () => true)};
 }
 

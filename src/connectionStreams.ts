@@ -4,26 +4,26 @@ import {ConnectionState} from "./interfaces";
 export class ConnectionStateStream extends MemoryStream<ConnectionState> {
     private latest: ConnectionState | undefined;
 
-    public _add(listener: InternalListener<ConnectionState>): void {
+    public override _add(listener: InternalListener<ConnectionState>): void {
         // Starting the producer can synchronously publish the initial state.
         const replay = this.latest;
         Stream.prototype._add.call(this, listener);
         if (replay !== undefined) this.notify(listener, replay);
     }
 
-    public _n(state: ConnectionState): void {
+    public override _n(state: ConnectionState): void {
         this.latest = state;
         const listeners = this._ils.slice();
         if (this._d) this.notify(this._dl, state);
         listeners.forEach(listener => this.notify(listener, state));
     }
 
-    public _stopNow(): void {
+    public override _stopNow(): void {
         this.latest = undefined;
         super._stopNow();
     }
 
-    public _x(): void {
+    public override _x(): void {
         this.latest = undefined;
         super._x();
     }
@@ -38,7 +38,7 @@ export class ConnectionStateStream extends MemoryStream<ConnectionState> {
 }
 
 export class ChannelResetStream extends Stream<void> {
-    public _n(): void {
+    public override _n(): void {
         const listeners = this._ils.slice();
         if (this._d) listeners.unshift(this._dl);
         listeners.forEach(listener => {

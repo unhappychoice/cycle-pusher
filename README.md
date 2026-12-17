@@ -280,23 +280,24 @@ Invalid event names are reported through the optional `onSendFailure` callback.
 | --- | --- |
 | `channel-not-registered` | The target channel has not been registered. |
 | `public-channel` | The target is a registered public channel. The driver rejects the send before queueing it. |
-| `subscription-error` | The channel subscription failed or confirmation did not arrive before the queued sends timed out. Each queued send for that channel emits a failure. |
+| `subscription-error` | The channel subscription failed or confirmation did not arrive before the queued sends timed out. |
 | `queue-overflow` | The driver already holds 1,000 pending sends across all channels. |
-| `connection-unavailable` | Pusher entered or is in the `unavailable`, `failed`, or `disconnected` state. Each queued send emits a failure. |
+| `connection-unavailable` | Pusher entered or is in the `unavailable`, `failed`, or `disconnected` state. |
 | `trigger-rejected` | Pusher returned `false` when the driver attempted the send. |
 | `trigger-error` | Pusher threw while attempting the send. |
 
-Connection loss and subscription failures free pending capacity immediately.
-The driver reports affected sends in batches of up to 100 across channels,
-yielding between batches. Disposing the driver cancels outstanding notifications.
+Sends added during a drain are processed in a later batch after earlier sends.
+Connection loss and subscription failures free pending capacity immediately,
+even if the driver cannot retain every failure notification. If a send fails
+during another send-error notification, the driver defers its stream notification
+and any corresponding callback to a later turn.
 
-Sends added during a drain are processed
-in a later batch after earlier sends. If another failure from the table occurs
-while a send-error notification is being delivered, both its stream notification
-and any corresponding callback are deferred to a later turn.
-Each driver retains up to 1,000 deferred errors across all channels and delivers
-them in FIFO order in batches of up to 100 per turn. When the queue is full, new
-deferred errors are dropped silently, including any corresponding callback.
+Failed queued sends and errors raised during notification share one FIFO queue
+of up to 1,000 errors per driver across all channels. The driver delivers up to
+100 queued notifications per turn. When the queue fills, the driver keeps the
+oldest notifications and silently drops new ones, including any corresponding
+callbacks. Disposing the driver discards all remaining notifications.
+
 An accepted trigger indicates local transport acceptance. The driver has no
 delivery acknowledgement from the server.
 
@@ -313,7 +314,7 @@ connection failures. Each failure contains the outgoing `payload` and a `reason`
 
 ```typescript
 const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {
-    console.error(`Could not send ${payload.eventName} to ${payload.channelName}: ${reason}`);
+    console.error(`Could not send to ${payload.channelName}: ${reason}`, payload.eventName);
 });
 ```
 
@@ -371,8 +372,20 @@ In the source build, private and presence channel authorization times out after
 10 seconds and emits `pusher:subscription_error`. This deadline includes any
 sign-in wait after a presence authorization response without `channel_data`.
 The built-in AJAX authorizer aborts an expired request that is still in flight.
-To retry after an authorization timeout, start listening to a new selector for
-the affected channel on the existing connection.
+
+While the failed subscription is active, another `selectSubscriptionState(channelName)`
+listener receives the current `failed` snapshot without retrying authorization.
+After fixing the endpoint, start listening to a fresh receive selector for the
+same channel to retry on the existing connection. For example, to retry
+`presence-room` and receive `message` events, run this in your retry handler:
+
+```typescript
+sources.pusher.select("presence-room", "message")
+    .addListener({next: data => console.log("Received", data)});
+```
+
+Calling `select` alone only creates the stream. See the
+[authorization troubleshooting and retry steps](./docs/troubleshooting.md#a-private-or-presence-channel-fails-to-subscribe).
 
 Once Pusher sends the subscription request, the server has 10 seconds to
 acknowledge it. Each acknowledgement timeout emits `pusher:subscription_error`
