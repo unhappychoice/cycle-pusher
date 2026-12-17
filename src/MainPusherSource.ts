@@ -412,7 +412,7 @@ export class MainPusherSource implements PusherSource {
         if (errors.length) throw errors[0];
     }
 
-    private completeListener(listener: Listener<any>): void {
+    private completeListener<T>(listener: Listener<T>): void {
         // xstream passes the stream itself to producer.start. Cancel its deferred stop too.
         if (listener instanceof Stream) listener.addListener({});
         listener.complete();
@@ -680,13 +680,20 @@ export class MainPusherSource implements PusherSource {
         const states = new ConnectionStateStream({
             _start: listener => {
                 if (this.disposed) return listener._c();
+                let lastChange: ConnectionState | undefined;
                 unbind = [
                     this.bindConnection("state_change", ({current}: {current: ConnectionState}) => {
+                        lastChange = current;
                         if (CHANNEL_RESET_STATES.indexOf(current) !== -1) states.prepareReset(current);
                         else listener._n(current);
                     }),
                     // The SDK and driver reset channels in earlier handlers for these events.
-                    ...CHANNEL_RESET_STATES.map(state => this.bindConnection(state, () => listener._n(state)))
+                    ...CHANNEL_RESET_STATES.map(state =>
+                        this.bindConnection(state, () => {
+                            // A reset callback can synchronously trigger another transition.
+                            if (lastChange === undefined || lastChange === state) listener._n(state);
+                        })
+                    )
                 ];
                 listener._n(connection.state as ConnectionState);
             },

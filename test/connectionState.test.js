@@ -89,3 +89,34 @@ for (const current of ['connecting', 'disconnected']) {
         ]);
     });
 }
+
+test('disconnecting during reset replay supersedes the pending connecting notification', () => {
+    const connection = new EventEmitter();
+    connection.bind = connection.on;
+    connection.unbind = connection.off;
+    connection.state = 'connected';
+    const changeState = current => {
+        const previous = connection.state;
+        connection.state = current;
+        connection.emit('state_change', {previous, current});
+        connection.emit(current);
+    };
+    const source = new MainPusherSource({connection});
+    const state$ = source.connectionState();
+    const existing = [];
+    const during = [];
+    const after = [];
+    state$.addListener({next: state => existing.push(state)});
+    source.selectChannelResets().take(1).addListener({next: () => {
+        state$.addListener({next: state => {
+            during.push(state);
+            if (state === 'connecting' && during.length === 1) changeState('disconnected');
+        }});
+    }});
+
+    changeState('connecting');
+    state$.addListener({next: state => after.push(state)});
+    assert.deepEqual(after, ['disconnected']);
+    assert.deepEqual(existing, ['connected', 'disconnected']);
+    assert.deepEqual(during, ['connecting', 'disconnected']);
+});

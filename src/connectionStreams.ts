@@ -2,6 +2,7 @@ import {InternalListener, MemoryStream, Stream} from "xstream";
 import {ConnectionState} from "./interfaces";
 
 export class ConnectionStateStream extends MemoryStream<ConnectionState> {
+    private readonly dispatch = new ListenerDispatch<ConnectionState>();
     private latest: ConnectionState | undefined;
     private replayedDuringReset: WeakSet<InternalListener<ConnectionState>> | undefined;
 
@@ -24,9 +25,9 @@ export class ConnectionStateStream extends MemoryStream<ConnectionState> {
         const replayed = state === this.latest ? this.replayedDuringReset : undefined;
         this.replayedDuringReset = undefined;
         this.latest = state;
-        const listeners = this._ils.filter(listener => !replayed?.has(listener));
-        if (this._d) this.notify(this._dl, state);
-        listeners.forEach(listener => this.notify(listener, state));
+        this.dispatch.send(this._ils, this._d && this._dl, listener => {
+            if (!replayed?.has(listener)) this.notify(listener, state);
+        });
     }
 
     public override _stopNow(): void {
@@ -36,6 +37,7 @@ export class ConnectionStateStream extends MemoryStream<ConnectionState> {
     }
 
     public override _x(): void {
+        this.dispatch.invalidate();
         this.latest = undefined;
         this.replayedDuringReset = undefined;
         super._x();
@@ -51,15 +53,42 @@ export class ConnectionStateStream extends MemoryStream<ConnectionState> {
 }
 
 export class ChannelResetStream extends Stream<void> {
+    private readonly dispatch = new ListenerDispatch<void>();
+
     public override _n(): void {
-        const listeners = this._ils.slice();
-        if (this._d) listeners.unshift(this._dl);
-        listeners.forEach(listener => {
+        this.dispatch.send(this._ils, this._d && this._dl, listener => {
             try {
                 listener._n(undefined);
             } catch {
                 // Keep reset observer failures out of Pusher's connection dispatch.
             }
         });
+    }
+
+    public override _x(): void {
+        this.dispatch.invalidate();
+        super._x();
+    }
+}
+
+class ListenerDispatch<T> {
+    private generation = 0;
+
+    public send(
+        listeners: InternalListener<T>[],
+        debug: InternalListener<T> | false,
+        notify: (listener: InternalListener<T>) => void
+    ): void {
+        const generation = this.generation;
+        const snapshot = listeners.slice();
+        if (debug) snapshot.unshift(debug);
+        for (const listener of snapshot) {
+            if (generation !== this.generation) break;
+            notify(listener);
+        }
+    }
+
+    public invalidate(): void {
+        this.generation++;
     }
 }
