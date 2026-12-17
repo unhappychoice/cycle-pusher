@@ -1114,7 +1114,11 @@ export class MainPusherSource implements PusherSource {
         const channel = receiverChannel ?? this.pusher.channel(channelName);
         if (channel) this.authorization?.cancelKeyRefresh(channel);
         if (receiverChannel && this.pusher.channel(channelName) !== receiverChannel) return;
-        if (channel?.subscriptionPending) this.watchCancelledChannel(channel);
+        if (channel?.subscriptionPending) {
+            // Pusher can remove the channel immediately if no subscribe frame was sent.
+            if (this.authorization?.cancelInitial(channel)) channel.subscriptionPending = false;
+            else this.watchCancelledChannel(channel);
+        }
         this.pusher.unsubscribe(channelName);
         if (
             cancelledChannels.size >= MAX_CANCELLED_CHANNELS &&
