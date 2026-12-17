@@ -584,6 +584,17 @@ export class MainPusherSource implements PusherSource {
         }
     }
 
+    private sendImmediately(channel: Channel, payload: PayloadInput): void {
+        const {channelName} = payload;
+        this.draining.add(channelName);
+        try {
+            this.trigger(channel, payload);
+        } finally {
+            this.releaseReceiveChannel(channelName);
+            this.continueDrain(channel, channelName);
+        }
+    }
+
     private drain(channel: Channel, channelName: string): void {
         const queued = this.pending.get(channelName);
         if (!queued || this.draining.has(channelName) || !this.canSend(channel)) return;
