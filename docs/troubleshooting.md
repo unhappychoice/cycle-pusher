@@ -23,9 +23,24 @@ For built-in AJAX authorization, a `pusher:subscription_error` with type
 
 The driver's HTTP failure messages omit the endpoint URL and response body.
 
-If authorization fails synchronously before an error listener is attached, the
-first error listener can replay the buffered failure without starting another
-authorization attempt.
+Whether a late error listener receives a synchronous failure depends on when
+authorization runs.
+
+- **Already connected.** If authorization fails during the driver's explicit
+  subscription call and no error listener is attached, the driver buffers the
+  failure. The first error listener can receive it without retrying.
+- **Message listener started before connection.** Pusher subscribes automatically
+  when it connects, after the driver's call has returned. Even a synchronous
+  failure then goes unbuffered. Starting a new `pusher:subscription_error`
+  selector on the failed channel retries authorization. Its listener receives
+  only the new error if the retry fails, and no error if it succeeds.
+
+To catch the automatic failure as it happens, call
+`sources.pusher.select(channelName, "pusher:subscription_error").addListener({ next: handleError })`
+before Pusher connects. If the failure has already occurred, keep the message
+listener active and listen to `sources.pusher.selectSubscriptionState(channelName)`
+before starting another event selector. A snapshot with `status: "failed"`
+gives you the original error in `cause` without retrying authorization.
 
 After inspecting the error and fixing the authorization problem, call
 `sources.pusher.select(channelName, messageEventName)` to create a fresh message
