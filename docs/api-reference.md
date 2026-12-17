@@ -92,20 +92,25 @@ selector for the affected channel, such as `select(channelName, eventName)`.
 | --- | --- |
 | `select(channelName, eventName)` | Data for the requested event. Presence member events are converted to `{id, info}`. |
 | `selectWithMetadata(channelName, eventName)` | `{data, metadata}` with `metadata.user_id` when Pusher supplies it. Encrypted channels emit empty metadata. |
-| `selectMembers(channelName)` | The current presence roster as an array of `{id, info}` members, updated as members join or leave. Emits `[]` on connection resets. |
+| `selectMembers(channelName)` | The current presence roster as an array of `{id, info}` members, updated as members join or leave. Emits `[]` when Pusher enters `connecting` or `disconnected`. |
 | `selectMemberAdded(channelName)` | The `{id, info}` member that joined. |
 | `selectMemberRemoved(channelName)` | The `{id, info}` member that left. |
 
 The three member selectors require a channel name beginning with `presence-`.
 
 `selectMembers(channelName)` emits the current roster for an already subscribed
-channel, or the first synchronized roster on subscription success. An active
-selector emits `[]` when the connection enters `connecting` or `disconnected`,
-even before the first subscription acknowledgement.
+channel, or the first synchronized roster on subscription success.
 
-To distinguish a reset from a synchronized empty roster, observe
-`selectSubscriptionState(channelName)` alongside the roster. Treat the roster
-as synchronized when the channel state is `ready`, regardless of its length.
+When the active transport closes, `selectChannelResets()` emits immediately and
+the subscription returns to `joining`. Existing roster listeners receive no new
+value at that point. During the reconnect delay, a new `selectMembers` listener
+also receives the previous roster if the SDK still marks the channel as subscribed.
+When Pusher enters `connecting` or `disconnected`, all active roster listeners
+receive `[]`, even if the first subscription acknowledgement is still pending.
+
+To hide stale members during the reconnect delay, observe
+`selectSubscriptionState(channelName)` alongside the roster and display members
+only while the status is `ready`. An empty roster while `ready` is synchronized.
 
 To isolate a component, use `@cycle/isolate` with a string scope. The driver's
 `isolateSource(source, scope)` and `isolateSink(sink, scope)` hooks both apply

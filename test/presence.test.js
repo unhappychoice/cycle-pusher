@@ -435,11 +435,12 @@ test("a presence selector replays its latest roster to a later listener", () => 
         assert.deepEqual(subscription.values, [{status: "ready"}, {status: "joining"}]);
     });
 
-    test(`selectMembers invalidates the roster when Pusher emits ${state}`, () => {
+    test(`selectMembers retains the roster after transport closure until Pusher emits ${state}`, () => {
         const alice = {id: "alice", info: {name: "Alice"}};
         const bob = {id: "bob", info: {name: "Bob"}};
         const connection = createConnection();
         connection.state = "connected";
+        connection.connection = createConnection();
         let emit;
         const channel = {
             subscribed: true,
@@ -459,12 +460,22 @@ test("a presence selector replays its latest roster to a later listener", () => 
             channel: () => channel,
         });
         const members$ = source.selectMembers("presence-room");
-        const independent = observe(source.selectMembers("presence-room"));
+        const resets = observe(source.selectChannelResets());
+        const subscription = observe(source.selectSubscriptionState("presence-room"));
         const first = [];
         const second = [];
 
         members$.addListener({next: roster => first.push(roster)});
         assert.deepEqual(first, [[alice]]);
+
+        const transport = connection.connection;
+        connection.connection = null;
+        transport.emit("closed");
+        assert.deepEqual(resets.values, [undefined]);
+        assert.deepEqual(subscription.values, [{status: "ready"}, {status: "joining"}]);
+        assert.deepEqual(first, [[alice]]);
+        const independent = observe(source.selectMembers("presence-room"));
+        assert.deepEqual(independent.values, [[alice]]);
 
         const states = [];
         let waiting;
