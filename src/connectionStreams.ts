@@ -5,24 +5,24 @@ export class ConnectionStateStream extends MemoryStream<ConnectionState> {
     private readonly dispatch = new ListenerDispatch<ConnectionState>();
     private latest: ConnectionState | undefined;
 
-    public _add(listener: InternalListener<ConnectionState>): void {
+    public override _add(listener: InternalListener<ConnectionState>): void {
         // Starting the producer can synchronously publish the initial state.
         const replay = this.latest;
         Stream.prototype._add.call(this, listener);
         if (replay !== undefined) this.notify(listener, replay);
     }
 
-    public _n(state: ConnectionState): void {
+    public override _n(state: ConnectionState): void {
         this.latest = state;
         this.dispatch.send(this._ils, this._d && this._dl, listener => this.notify(listener, state));
     }
 
-    public _stopNow(): void {
+    public override _stopNow(): void {
         this.latest = undefined;
         super._stopNow();
     }
 
-    public _x(): void {
+    public override _x(): void {
         this.dispatch.invalidate();
         this.latest = undefined;
         super._x();
@@ -40,7 +40,7 @@ export class ConnectionStateStream extends MemoryStream<ConnectionState> {
 export class ChannelResetStream extends Stream<void> {
     private readonly dispatch = new ListenerDispatch<void>();
 
-    public _n(): void {
+    public override _n(): void {
         this.dispatch.send(this._ils, this._d && this._dl, listener => {
             try {
                 listener._n(undefined);
@@ -50,7 +50,7 @@ export class ChannelResetStream extends Stream<void> {
         });
     }
 
-    public _x(): void {
+    public override _x(): void {
         this.dispatch.invalidate();
         super._x();
     }
