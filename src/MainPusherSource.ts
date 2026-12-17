@@ -1,5 +1,6 @@
 import Pusher, {Channel, PresenceChannel} from "pusher-js";
 import Stream, {InternalProducer, Listener, MemoryStream, Subscription} from "xstream";
+import type {ChannelAuthorization} from "./authorization";
 import {ChannelResetStream, ConnectionStateStream} from "./connectionStreams";
 import {
     ConnectionState,
@@ -38,17 +39,14 @@ type SendNotification = SendError | Extract<SendFailure, {reason: "invalid-event
 
 export class MainPusherSource implements PusherSource {
     private connectionState$: MemoryStream<ConnectionState>;
-    private failedSubscriptions = new Set<string>();
     private pending = new Map<string, SendQueue<PayloadInput>>();
     private pendingSendCount = 0;
-    private failedQueues = new SendQueue<FailedQueue>();
-    private remainingFailures = SEND_BATCH_SIZE;
-    private failureTimer: ReturnType<typeof setTimeout> | undefined;
     private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private draining = new Set<string>();
     private sendErrors = new Map<string, SendErrorStream>();
     private reportingSendError = false;
     private deferredSendErrors = new SendQueue<SendNotification>();
+    private remainingFailures = SEND_BATCH_SIZE;
     private sendErrorFlushTimer: ReturnType<typeof setTimeout> | undefined;
     private connectionUnbind = new Set<() => void>();
     private sinkSubscription?: Subscription;
@@ -64,7 +62,6 @@ export class MainPusherSource implements PusherSource {
         },
         _stop: () => {}
     });
-    private readonly rosterResets$ = Stream.create<void>();
     private disposed = false;
     private acknowledgements = new SubscriptionAcknowledgements(
         (channel, reconnect) => this.recoverSubscription(channel, reconnect),
@@ -81,7 +78,7 @@ export class MainPusherSource implements PusherSource {
         private pusher: Pusher,
         private readonly onSendFailure?: (failure: SendFailure) => void,
         private readonly releaseNetworkCallbacks?: () => void,
-        private readonly disposeAuthorization?: () => void
+        private readonly authorization?: ChannelAuthorization
     ) {
         this.connectionState$ = this.observeConnection();
         const stopWatchingTransport = this.watchTransportClosures();
@@ -91,9 +88,11 @@ export class MainPusherSource implements PusherSource {
                 this.acknowledgements.reset();
                 this.clearSubscriptionTimers();
                 this.removeCancelledChannels();
-                this.failedSubscriptions.clear();
                 this.resetSubscriptionStates();
-                this.rosterResets$.shamefullySendNext(undefined);
+                [...this.channelState.memberStreams.values()].forEach(roster => {
+                    roster.entries = undefined;
+                    this.dispatch(roster, []);
+                });
                 this.channelResets$.shamefullySendNext(undefined);
             });
         });
@@ -121,20 +120,16 @@ export class MainPusherSource implements PusherSource {
         this.sendErrorFlushTimer = undefined;
         this.deferredSendErrors.clear();
         this.sinkSubscription?.unsubscribe();
-        this.disposeAuthorization?.();
+        this.authorization?.dispose();
         this.connectionUnbind.forEach(unbind => unbind());
         this.connectionUnbind.clear();
         this.acknowledgements.reset();
         this.clearSubscriptionTimers();
-        clearTimeout(this.failureTimer);
-        this.failureTimer = undefined;
-        this.failedQueues.clear();
         this.pending.clear();
         this.pendingSendCount = 0;
-        this.failedSubscriptions.clear();
         const {receivers, memberStreams, outboundChannels, cancelledChannels} = this.channelState;
         const listeners = new Set<Listener<any>>();
-        memberStreams.forEach(roster => roster.selectors.forEach(listener => listeners.add(listener)));
+        memberStreams.forEach(roster => roster.active.forEach(listener => listeners.add(listener)));
         receivers.forEach(receiver => {
             receiver.unbindGlobal?.();
             receiver.unbindOutbound?.();
@@ -257,22 +252,12 @@ export class MainPusherSource implements PusherSource {
             start: listener => {
                 if (this.disposed) return listener.complete();
                 const errors = this.channelSendErrors(channelName);
-                const observer = {
-                    next: (error: SendError) => {
-                        try {
-                            listener.next({...error, payload: {...error.payload}});
-                        } catch (cause) {
-                            console.error("Pusher send error listener threw", cause);
-                        }
-                    }
-                };
                 errors.selectors.add(listener);
                 detach = () => {
                     errors.selectors.delete(listener);
                     if (errors.selectors.size === 0) this.sendErrors.delete(channelName);
-                    errors.stream.removeListener(observer);
                 };
-                errors.stream.addListener(observer);
+                if (errors.latest) this.notifySendError(listener, errors.latest);
             },
             stop: () => {
                 const remove = detach;
@@ -304,22 +289,26 @@ export class MainPusherSource implements PusherSource {
             this.pusher.connection.state === "connected" &&
             !channel.subscribed &&
             (!channel.subscriptionPending || this.acknowledgements.isExpired(channel)) &&
-            this.failedSubscriptions.has(payload.channelName)
+            this.channelState.receivers.get(payload.channelName)?.subscriptionState.status === "failed"
         ) {
             this.report({payload, reason: "subscription-error"});
         } else if (this.pendingSendCount >= MAX_PENDING_SENDS) {
             this.report({payload, reason: "queue-overflow"});
         } else {
-            const queued = this.pending.get(payload.channelName);
-            if (queued) queued.push(payload);
-            else this.pending.set(payload.channelName, new SendQueue(payload));
-            this.pendingSendCount++;
-            const receiver = this.getReceiver(payload.channelName, channel);
+            const receiver = this.getReceiver(channelName, channel);
             if (!receiver.unbindGlobal && !receiver.unbindOutbound) {
-                this.bindOutbound(payload.channelName, receiver);
+                this.bindOutbound(channelName, receiver);
             }
-            this.waitForSubscription(payload.channelName);
-            this.drain(channel, payload.channelName);
+            const queued = this.pending.get(channelName);
+            if (!queued && !this.draining.has(channelName) && this.canSend(channel)) {
+                this.sendImmediately(channel, payload);
+                return;
+            }
+            if (queued) queued.push(payload);
+            else this.pending.set(channelName, new SendQueue(payload));
+            this.pendingSendCount++;
+            this.waitForSubscription(channelName);
+            this.drain(channel, channelName);
         }
     }
 
@@ -345,15 +334,18 @@ export class MainPusherSource implements PusherSource {
                         emitted = true;
                         listener.error(error);
                     },
-                    complete: () => listener.complete()
+                    complete: () => this.completeListener(listener)
                 };
-                roster.selectors.add(listener);
+                roster.active.add(rosterListener);
+                roster.snapshot = undefined;
                 detach = () => {
-                    roster.selectors.delete(listener);
-                    if (roster.selectors.size === 0) this.channelState.memberStreams.delete(channelName);
-                    roster.stream.removeListener(rosterListener);
+                    roster.active.delete(rosterListener);
+                    roster.snapshot = undefined;
+                    if (roster.active.size > 0) return;
+                    this.channelState.memberStreams.delete(channelName);
+                    roster.subscription?.unsubscribe();
                 };
-                roster.stream.addListener(rosterListener);
+                if (roster.active.size === 1) this.watchRoster(roster);
                 if (emitted || this.disposed) return;
                 if (this.subscribe(channelName, listener) && !emitted) {
                     this.emitInitialMembers(channelName, roster, rosterListener);
@@ -412,8 +404,14 @@ export class MainPusherSource implements PusherSource {
                 stream.shamefullySendComplete();
             })
         );
-        listeners.forEach(listener => complete(() => listener.complete()));
+        listeners.forEach(listener => complete(() => this.completeListener(listener)));
         if (errors.length) throw errors[0];
+    }
+
+    private completeListener(listener: Listener<any>): void {
+        // xstream passes the stream itself to producer.start. Cancel its deferred stop too.
+        if (listener instanceof Stream) listener.addListener({});
+        listener.complete();
     }
 
     private bindConnection<T>(
@@ -444,9 +442,7 @@ export class MainPusherSource implements PusherSource {
     private report(error: SendNotification): void {
         if (this.disposed) return;
         if (this.reportingSendError) {
-            if (this.deferredSendErrors.length >= MAX_DEFERRED_SEND_ERRORS) return;
-            this.deferredSendErrors.push(error);
-            this.sendErrorFlushTimer ??= setTimeout(() => this.flushSendErrors(), 0);
+            this.deferSendError(error);
             return;
         }
 
@@ -464,28 +460,60 @@ export class MainPusherSource implements PusherSource {
         }
     }
 
+    private deferSendError(error: SendNotification): boolean {
+        if (this.deferredSendErrors.length >= MAX_DEFERRED_SEND_ERRORS) return false;
+        this.deferredSendErrors.push(error);
+        // Notifications raised by a listener must wait for the next turn.
+        if (this.reportingSendError) {
+            this.remainingFailures = 0;
+            this.scheduleSendErrorFlush();
+        }
+        return true;
+    }
+
     private flushSendErrors(): void {
         const queue = this.deferredSendErrors;
-        // Failures added during notification must wait for a later turn.
-        const batchSize = Math.min(queue.length, SEND_BATCH_SIZE);
+        if (!queue.length || this.reportingSendError) return;
+        const batchSize = Math.min(queue.length, this.remainingFailures);
+        this.remainingFailures -= batchSize;
         try {
             for (let index = 0; index < batchSize && queue.length; index++) {
                 this.report(queue.dequeue());
             }
         } finally {
-            this.sendErrorFlushTimer = queue.length ? setTimeout(() => this.flushSendErrors(), 0) : undefined;
+            if (!this.disposed) this.scheduleSendErrorFlush();
         }
     }
 
+    private scheduleSendErrorFlush(): void {
+        // Even a partial batch shares its remaining budget with later failures this turn.
+        this.sendErrorFlushTimer ??= setTimeout(() => {
+            this.sendErrorFlushTimer = undefined;
+            this.remainingFailures = SEND_BATCH_SIZE;
+            this.flushSendErrors();
+        }, 0);
+    }
+
     private emitSendError(error: SendError): void {
-        this.sendErrors.get(error.payload.channelName)?.stream.shamefullySendNext(error);
+        const errors = this.sendErrors.get(error.payload.channelName);
+        if (!errors) return;
+        errors.latest = error;
+        [...errors.selectors].forEach(listener => this.notifySendError(listener, error));
+    }
+
+    private notifySendError(listener: Listener<SendError>, error: SendError): void {
+        if (this.disposed) return;
+        try {
+            listener.next({...error, payload: {...error.payload}});
+        } catch (cause) {
+            console.error("Pusher send error listener threw", cause);
+        }
     }
 
     private channelSendErrors(channelName: string): SendErrorStream {
         const existing = this.sendErrors.get(channelName);
         if (existing) return existing;
         const errors = {
-            stream: Stream.createWithMemory<SendError>(),
             selectors: new Set<Listener<SendError>>()
         };
         this.sendErrors.set(channelName, errors);
@@ -528,34 +556,27 @@ export class MainPusherSource implements PusherSource {
         this.pendingSendCount = 0;
         pending.forEach(queue => this.enqueueFailures(queue, "connection-unavailable", state));
         pending.forEach((_queue, channelName) => this.releaseReceiveChannel(channelName));
-        this.flushFailures();
+        this.flushSendErrors();
     }
 
     private enqueueFailures(
         queue: SendQueue<PayloadInput>,
-        reason: FailedQueue["reason"],
+        reason: "connection-unavailable" | "subscription-error",
         cause: unknown
     ): void {
-        if (queue.length) this.failedQueues.push({queue, reason, cause});
+        while (queue.length) {
+            if (!this.deferSendError({payload: queue.dequeue(), reason, cause})) break;
+        }
     }
 
-    private flushFailures(): void {
-        if (!this.failedQueues.length) return;
-        if (this.reportingSendError) this.remainingFailures = 0;
-        while (this.remainingFailures > 0 && this.failedQueues.length) {
-            this.remainingFailures--;
-            const {queue, reason, cause} = this.failedQueues.peek();
-            const payload = queue.dequeue();
-            if (!queue.length) this.failedQueues.dequeue();
-            this.report({payload, reason, cause});
-        }
-        // Even a partial batch shares its remaining budget with later failures this turn.
-        if (!this.disposed) {
-            this.failureTimer ??= setTimeout(() => {
-                this.failureTimer = undefined;
-                this.remainingFailures = SEND_BATCH_SIZE;
-                this.flushFailures();
-            }, 0);
+    private sendImmediately(channel: Channel, payload: PayloadInput): void {
+        const {channelName} = payload;
+        this.draining.add(channelName);
+        try {
+            this.trigger(channel, payload);
+        } finally {
+            this.releaseReceiveChannel(channelName);
+            this.continueDrain(channel, channelName);
         }
     }
 
@@ -600,7 +621,6 @@ export class MainPusherSource implements PusherSource {
     }
 
     private failSubscription(channelName: string, cause: unknown, publish?: () => void): void {
-        this.failedSubscriptions.add(channelName);
         this.failQueuedSubscription(channelName, cause, () => {
             const notifyFailed = this.commitSubscriptionState(channelName, {status: "failed", cause});
             publish?.();
@@ -616,7 +636,7 @@ export class MainPusherSource implements PusherSource {
         if (queued) this.enqueueFailures(queued, "subscription-error", cause);
         notify?.();
         this.releaseReceiveChannel(channelName);
-        this.flushFailures();
+        this.flushSendErrors();
     }
 
     private createSendFailure({payload, reason, cause}: SendError): SendFailure | undefined {
@@ -736,18 +756,24 @@ export class MainPusherSource implements PusherSource {
             .filter(channel => channel.subscribed)
             .map(channel => (roster.entries ??= readMemberEntries(channel.members)));
 
-        const roster: MemberStream = {
-            stream: Stream.merge(
-                this.rosterResets$.map((): Member[] => {
-                    roster.entries = undefined;
-                    return [];
-                }),
-                changes$
-            ),
-            selectors: new Set()
-        };
+        const roster: MemberStream = {stream: changes$, active: new Set()};
         memberStreams.set(channelName, roster);
         return roster;
+    }
+
+    private watchRoster(roster: MemberStream): void {
+        roster.subscription = roster.stream.subscribe({
+            next: members => this.dispatch(roster, members),
+            error: error => {
+                [...roster.active].forEach(observer => {
+                    try {
+                        observer.error(error);
+                    } catch (cause) {
+                        console.error("Pusher receive selector threw", cause);
+                    }
+                });
+            }
+        });
     }
 
     private requireChannelName(channelName: string): void {
@@ -872,6 +898,10 @@ export class MainPusherSource implements PusherSource {
 
     private subscribe(channelName: string, listener?: Listener<any>): boolean {
         const receiver = this.channelState.receivers.get(channelName)!;
+        // Pusher still reports connected during the retry delay. It will subscribe registered channels on reconnect.
+        const {state, connection} = this.pusher.connection;
+        if (state === "connected" && !connection) return true;
+
         const alreadySubscribing = receiver.subscribing;
         receiver.subscribing = true;
         try {
@@ -1014,7 +1044,6 @@ export class MainPusherSource implements PusherSource {
     }
 
     private completeSubscription(channelName: string, channel: Channel, publish?: () => void): void {
-        this.failedSubscriptions.delete(channelName);
         const notifyReady = this.commitSubscriptionState(channelName, {status: "ready"});
         publish?.();
         notifyReady?.();
@@ -1061,8 +1090,9 @@ export class MainPusherSource implements PusherSource {
         const {receivers, outboundChannels, cancelledChannels} = this.channelState;
         if (receivers.has(channelName) || outboundChannels.has(channelName)) return;
 
-        this.failedSubscriptions.delete(channelName);
         const channel = receiverChannel ?? this.pusher.channel(channelName);
+        if (channel) this.authorization?.cancelKeyRefresh(channel);
+        if (receiverChannel && this.pusher.channel(channelName) !== receiverChannel) return;
         if (channel?.subscriptionPending) this.watchCancelledChannel(channel);
         this.pusher.unsubscribe(channelName);
         if (
@@ -1135,16 +1165,6 @@ class SendQueue<T> {
         this.entries.clear();
         this.head = this.tail = 0;
     }
-
-    peek(): T {
-        return this.entries.get(this.head)!;
-    }
-}
-
-interface FailedQueue {
-    queue: SendQueue<PayloadInput>;
-    reason: "connection-unavailable" | "subscription-error";
-    cause: unknown;
 }
 
 interface ChannelState {
@@ -1155,13 +1175,13 @@ interface ChannelState {
 }
 
 interface SendErrorStream {
-    stream: MemoryStream<SendError>;
+    latest?: SendError;
     selectors: Set<Listener<SendError>>;
 }
 
-interface MemberStream {
+interface MemberStream extends EventListeners<Member[]> {
     stream: Stream<Member[]>;
-    selectors: Set<Listener<Member[]>>;
+    subscription?: Subscription;
     entries?: Member[] | undefined;
 }
 
