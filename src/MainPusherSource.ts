@@ -39,7 +39,6 @@ type SendNotification = SendError | Extract<SendFailure, {reason: "invalid-event
 
 export class MainPusherSource implements PusherSource {
     private connectionState$: MemoryStream<ConnectionState>;
-    private failedSubscriptions = new Set<string>();
     private pending = new Map<string, SendQueue<PayloadInput>>();
     private pendingSendCount = 0;
     private failedQueues = new SendQueue<FailedQueue>();
@@ -91,7 +90,6 @@ export class MainPusherSource implements PusherSource {
                 this.acknowledgements.reset();
                 this.clearSubscriptionTimers();
                 this.removeCancelledChannels();
-                this.failedSubscriptions.clear();
                 this.resetSubscriptionStates();
                 [...this.channelState.memberStreams.values()].forEach(roster => {
                     roster.entries = undefined;
@@ -134,7 +132,6 @@ export class MainPusherSource implements PusherSource {
         this.failedQueues.clear();
         this.pending.clear();
         this.pendingSendCount = 0;
-        this.failedSubscriptions.clear();
         const {receivers, memberStreams, outboundChannels, cancelledChannels} = this.channelState;
         const listeners = new Set<Listener<any>>();
         memberStreams.forEach(roster => roster.active.forEach(listener => listeners.add(listener)));
@@ -301,7 +298,7 @@ export class MainPusherSource implements PusherSource {
             this.pusher.connection.state === "connected" &&
             !channel.subscribed &&
             (!channel.subscriptionPending || this.acknowledgements.isExpired(channel)) &&
-            this.failedSubscriptions.has(payload.channelName)
+            this.channelState.receivers.get(payload.channelName)?.subscriptionState.status === "failed"
         ) {
             this.report({payload, reason: "subscription-error"});
         } else if (this.pendingSendCount >= MAX_PENDING_SENDS) {
@@ -626,7 +623,6 @@ export class MainPusherSource implements PusherSource {
     }
 
     private failSubscription(channelName: string, cause: unknown): void {
-        this.failedSubscriptions.add(channelName);
         this.failQueuedSubscription(channelName, cause, () =>
             this.updateSubscriptionState(channelName, {status: "failed", cause})
         );
@@ -1054,7 +1050,6 @@ export class MainPusherSource implements PusherSource {
     }
 
     private completeSubscription(channelName: string, channel: Channel, publish?: () => void): void {
-        this.failedSubscriptions.delete(channelName);
         const notifyReady = this.commitSubscriptionState(channelName, {status: "ready"});
         publish?.();
         notifyReady?.();
@@ -1101,7 +1096,6 @@ export class MainPusherSource implements PusherSource {
         const {receivers, outboundChannels, cancelledChannels} = this.channelState;
         if (receivers.has(channelName) || outboundChannels.has(channelName)) return;
 
-        this.failedSubscriptions.delete(channelName);
         const channel = receiverChannel ?? this.pusher.channel(channelName);
         if (channel) this.authorization?.cancelKeyRefresh(channel);
         if (receiverChannel && this.pusher.channel(channelName) !== receiverChannel) return;

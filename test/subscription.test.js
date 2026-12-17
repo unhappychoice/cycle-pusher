@@ -417,6 +417,50 @@ test("keeps a replacement send queued when a timeout observer retries the subscr
     assert.deepEqual(metadataErrors, [{data: timeout, metadata: {}}]);
 });
 
+test("queues sends during reconnect after authorization failed on the closed transport", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const customHandler = ({socketId}, callback) => {
+        if (socketId === "123.456") callback(new Error("Denied"), null);
+        else callback(null, {auth: "test"});
+    };
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler},
+    })(Stream.never());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const {connection} = pusher;
+    t.mock.method(connection, "connect", () => connection.updateState("connecting"));
+    const initial = completeHandshake(t, connection, "123.456");
+    const channelName = "private-chat";
+    const states = [];
+    const errors = [];
+    source.selectSubscriptionState(channelName).addListener({next: state => states.push(state)});
+    source.selectSendErrors(channelName).addListener({next: error => errors.push(error)});
+    const trigger = t.mock.method(pusher.channel(channelName), "trigger");
+    const rejected = {channelName, eventName: "client-message", data: "rejected"};
+    assert.deepEqual(states.at(-1), {status: "failed", cause: {type: "AuthError", error: "Denied"}});
+    source.send(rejected);
+    assert.deepEqual(errors, [{payload: rejected, reason: "subscription-error"}]);
+
+    initial.emit("closed");
+    assert.equal(connection.state, "connected");
+    assert.equal(connection.connection, null);
+    assert.deepEqual(states.at(-1), {status: "joining"});
+    const queued = {...rejected, data: "queued"};
+    source.send(queued);
+    assert.equal(errors.length, 1);
+
+    t.mock.timers.tick(1_000);
+    const replacement = completeHandshake(t, connection, "789.012");
+    assert.equal(trigger.mock.callCount(), 0);
+    replacement.emit("message", {channel: channelName, event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.deepEqual(states.at(-1), {status: "ready"});
+    assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [[queued.eventName, queued.data]]);
+    assert.equal(errors.length, 1);
+});
+
 test("transport closure cancels the pending acknowledgement deadline before reconnecting", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
