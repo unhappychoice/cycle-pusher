@@ -503,7 +503,8 @@ export class MainPusherSource implements PusherSource {
 
     private waitForSubscription(channelName: string): void {
         const channel = this.channelState.receivers.get(channelName)!.channel;
-        if (this.pusher.connection.state !== "connected" || channel.subscribed) return;
+        const {state, connection} = this.pusher.connection;
+        if (state !== "connected" || !connection || channel.subscribed) return;
         if (this.subscriptionTimers.has(channelName)) return;
 
         const timer = setTimeout(() => {
@@ -701,6 +702,7 @@ export class MainPusherSource implements PusherSource {
                 () => {
                     stopWatchingTransport();
                     this.acknowledgements.reset();
+                    this.clearSubscriptionTimers();
                     this.resetSubscriptionStates();
                     this.channelResets$.shamefullySendNext(undefined);
                 },
