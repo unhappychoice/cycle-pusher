@@ -1201,29 +1201,52 @@ test("default AJAX sign-in sends the authentication response to Pusher", t => {
     assert.equal(errors.mock.callCount(), 0);
 });
 
+function openDebugSocket(t) {
+    const {promise: sentFrame, resolve: send} = Promise.withResolvers();
+    const webSocket = {send, close() {}};
+    t.mock.method(Pusher.Runtime, "createWebSocket", () => webSocket);
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        enabledTransports: ["ws"],
+        enableStats: false,
+    })(Stream.empty());
+    t.after(() => source.dispose());
+
+    webSocket.onopen();
+    webSocket.onmessage({data: JSON.stringify({
+        event: "pusher:connection_established",
+        data: {socket_id: "123.456", activity_timeout: 120},
+    })});
+    return {webSocket, sentFrame};
+}
+
 for (const destination of ["custom logger", "console"]) {
-    test(`successful AJAX sign-in redacts sent and received credentials in the ${destination}`, {timeout: 2000}, async t => {
+    test(`ordinary incoming frames are parsed once with the ${destination}`, t => {
+        const {logs} = captureDebugLogs(t, destination);
+        const {webSocket} = openDebugSocket(t);
+        const frames = ["hello", "pusher:signin_success", "\\u0061"].map(text =>
+            JSON.stringify({channel: "chat", event: "notice", data: {text}})
+        );
+        const parse = t.mock.method(JSON, "parse");
+        frames.forEach(data => webSocket.onmessage({data}));
+        const parsedFrames = parse.mock.calls.map(call => call.arguments[0]).filter(value => frames.includes(value));
+        assert.deepEqual(parsedFrames, frames);
+        assert.equal(logs.filter(log => log.includes("Event recd") && log.includes("notice")).length, frames.length);
+    });
+
+    test(`successful AJAX sign-in redacts sent and received credentials in the ${destination}`, {timeout: 2000},
+        t => checkSigninLogs(t, "pusher:signin_success"));
+    test(`escaped sign-in events redact profiles in the ${destination}`, {timeout: 2000},
+        t => checkSigninLogs(t, "pusher:\\u0073ignin_success"));
+
+    async function checkSigninLogs(t, eventName) {
         const auth = "test-key:signin-signature-marker";
         const profile = "signin-profile-marker";
         const data = {auth, user_data: JSON.stringify({id: "alice", name: profile})};
         const {logs, consoleLog} = captureDebugLogs(t, destination);
 
         const requests = mockAuthorizationRequests(t);
-        const {promise: sentFrame, resolve: send} = Promise.withResolvers();
-        const webSocket = {send, close() {}};
-        t.mock.method(Pusher.Runtime, "createWebSocket", () => webSocket);
-        const source = makePusherDriver("test-key", {
-            cluster: "test",
-            enabledTransports: ["ws"],
-            enableStats: false,
-        })(Stream.empty());
-        t.after(() => source.dispose());
-
-        webSocket.onopen();
-        webSocket.onmessage({data: JSON.stringify({
-            event: "pusher:connection_established",
-            data: {socket_id: "123.456", activity_timeout: 120},
-        })});
+        const {webSocket, sentFrame} = openDebugSocket(t);
         const pusher = Pusher.instances.at(-1);
         pusher.signin();
         assert.equal(requests.length, 1);
@@ -1233,20 +1256,22 @@ for (const destination of ["custom logger", "console"]) {
         webSocket.onmessage({data: JSON.stringify({
             event: "pusher:signin_success",
             data: JSON.stringify({user_data: data.user_data}),
-        })});
+        }).replace("pusher:signin_success", eventName)});
         await pusher.user.signinDonePromise;
         assert.deepEqual(pusher.user.user_data, {id: "alice", name: profile});
 
         const warn = t.mock.method(console, "warn", () => {});
         webSocket.onmessage({data: "malformed-frame"});
-        if (destination === "console") assert.match(warn.mock.calls[0].arguments[0], /MessageParseError/);
+        webSocket.onmessage({data: '{"event":"pusher:signin_success",'});
+        const warnings = destination === "console" ? warn.mock.calls.map(call => call.arguments[0]) : logs;
+        assert.equal(warnings.filter(message => message.includes("MessageParseError")).length, 2);
         webSocket.onmessage({data: JSON.stringify({event: "notice", data: "unrelated-message"})});
         assert.ok(logs.some(log => log.includes("Event sent") && log.includes("pusher:signin")));
         assert.ok(logs.some(log => log.includes("Event recd") && log.includes("pusher:signin_success")));
         assert.ok(logs.some(log => log.includes("Event recd") && log.includes("unrelated-message")));
         assert.doesNotMatch(logs.join("\n"), /signin-(signature|profile)-marker/);
         if (destination === "custom logger") assert.equal(consoleLog.mock.callCount(), 0);
-    });
+    }
 }
 
 test("stalled AJAX sign-in times out once on an open connection and ignores late success", async t => {

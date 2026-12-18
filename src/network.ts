@@ -49,19 +49,13 @@ const redactIncomingLogs = (socket: Pusher): void => {
     transport.emit = (...args) => {
         const dispatch = () => emit.apply(transport, args);
         if (args[0] !== "message" || (!logger.log && !logger.logToConsole)) return dispatch();
-        if (!isSigninSuccess(args[1].data)) return dispatch();
+        const frame = args[1].data;
+        // A JSON string can also spell the event name with Unicode escapes.
+        if (typeof frame === "string" && !frame.includes("pusher:signin_success") && !frame.includes("\\u"))
+            return dispatch();
         // The SDK logs the decoded event before any connection or user callbacks run.
         return withEventLog(receivedEventPrefix, {event: "pusher:signin_success", data: {}}, dispatch);
     };
-};
-
-const isSigninSuccess = (frame: string): boolean => {
-    try {
-        return JSON.parse(frame)?.event === "pusher:signin_success";
-    } catch {
-        // Let the SDK report malformed frames through its normal warning handler.
-        return false;
-    }
 };
 
 const redactOutgoingLogs = (socket: Pusher): void => {
@@ -79,7 +73,13 @@ const withEventLog = <T>(prefix: string, redacted: {event: string; data: object}
     const {log} = logger;
     if (!log && !logger.logToConsole) return run();
 
-    const forward = log ? (message: string) => log.call(logger, message) : console.log.bind(console);
+    const forward = (message: string) => {
+        if (log) return log.call(logger, message);
+        // Pusher.log overrides the SDK's console warning handler for malformed frames.
+        if (message.startsWith('Pusher :  : [{"type":"MessageParseError"') && console.warn)
+            return console.warn(message);
+        return console.log(message);
+    };
     const redact = (message: string) => {
         logger.log = log;
         const matches = message.startsWith(`${prefix}{"event":"${redacted.event}",`);
