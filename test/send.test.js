@@ -457,6 +457,28 @@ test("reports each queued send on subscription error and clears the queue", () =
     assert.deepEqual(channel.sent, []);
 });
 
+test("shares the subscription failure cause with later sends only for the same attempt", () => {
+    const {sink, socket, channel, errors} = setup();
+    const cause = {type: "AuthError", status: 403};
+    const second = {...payload, data: {id: 2}};
+    socket.connect();
+    sink.shamefullySendNext(payload);
+    channel.subscriptionPending = false;
+    channel.emit("pusher:subscription_error", cause);
+    sink.shamefullySendNext(second);
+
+    assert.deepEqual(errors, [payload, second].map(payload => ({payload, reason: "subscription-error", cause})));
+    errors.forEach(error => assert.equal(error.cause, cause));
+
+    socket.changeState("connecting");
+    socket.connect();
+    channel.subscriptionPending = false;
+    channel.emit("pusher:subscription_error");
+    sink.shamefullySendNext(payload);
+    assert.equal(errors.length, 3);
+    assert.deepEqual(errors[2], {payload, reason: "subscription-error"});
+});
+
 test("reports later queued failures when a send error listener throws", ({mock}) => {
     const {sink, source, channel, errors} = setup();
     const report = mock.method(console, "error", () => {});
