@@ -255,8 +255,10 @@ export class MainPusherSource implements PusherSource {
                 if (this.disposed) return listener.complete();
                 const errors = this.channelSendErrors(channelName);
                 errors.selectors.add(listener);
+                errors.snapshot = undefined;
                 detach = () => {
                     errors.selectors.delete(listener);
+                    errors.snapshot = undefined;
                     if (errors.selectors.size === 0) this.sendErrors.delete(channelName);
                 };
                 if (errors.latest) this.notifySendError(listener, errors.latest);
@@ -497,7 +499,8 @@ export class MainPusherSource implements PusherSource {
         const errors = this.sendErrors.get(error.payload.channelName);
         if (!errors) return;
         errors.latest = error;
-        [...errors.selectors].forEach(listener => this.notifySendError(listener, error));
+        const snapshot = (errors.snapshot ??= [...errors.selectors]);
+        snapshot.forEach(listener => this.notifySendError(listener, error));
     }
 
     private notifySendError(listener: Listener<SendError>, error: SendError): void {
@@ -1148,6 +1151,7 @@ interface ChannelState {
 interface SendErrorStream {
     latest?: SendError;
     selectors: Set<Listener<SendError>>;
+    snapshot?: readonly Listener<SendError>[] | undefined;
 }
 
 interface MemberStream extends EventListeners<Member[]> {

@@ -46,6 +46,56 @@ test("reports failures on unobserved channels without retaining send error entri
     assert.deepEqual(failures, payloads.map(payload => ({payload, reason: "channel-not-found"})));
 });
 
+test("snapshots send error selectors once per membership change", ({mock}) => {
+    mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, source} = setupDriver(mock);
+    const observe = () => source.selectSendErrors(missing.channelName).subscribe({next: () => {}});
+    const first = observe();
+    const {selectors} = source.sendErrors.get(missing.channelName);
+    const iterate = mock.method(selectors, Symbol.iterator);
+    const failTwice = () => {
+        sink.shamefullySendNext(missing);
+        sink.shamefullySendNext(missing);
+    };
+
+    failTwice();
+    assert.equal(iterate.mock.callCount(), 1);
+    const second = observe();
+    failTwice();
+    assert.equal(iterate.mock.callCount(), 2);
+    first.unsubscribe();
+    mock.timers.tick(0);
+    failTwice();
+    assert.equal(iterate.mock.callCount(), 3);
+    second.unsubscribe();
+    mock.timers.tick(0);
+    assert.equal(source.sendErrors.size, 0);
+});
+
+test("a reentrant send error selector gets one replay and joins the next dispatch in order", ({mock}) => {
+    const {sink, source} = setupDriver(mock);
+    const received = [];
+    const observe = name => source.selectSendErrors(missing.channelName).addListener({
+        next: error => received.push([name, error.payload.eventName])
+    });
+    source.selectSendErrors(missing.channelName).addListener({
+        next: error => {
+            received.push(["first", error.payload.eventName]);
+            error.payload.eventName = "client-mutated";
+            if (received.length === 1) observe("late");
+        }
+    });
+    observe("second");
+
+    sink.shamefullySendNext(missing);
+    sink.shamefullySendNext({...missing, eventName: "client-next"});
+
+    assert.deepEqual(received, [
+        ["first", missing.eventName], ["late", missing.eventName], ["second", missing.eventName],
+        ["first", "client-next"], ["second", "client-next"], ["late", "client-next"]
+    ]);
+});
+
 test("shares send errors until the last selector stops and can observe again", ({mock}) => {
     mock.timers.enable({apis: ["setTimeout"]});
     const {sink, source} = setupDriver(mock);
