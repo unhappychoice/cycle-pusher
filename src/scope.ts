@@ -55,4 +55,4 @@ export const validateBaseChannelName = (channelName: string): void => {
 };
 
 const reservedPrefixOf = (channelName: string): string =>
-    RESERVED_PREFIXES.filter(prefix => channelName.indexOf(prefix) === 0)[0] || "";
+    RESERVED_PREFIXES.find(prefix => channelName.startsWith(prefix)) || "";
