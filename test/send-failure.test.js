@@ -334,6 +334,28 @@ test("reports queued and later sends when a retained channel fails reauthorizati
     ]);
 });
 
+test("defers the error and callback for a send that fails during replay", t => {
+    const notifications = [];
+    const {sink, source} = setupDriver(t.mock, {
+        onSendFailure: ({payload}) => notifications.push(`callback ${payload.data}`)
+    });
+    t.after(() => source.dispose());
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    source.selectSendErrors(missing.channelName).addListener({});
+    sink.shamefullySendNext({...missing, data: 1});
+
+    source.selectSendErrors(missing.channelName).addListener({
+        next: ({payload}) => {
+            notifications.push(`error ${payload.data}`);
+            if (payload.data === 1) sink.shamefullySendNext({...missing, data: 2});
+        }
+    });
+
+    assert.deepEqual(notifications, ["callback 1", "error 1"]);
+    t.mock.timers.tick(0);
+    assert.deepEqual(notifications, ["callback 1", "error 1", "error 2", "callback 2"]);
+});
+
 test("snapshots a nested invalid event before the sink input is reused", t => {
     const rejected = {...valid, eventName: "message"};
     const input = {...rejected};

@@ -507,10 +507,14 @@ export class MainPusherSource implements PusherSource {
 
     private notifySendError(listener: Listener<SendError>, error: SendError): void {
         if (this.disposed) return;
+        const wasReporting = this.reportingSendError;
+        this.reportingSendError = true;
         try {
             listener.next({...error, payload: {...error.payload}});
         } catch (cause) {
             console.error("Pusher send error listener threw", cause);
+        } finally {
+            this.reportingSendError = wasReporting;
         }
     }
 
