@@ -558,7 +558,7 @@ and where to start reading the source.
 
 ### Lint and formatting
 
-After `npm ci`, run `npm run lint` to check the library, example, and test files.
+After `npm ci`, run `npm run lint` to check the library, example, tests, and VitePress configuration.
 Run `npm run format:check` to check formatting or `npm run format` to apply it.
 
 ### License
