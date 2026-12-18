@@ -252,7 +252,7 @@ export class MainPusherSource implements PusherSource {
     public selectSendErrors(channelName: string): Stream<SendError> {
         if (this.disposed) return Stream.empty();
         let detach: (() => void) | undefined;
-        return Stream.createWithMemory<SendError>({
+        const stream = Stream.createWithMemory<SendError>({
             start: listener => {
                 if (this.disposed) return listener.complete();
                 const errors = this.channelSendErrors(channelName);
@@ -269,6 +269,10 @@ export class MainPusherSource implements PusherSource {
                 remove?.();
             }
         });
+        // MemoryStream replays directly to additional listeners without starting the producer.
+        const add = stream._add.bind(stream);
+        stream._add = listener => this.withSendErrorGuard(() => add(listener));
+        return stream;
     }
 
     public send(input: PayloadInput): void {
@@ -450,8 +454,7 @@ export class MainPusherSource implements PusherSource {
             return;
         }
 
-        this.reportingSendError = true;
-        try {
+        this.withSendErrorGuard(() => {
             if (error.reason === "invalid-event-name") {
                 this.onSendFailure?.(error);
                 return;
@@ -459,8 +462,16 @@ export class MainPusherSource implements PusherSource {
             const failure = this.createSendFailure(error);
             this.emitSendError(error);
             if (failure) this.onSendFailure?.(failure);
+        });
+    }
+
+    private withSendErrorGuard(notify: () => void): void {
+        const wasReporting = this.reportingSendError;
+        this.reportingSendError = true;
+        try {
+            notify();
         } finally {
-            this.reportingSendError = false;
+            this.reportingSendError = wasReporting;
         }
     }
 
@@ -507,14 +518,10 @@ export class MainPusherSource implements PusherSource {
 
     private notifySendError(listener: Listener<SendError>, error: SendError): void {
         if (this.disposed) return;
-        const wasReporting = this.reportingSendError;
-        this.reportingSendError = true;
         try {
             listener.next({...error, payload: {...error.payload}});
         } catch (cause) {
             console.error("Pusher send error listener threw", cause);
-        } finally {
-            this.reportingSendError = wasReporting;
         }
     }
 
