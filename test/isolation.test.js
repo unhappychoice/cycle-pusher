@@ -67,6 +67,18 @@ const typeChange = /Isolation scope .* changes the channel type/;
     });
 });
 
+test("sink isolation stops checking prefixes after the first match", (t) => {
+    const {source} = setup();
+    const channelName = Object("private-encrypted-cache-location");
+    const startsWith = t.mock.method(channelName, "startsWith");
+    const sink = source.isolateSink(Stream.of({channelName, eventName: "new"}), "room1");
+    const next = t.mock.fn();
+    sink.addListener({next});
+
+    assert.deepEqual(startsWith.mock.calls.map(call => call.arguments), [["private-encrypted-cache-"]]);
+    assert.equal(next.mock.calls[0].arguments[0].channelName, "private-encrypted-cache-room1.location");
+});
+
 test("isolation scopes selected channels and outgoing payloads", (t) => {
     const channel = {bind_global() {}, unbind_global() {}};
     const subscribe = t.mock.fn(() => channel);
