@@ -28,9 +28,10 @@ npm --prefix example run typecheck
 npm --prefix example run build
 ```
 
-Lint covers the library, example, and test files. Formatting checks cover the
-library source, the example's source, scripts, and tests, and the hand-written
-JSON configuration files. `npm run test:all`
+Lint covers the library, example, tests, and VitePress configuration.
+Formatting checks cover the library source, the example's source, scripts,
+and tests, the VitePress configuration, and hand-written JSON files including
+`docs/package.json`. `npm run test:all`
 builds the library and runs both the library and example suites. The example
 tests use a mocked Pusher connection, so they need no Pusher account.
 The example type check uses the locally built package's public declarations.
