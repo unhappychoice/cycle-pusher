@@ -24,6 +24,7 @@ import {
     snapshotMembers,
     toMember
 } from "./members";
+import {PendingSends, SendQueue} from "./pendingSends";
 import {SUBSCRIPTION_ERROR, SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
 import {SubscriptionStateStream} from "./subscriptionStateStream";
 
@@ -31,7 +32,6 @@ const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
 const CHANNEL_RESET_STATES: ConnectionState[] = ["connecting", "disconnected"];
 const SEND_BATCH_SIZE = 100;
 const SUBSCRIPTION_WAIT_MS = 20_000;
-const MAX_PENDING_SENDS = 1000;
 const MAX_DEFERRED_SEND_ERRORS = 1000;
 const MAX_CANCELLED_CHANNELS = 32;
 
@@ -39,8 +39,7 @@ type SendNotification = SendError | Extract<SendFailure, {reason: "invalid-event
 
 export class MainPusherSource implements PusherSource {
     private connectionState$: MemoryStream<ConnectionState>;
-    private pending = new Map<string, SendQueue<PayloadInput>>();
-    private pendingSendCount = 0;
+    private readonly pending = new PendingSends();
     private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private draining = new Set<string>();
     private sendErrors = new Map<string, SendErrorStream>();
@@ -97,7 +96,7 @@ export class MainPusherSource implements PusherSource {
             });
         });
         this.bindConnection("connected", () => {
-            this.pending.forEach((_queue, channelName) => this.waitForSubscription(channelName));
+            this.pending.forEachChannel(channelName => this.waitForSubscription(channelName));
         });
         UNAVAILABLE_STATES.forEach(state => {
             this.bindConnection(state, () => this.failPending(state));
@@ -125,8 +124,7 @@ export class MainPusherSource implements PusherSource {
         this.connectionUnbind.clear();
         this.acknowledgements.reset();
         this.clearSubscriptionTimers();
-        this.pending.clear();
-        this.pendingSendCount = 0;
+        this.pending.detachAll();
         const {receivers, memberStreams, outboundChannels, cancelledChannels} = this.channelState;
         const listeners = new Set<Listener<any>>();
         memberStreams.forEach(roster => roster.active.forEach(listener => listeners.add(listener)));
@@ -296,21 +294,18 @@ export class MainPusherSource implements PusherSource {
             this.channelState.receivers.get(payload.channelName)?.subscriptionState.status === "failed"
         ) {
             this.report({payload, reason: "subscription-error"});
-        } else if (this.pendingSendCount >= MAX_PENDING_SENDS) {
+        } else if (this.pending.full) {
             this.report({payload, reason: "queue-overflow"});
         } else {
             const receiver = this.getReceiver(channelName, channel);
             if (!receiver.unbindGlobal && !receiver.unbindOutbound) {
                 this.bindOutbound(channelName, receiver);
             }
-            const queued = this.pending.get(channelName);
-            if (!queued && !this.draining.has(channelName) && this.canSend(channel)) {
+            if (!this.pending.has(channelName) && !this.draining.has(channelName) && this.canSend(channel)) {
                 this.sendImmediately(channel, payload);
                 return;
             }
-            if (queued) queued.push(payload);
-            else this.pending.set(channelName, new SendQueue(payload));
-            this.pendingSendCount++;
+            this.pending.enqueue(payload);
             this.waitForSubscription(channelName);
             this.drain(channel, channelName);
         }
@@ -555,9 +550,7 @@ export class MainPusherSource implements PusherSource {
 
     private failPending(state: string): void {
         this.clearSubscriptionTimers();
-        const pending = this.pending;
-        this.pending = new Map();
-        this.pendingSendCount = 0;
+        const pending = this.pending.detachAll();
         pending.forEach(queue => this.enqueueFailures(queue, "connection-unavailable", state));
         pending.forEach((_queue, channelName) => this.releaseReceiveChannel(channelName));
         this.flushSendErrors();
@@ -594,12 +587,11 @@ export class MainPusherSource implements PusherSource {
             const batchSize = Math.min(queued.length, SEND_BATCH_SIZE);
             for (let sent = 0; sent < batchSize && this.pending.get(channelName) === queued; sent++) {
                 if (!this.canSend(channel)) break;
-                this.pendingSendCount--;
-                this.trigger(channel, queued.dequeue());
+                this.trigger(channel, this.pending.dequeue(channelName));
             }
         } finally {
             if (this.pending.get(channelName) === queued && !queued.length) {
-                this.pending.delete(channelName);
+                this.pending.detach(channelName);
                 this.releaseReceiveChannel(channelName);
             }
             this.continueDrain(channel, channelName);
@@ -632,9 +624,7 @@ export class MainPusherSource implements PusherSource {
 
     private failQueuedSubscription(channelName: string, cause: unknown, notify?: () => void): void {
         this.clearSubscriptionTimer(channelName);
-        const queued = this.pending.get(channelName);
-        this.pending.delete(channelName);
-        this.pendingSendCount -= queued?.length ?? 0;
+        const queued = this.pending.detach(channelName);
         if (queued) this.enqueueFailures(queued, "subscription-error", cause);
         notify?.();
         this.releaseReceiveChannel(channelName);
@@ -1150,36 +1140,6 @@ export class MainPusherSource implements PusherSource {
                 this.pusher.unsubscribe(channel.name);
             }
         });
-    }
-}
-
-class SendQueue<T> {
-    private entries = new Map<number, T>();
-    private head = 0;
-    private tail = 0;
-
-    constructor(...entries: T[]) {
-        entries.forEach(entry => this.push(entry));
-    }
-
-    get length(): number {
-        return this.entries.size;
-    }
-
-    push(payload: T): void {
-        this.entries.set(this.tail++, payload);
-    }
-
-    dequeue(): T {
-        const index = this.head++;
-        const payload = this.entries.get(index)!;
-        this.entries.delete(index);
-        return payload;
-    }
-
-    clear(): void {
-        this.entries.clear();
-        this.head = this.tail = 0;
     }
 }
 
