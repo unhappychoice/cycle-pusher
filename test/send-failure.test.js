@@ -334,7 +334,7 @@ test("reports queued and later sends when a retained channel fails reauthorizati
     ]);
 });
 
-for (const stream of ["a new stream", "the same stream"]) {
+for (const stream of ["a new stream", "the same stream", "the same isolated stream"]) {
     test(`defers the error and callback for a send that fails during replay on ${stream}`, t => {
         const notifications = [];
         const {sink, source} = setupDriver(t.mock, {
@@ -342,15 +342,19 @@ for (const stream of ["a new stream", "the same stream"]) {
         });
         t.after(() => source.dispose());
         t.mock.timers.enable({apis: ["setTimeout"]});
-        const errors = source.selectSendErrors(missing.channelName);
+        const isolated = stream === "the same isolated stream";
+        const selector = isolated ? source.isolateSource(source, "team") : source;
+        const channelName = isolated ? "private-team.outbox" : missing.channelName;
+        const send = data => sink.shamefullySendNext({...missing, channelName, data});
+        const errors = selector.selectSendErrors(missing.channelName);
         errors.addListener({});
-        sink.shamefullySendNext({...missing, data: 1});
+        send(1);
 
-        const replay = stream === "the same stream" ? errors : source.selectSendErrors(missing.channelName);
+        const replay = stream === "a new stream" ? selector.selectSendErrors(missing.channelName) : errors;
         replay.addListener({
             next: ({payload}) => {
                 notifications.push(`error ${payload.data}`);
-                if (payload.data === 1) sink.shamefullySendNext({...missing, data: 2});
+                if (payload.data === 1) send(2);
             }
         });
 

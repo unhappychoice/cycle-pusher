@@ -269,10 +269,7 @@ export class MainPusherSource implements PusherSource {
                 remove?.();
             }
         });
-        // MemoryStream replays directly to additional listeners without starting the producer.
-        const add = stream._add.bind(stream);
-        stream._add = listener => this.withSendErrorGuard(() => add(listener));
-        return stream;
+        return this.guardSendErrorReplay(stream);
     }
 
     public send(input: PayloadInput): void {
@@ -382,7 +379,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     public isolateSource(source: PusherSource, scope: string): PusherSource {
-        return isolatePusherSource(source, scope);
+        return isolatePusherSource(source, scope, stream => this.guardSendErrorReplay(stream));
     }
 
     public retainChannel(channelName: string): void {
@@ -463,6 +460,13 @@ export class MainPusherSource implements PusherSource {
             this.emitSendError(error);
             if (failure) this.onSendFailure?.(failure);
         });
+    }
+
+    private guardSendErrorReplay(stream: Stream<SendError>): Stream<SendError> {
+        // MemoryStream replays directly to additional listeners without starting the producer.
+        const add = stream._add.bind(stream);
+        stream._add = listener => this.withSendErrorGuard(() => add(listener));
+        return stream;
     }
 
     private withSendErrorGuard(notify: () => void): void {
