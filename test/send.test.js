@@ -83,9 +83,9 @@ require.cache[pusherModule].exports = originalPusher;
 
 const payload = {channelName: "private-room", eventName: "client-message", data: {id: 1}};
 
-function setup() {
+function setup(onSendFailure) {
     const sink = Stream.create();
-    const source = makePusherDriver("key", {})(sink);
+    const source = makePusherDriver("key", {}, onSendFailure)(sink);
     const socket = FakePusher.instance;
     source.select(payload.channelName, "message").addListener({});
     const errors = [];
@@ -504,6 +504,72 @@ test("delivers each send failure past an earlier throwing selector and replays t
         ["Pusher send error listener threw", listenerError],
         ["Pusher send error listener threw", listenerError]
     ]);
+});
+
+function queueTwoChannels(firstCount) {
+    const failures = [];
+    const context = setup(failure => failures.push(failure));
+    const {sink, source, socket, errors} = context;
+    const channelName = "private-other";
+    source.select(channelName, "message").addListener({});
+    source.selectSendErrors(channelName).addListener({next: error => errors.push(error)});
+    const events = Array.from({length: firstCount + 100}, (_, data) => ({
+        ...payload, channelName: data < firstCount ? payload.channelName : channelName, data
+    }));
+    events.forEach(event => sink.shamefullySendNext(event));
+    socket.connect();
+    return {...context, other: socket.channel(channelName), failures, events};
+}
+
+for (const reason of ["trigger-rejected", "trigger-error"]) {
+    test(`shares the queued notification budget across channels for ${reason}`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const {sink, source, channel, other, errors, failures, events} = queueTwoChannels(100);
+        const cause = new Error("Invalid event");
+        const trigger = () => {
+            if (reason === "trigger-error") throw cause;
+            return false;
+        };
+        channel.trigger = trigger;
+        other.trigger = trigger;
+        succeed(channel);
+        succeed(other);
+
+        const check = delivered => {
+            assert.deepEqual(errors, delivered.map(payload =>
+                reason === "trigger-error" ? {payload, reason, cause} : {payload, reason}
+            ));
+            assert.deepEqual(failures, delivered.map(payload =>
+                reason === "trigger-error" ? {payload, reason, error: cause} : {payload, reason}
+            ));
+        };
+        check(events.slice(0, 100));
+        sink.shamefullySendNext(payload);
+        check([...events.slice(0, 100), payload]);
+        t.mock.timers.runAll();
+        check([...events.slice(0, 100), payload, ...events.slice(100)]);
+        source.dispose();
+    });
+}
+
+test("keeps older subscription errors ahead of queued rejections and discards the rest on disposal", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {source, channel, other, errors, failures, events} = queueTwoChannels(101);
+    const cause = {status: 403};
+    channel.emit("pusher:subscription_error", cause);
+    other.trigger = () => false;
+    succeed(other);
+    assert.equal(errors.length, 100);
+    assert.deepEqual(failures, []);
+
+    setTimeout(() => source.dispose(), 0);
+    t.mock.timers.runAll();
+    const rejected = events.slice(101, 200).map(payload => ({payload, reason: "trigger-rejected"}));
+    assert.deepEqual(errors, [
+        ...events.slice(0, 101).map(payload => ({payload, reason: "subscription-error", cause})),
+        ...rejected
+    ]);
+    assert.deepEqual(failures, rejected);
 });
 
 test("reports both a rejected queued trigger and a thrown immediate trigger", () => {
