@@ -1025,17 +1025,12 @@ export class MainPusherSource implements PusherSource {
     }
 
     private resetSubscriptionStates(): void {
-        const state: SubscriptionState = Object.freeze({status: "joining"});
+        const state: SubscriptionState = {status: "joining"};
         const notifications: (() => void)[] = [];
-        this.channelState.receivers.forEach(receiver => {
+        this.channelState.receivers.forEach((receiver, channelName) => {
             receiver.pendingError = undefined;
-            if (receiver.subscriptionState.status === "joining") return;
-            receiver.subscriptionState = state;
-            const listeners = receiver.subscriptionListeners;
-            const snapshot = (listeners.snapshot ??= [...listeners.active]);
-            notifications.push(() =>
-                this.dispatch(listeners, state, () => receiver.subscriptionState === state, snapshot)
-            );
+            const notify = this.commitSubscriptionState(channelName, state);
+            if (notify) notifications.push(notify);
         });
         notifications.forEach(notify => notify());
     }

@@ -158,6 +158,26 @@ test("a reset updates every channel before notifying any state listener", t => {
     assert.deepEqual(replay, [joining]);
     assert.deepEqual(late.values, [joining]);
     assert.deepEqual(other.values, [joining, ready, joining]);
+    assert.ok(Object.isFrozen(other.values.at(-1)));
+});
+
+test("a reset skips a pending joining notification if another listener confirms that channel", t => {
+    const {pusher, source} = setup(t);
+    pusher.connection.updateState("connected", {socket_id: "123.456"});
+    const room = source.selectSubscriptionState("room");
+    observe(room);
+    const other = observe(source.selectSubscriptionState("other"));
+    confirm(pusher, "room");
+    confirm(pusher, "other");
+    room.addListener({
+        next: state => {
+            if (state.status === "joining") confirm(pusher, "other");
+        }
+    });
+
+    pusher.connection.updateState("connecting");
+
+    assert.deepEqual(other.values, [joining, ready, ready]);
 });
 
 test("authorization failure is replayed with its original cause and a receive selector can retry", t => {
