@@ -1055,8 +1055,10 @@ function mockAuthorizationRequests(t) {
 
 [
     ["malformed channel_data", {auth: "test-key:test-signature", channel_data: "{"}, "Invalid presence authorization channel_data"],
+    ["channel_data that decodes to null", {auth: "test-key:test-signature", channel_data: "null"}, "Invalid presence authorization channel_data"],
     ["a missing user_id", {auth: "test-key:test-signature", channel_data: "{}"}, "Invalid presence authorization channel_data"],
     ["a boolean user_id", {auth: "test-key:test-signature", channel_data: '{"user_id":true}'}, "Invalid presence authorization channel_data"],
+    ["a numeric user_id but no auth", {channel_data: '{"user_id":0}'}, "Channel authorization response must contain an auth string"],
     ["a null response", null, "Invalid presence authorization response"],
     ["an auth-only response without sign-in", {auth: "test-key:test-signature"}, "Presence authorization requires channel_data or an authenticated user"],
 ].forEach(([scenario, response, message]) => {
