@@ -67,6 +67,15 @@ three membership selectors require a channel name beginning with `presence-`.
 
 ## A selector throws before it subscribes
 
-Channel names such as `constructor`, `__proto__`, and `toString` conflict with
-inherited JavaScript properties. Rename the channel and use the new name on
-both the publishing and receiving sides.
+Match the exception message to the channel name or [isolation scope](../README.md#isolation)
+that needs changing.
+
+| Message fragment | What to check |
+| --- | --- |
+| `conflicts with an inherited property` | The driver checks the channel name after applying any scope. Rename unscoped channels such as `constructor`, `__proto__`, and `toString`. In scope `room`, selecting `constructor` works because the actual channel is `room.constructor`. |
+| `A presence channel is required` | Use a `presence-` channel for `selectMembers`, `selectMemberAdded`, and `selectMemberRemoved`. |
+| `Pusher isolation base channel names must not contain dots` | Pass only the local name to the isolated selector. For `private-room.messages` in scope `room`, select `private-messages`. |
+| `changes the channel type` | Choose a scope that preserves the channel prefix. For example, use `room1` instead of `cache-room1` for `private-location` to avoid turning it into a cache channel. |
+
+If you change the actual channel name, update the publisher and any authorization
+rules to match.
