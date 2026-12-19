@@ -32,6 +32,22 @@ function observe(stream) {
     return {values, complete, subscription};
 }
 
+test("event-only channels track subscription changes without dispatching state", t => {
+    const {pusher, source} = setup(t);
+    pusher.connection.updateState("connected", {socket_id: "123.456"});
+    observe(source.select("room", "message"));
+    const dispatch = t.mock.method(source, "dispatch");
+
+    confirm(pusher, "room");
+    pusher.connection.updateState("connecting");
+    pusher.connection.updateState("connected", {socket_id: "789.012"});
+    confirm(pusher, "room");
+
+    assert.equal(dispatch.mock.callCount(), 0);
+    assert.equal(source.channelState.receivers.get("room").subscriptionListeners.snapshot, undefined);
+    assert.deepEqual(observe(source.selectSubscriptionState("room")).values, [ready]);
+});
+
 test("a state listener added from a subscription success callback immediately receives ready", t => {
     const {pusher, source} = setup(t);
     let snapshots;
@@ -139,16 +155,20 @@ test("a reset updates every channel before notifying any state listener", t => {
     connection.updateState("connected", {socket_id: "123.456"});
     const room = source.selectSubscriptionState("room");
     observe(room);
+    observe(source.select("events", "message"));
     const other = observe(source.selectSubscriptionState("other"));
     confirm(pusher, "room");
+    confirm(pusher, "events");
     confirm(pusher, "other");
     assert.deepEqual(other.values, [joining, ready]);
 
     let late;
+    let events;
     let replay;
     room.addListener({
         next: state => {
             if (state.status !== "joining") return;
+            events = observe(source.selectSubscriptionState("events"));
             late = observe(source.selectSubscriptionState("other"));
             replay = late.values.slice();
         }
@@ -156,6 +176,7 @@ test("a reset updates every channel before notifying any state listener", t => {
     connection.updateState("connecting");
 
     assert.deepEqual(replay, [joining]);
+    assert.deepEqual(events.values, [joining]);
     assert.deepEqual(late.values, [joining]);
     assert.deepEqual(other.values, [joining, ready, joining]);
     assert.ok(Object.isFrozen(other.values.at(-1)));
