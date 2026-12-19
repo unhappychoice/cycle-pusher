@@ -276,7 +276,7 @@ export class MainPusherSource implements PusherSource {
         const {eventName, channelName, data} = input;
         const payload = {channelName, eventName, data};
         if (typeof eventName !== "string" || !eventName.startsWith("client-")) {
-            this.report({payload, reason: "invalid-event-name"});
+            if (this.onSendFailure) this.report({payload, reason: "invalid-event-name"});
             return;
         }
         const channel = this.pusher.channel(payload.channelName);
