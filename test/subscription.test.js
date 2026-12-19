@@ -2166,41 +2166,36 @@ test("invalid encrypted AJAX authorization reports one subscription error and al
     const errors = [];
     source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
 
-    const respond = (xhr, sharedSecret) => {
-        const responseText = JSON.stringify({auth: "test-key:signature", shared_secret: sharedSecret});
-        Object.assign(xhr, {readyState: 4, status: 200, responseText});
-        xhr.onreadystatechange();
-    };
-
-    assert.equal(requests.length, 1);
+    const auth = "test-key:signature";
+    const invalidResponses = [
+        null,
+        {auth, shared_secret: "!!!!"},
+        {auth, shared_secret: "A".repeat(42) + "!="},
+    ];
+    const failure = {type: "AuthError", error: "Invalid shared_secret for encrypted channel"};
     await nextTurn();
-    assert.doesNotThrow(() => respond(requests[0], "!!!!"));
-    assert.deepEqual(errors, [{type: "AuthError", error: "Invalid shared_secret for encrypted channel"}]);
-    assert.equal(pusher.channel(channel).subscriptionPending, false);
-    assert.equal(sendEvent.mock.callCount(), 0);
-
-    source.select(channel, "message").addListener({next: () => {}});
-    assert.equal(requests.length, 2);
-    assert.doesNotThrow(() => respond(requests[1], "A".repeat(42) + "!="));
-    assert.deepEqual(errors, [
-        {type: "AuthError", error: "Invalid shared_secret for encrypted channel"},
-        {type: "AuthError", error: "Invalid shared_secret for encrypted channel"},
-    ]);
-    assert.equal(pusher.channel(channel).subscriptionPending, false);
-    assert.equal(sendEvent.mock.callCount(), 0);
+    invalidResponses.forEach((response, index) => {
+        if (index > 0) source.select(channel, "message").addListener({next: assert.fail});
+        assert.equal(requests.length, index + 1);
+        assert.doesNotThrow(() => finishAuthorization(requests[index], response));
+        assert.deepEqual(errors, Array(index + 1).fill(failure));
+        assert.equal(pusher.channel(channel).subscriptionPending, false);
+        assert.equal(sendEvent.mock.callCount(), 0);
+    });
 
     const successes = [];
     source.select(channel, "pusher:subscription_succeeded").addListener({next: data => successes.push(data)});
-    assert.equal(requests.length, 3);
-    respond(requests[2], Buffer.alloc(32).toString("base64"));
+    assert.equal(requests.length, invalidResponses.length + 1);
+    const channel_data = JSON.stringify({user_id: "alice"});
+    finishAuthorization(requests.at(-1), {auth, channel_data, shared_secret: Buffer.alloc(32).toString("base64")});
     assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
-        ["pusher:subscribe", {auth: "test-key:signature", channel, channel_data: undefined}],
+        ["pusher:subscribe", {auth, channel, channel_data}],
     ]);
     pusher.connection.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
     t.mock.timers.tick(10_000);
     assert.equal(pusher.channel(channel).subscribed, true);
     assert.deepEqual(successes, [{}]);
-    assert.equal(errors.length, 2);
+    assert.equal(errors.length, invalidResponses.length);
 });
 
 test("a legacy authorizer receives the channel and socket ID without starting AJAX", (t) => {
