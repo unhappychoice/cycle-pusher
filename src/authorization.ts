@@ -27,7 +27,6 @@ const installUserAuthentication = (socket: Pusher, options: Options): (() => voi
         transport: "ajax" as const,
         ...options.userAuthentication
     };
-    if (authentication.transport !== "ajax") return;
     if ("customHandler" in authentication && authentication.customHandler != null) return;
 
     let cancelPending: (() => void) | undefined;
@@ -72,12 +71,20 @@ const installUserAuthentication = (socket: Pusher, options: Options): (() => voi
             callback(null, data);
         };
         try {
-            const query = encodeQuery([["socket_id", socketId], ...customParamEntries(authentication)]);
-            request = requestAjax(authentication, query, "user-authentication", onResult);
+            const query = composeAuthorizationQuery(
+                authentication,
+                [["socket_id", socketId]],
+                "user authentication"
+            );
+            if (query instanceof Error) return onResult(query, null);
+            request = requestAuthorization(authentication, query, "user-authentication", onResult);
             if (cancelled) request?.abort();
         } catch (error) {
             if (cancelPending !== cancel) throw error;
-            onResult(new Error("AJAX user authentication setup failed"), null);
+            onResult(
+                new Error(`${authentication.transport.toUpperCase()} user authentication setup failed`),
+                null
+            );
         }
     };
     return () => cancelPending?.();
@@ -297,7 +304,14 @@ export const installAuthorization = (
         };
         try {
             if (transportOptions) {
-                const query = composeAuthorizationQuery(transportOptions, params);
+                const query = composeAuthorizationQuery(
+                    transportOptions,
+                    [
+                        ["socket_id", params.socketId],
+                        ["channel_name", params.channelName]
+                    ],
+                    "channel authorization"
+                );
                 if (query instanceof Error) return onResult(query, null);
                 const authorize = transportOptions.transport === "jsonp" ? authorizeJsonp : authorizeAjax;
                 request = authorize(transportOptions, query, onResult);
@@ -408,23 +422,19 @@ const isValidPresenceChannelData = (channelData: string): boolean => {
     }
 };
 
-const reservedAuthorizationParams = ["socket_id", "channel_name"];
-const reservedJsonpParams = [...reservedAuthorizationParams, "callback"];
+const reservedJsonpParams = ["socket_id", "channel_name", "callback"];
 
 const composeAuthorizationQuery = (
     options: TransportOptions,
-    params: Parameters<ChannelAuthorizer>[0]
+    required: [string, string][],
+    kind: "user authentication" | "channel authorization"
 ): string | Error => {
     const customEntries = customParamEntries(options);
-    const reservedParams = options.transport === "jsonp" ? reservedJsonpParams : reservedAuthorizationParams;
-    const reservedEntry = customEntries.find(([key]) => reservedParams.indexOf(key) !== -1);
-    if (reservedEntry) return new Error(`Reserved channel authorization parameter: ${reservedEntry[0]}`);
-    const queryParams: [string, string | undefined][] = [
-        ["socket_id", params.socketId],
-        ["channel_name", params.channelName],
-        ...customEntries
-    ];
-    return encodeQuery(queryParams);
+    const reserved = required.map(([key]) => key);
+    if (options.transport === "jsonp") reserved.push("callback");
+    const collision = customEntries.find(([key]) => reserved.indexOf(key) !== -1);
+    if (collision) return new Error(`Reserved ${kind} parameter: ${collision[0]}`);
+    return encodeQuery([...required, ...customEntries]);
 };
 
 const customParamEntries = (options: TransportOptions) => [
@@ -496,10 +506,10 @@ const authorizeAjax = (
 ): AuthorizationRequest | undefined => {
     const onResult: AuthorizationCallback = (error, data) =>
         callback(sanitizeAjaxError(error, "Channel authorization"), data);
-    return requestAjax(options, query, "channel-authorization", onResult);
+    return requestAuthorization(options, query, "channel-authorization", onResult);
 };
 
-const requestAjax = (
+const requestAuthorization = (
     options: TransportOptions,
     query: string,
     kind: "channel-authorization" | "user-authentication",
@@ -507,10 +517,10 @@ const requestAjax = (
 ): AuthorizationRequest | undefined => {
     const runtime = Pusher.Runtime;
     // Pusher 8's AJAX transport returns the XHR even though the shared transport type returns void.
-    const ajax = runtime.getAuthorizers().ajax as (
+    const authorize = runtime.getAuthorizers()[options.transport] as (
         ...args: Parameters<AjaxTransport>
     ) => AuthorizationRequest | undefined;
-    return ajax(runtime, query, options, kind as Parameters<AjaxTransport>[3], callback);
+    return authorize(runtime, query, options, kind as Parameters<AjaxTransport>[3], callback);
 };
 
 const sanitizeAjaxError = (
