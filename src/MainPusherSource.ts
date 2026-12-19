@@ -1039,6 +1039,7 @@ export class MainPusherSource implements PusherSource {
         }
         receiver.subscriptionState = Object.freeze(state);
         const listeners = receiver.subscriptionListeners;
+        if (listeners.active.size === 0) return;
         const snapshot = (listeners.snapshot ??= [...listeners.active]);
         return () => this.dispatch(listeners, state, () => receiver.subscriptionState === state, snapshot);
     }
