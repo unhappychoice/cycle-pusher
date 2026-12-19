@@ -137,10 +137,15 @@ you use with `select`. A later accepted send can retain the channel again.
 Sends to registered public channels are rejected before queueing and emit a
 `public-channel` error through `selectSendErrors(channelName)`.
 
-Listen to `selectSendErrors(channelName)` before sending. While at least one
-send-error selector is active for the channel, a new listener immediately
-receives the most recent error, if any. The driver clears that error when the
-last send-error selector stops. It saves no errors reported while none are active.
+Listen to `selectSendErrors(channelName)` before sending to avoid missing errors.
+The driver queues deferred notifications even when no send-error selector is
+active. A listener that joins between batches can receive failures from earlier
+sends that are still awaiting notification. If no send-error selector is active
+for the channel at delivery time, the driver discards that stream notification.
+
+While at least one send-error selector is active for the channel, a new listener
+immediately receives the most recent error delivered to the stream, if any.
+The driver clears this replay value when the last send-error selector stops.
 
 The stream also reports authorization failures, subscription confirmation
 timeouts, connection failures, and overflow of the 1,000-event pending queue
