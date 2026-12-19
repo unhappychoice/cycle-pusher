@@ -1,4 +1,5 @@
 import {InternalListener, MemoryStream, Stream} from "xstream";
+import {completeStream} from "./completeStream";
 import {ConnectionState} from "./interfaces";
 
 export class ConnectionStateStream extends MemoryStream<ConnectionState> {
@@ -20,6 +21,10 @@ export class ConnectionStateStream extends MemoryStream<ConnectionState> {
     public override _stopNow(): void {
         this.latest = undefined;
         super._stopNow();
+    }
+
+    public override _c(): void {
+        completeStream(this, this._ils, this._d && this._dl);
     }
 
     public override _x(): void {
@@ -48,6 +53,10 @@ export class ChannelResetStream extends Stream<void> {
                 // Keep reset observer failures out of Pusher's connection dispatch.
             }
         });
+    }
+
+    public override _c(): void {
+        completeStream(this, this._ils, this._d && this._dl);
     }
 
     public override _x(): void {
