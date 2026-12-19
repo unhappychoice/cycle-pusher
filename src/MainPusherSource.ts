@@ -383,6 +383,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     public releaseOutboundChannel(channelName: string): void {
+        this.pending.release(channelName);
         if (this.channelState.outboundChannels.delete(channelName)) {
             if (this.channelState.receivers.has(channelName)) this.releaseReceiveChannel(channelName);
             else this.unsubscribeIfUnused(channelName);
@@ -428,7 +429,7 @@ export class MainPusherSource implements PusherSource {
         };
     }
 
-    private trigger(channel: Channel, payload: PayloadInput): void {
+    private trigger(channel: Channel, payload: PayloadInput, retain = true): void {
         let accepted: boolean;
         try {
             accepted = channel.trigger(payload.eventName, payload.data);
@@ -437,7 +438,7 @@ export class MainPusherSource implements PusherSource {
             return;
         }
         if (accepted === false) this.report({payload, reason: "trigger-rejected"});
-        else if (!this.disposed) this.retainChannel(payload.channelName);
+        else if (retain && !this.disposed) this.retainChannel(payload.channelName);
     }
 
     private report(error: SendNotification): void {
@@ -590,7 +591,8 @@ export class MainPusherSource implements PusherSource {
             const batchSize = Math.min(queued.length, SEND_BATCH_SIZE);
             for (let sent = 0; sent < batchSize && this.pending.get(channelName) === queued; sent++) {
                 if (!this.canSend(channel)) break;
-                this.trigger(channel, this.pending.dequeue(channelName));
+                const {payload, retain} = this.pending.dequeue(channelName);
+                this.trigger(channel, payload, retain);
             }
         } finally {
             if (this.pending.get(channelName) === queued && !queued.length) {
