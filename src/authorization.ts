@@ -507,7 +507,7 @@ const requestAjax = (
 ): AuthorizationRequest | undefined => {
     const runtime = Pusher.Runtime;
     // Pusher 8's AJAX transport returns the XHR even though the shared transport type returns void.
-    const ajax = runtime.getAuthorizers().ajax as (
+    const ajax = runtime.getAuthorizers()["ajax"] as (
         ...args: Parameters<AjaxTransport>
     ) => AuthorizationRequest | undefined;
     return ajax(runtime, query, options, kind as Parameters<AjaxTransport>[3], callback);
