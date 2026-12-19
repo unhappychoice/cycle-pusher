@@ -1185,6 +1185,47 @@ test("AJAX sign-in setup failure settles sign-in and leaves public subscriptions
     assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["hello"]]);
 });
 
+test("each driver instance reads user authentication once and keeps its selected handler", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const requests = mockAuthorizationRequests(t);
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const customHandler = t.mock.fn();
+    let reads = 0;
+    const driver = makePusherDriver("test-key", {
+        cluster: "test",
+        get userAuthentication() {
+            return ++reads === 2 ? {transport: "ajax", endpoint: "/signin"} : {customHandler};
+        },
+    });
+
+    const customSource = driver(Stream.empty());
+    t.after(() => customSource.dispose());
+    const custom = Pusher.instances.at(-1);
+    completeHandshake(t, custom.connection, "123.456");
+    custom.signin();
+    assert.equal(reads, 1);
+    assert.equal(custom.config.userAuthenticator, customHandler);
+    assert.equal(customHandler.mock.callCount(), 1);
+    assert.equal(requests.length, 0);
+
+    const ajaxSource = driver(Stream.empty());
+    t.after(() => ajaxSource.dispose());
+    const ajax = Pusher.instances.at(-1);
+    completeHandshake(t, ajax.connection, "234.567");
+    const errors = [];
+    ajax.user.bind("pusher:signin_error", error => errors.push(error));
+    ajax.signin();
+    assert.equal(reads, 2);
+    assert.deepEqual(requests[0].open.mock.calls[0].arguments, ["POST", "/signin", true]);
+    ajax.connection.updateState("connecting");
+    assert.equal(requests[0].abort.mock.callCount(), 1);
+    completeHandshake(t, ajax.connection, "345.678");
+    t.mock.timers.tick(10_000);
+    assert.equal(requests[1].abort.mock.callCount(), 1);
+    assert.deepEqual(errors, [{type: "AuthError", error: "User authentication timed out"}]);
+    assert.equal(reads, 2);
+});
+
 test("default AJAX sign-in sends the authentication response to Pusher", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const {pusher, requests, sendEvent} = setupAjaxSignin(t);
