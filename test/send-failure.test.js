@@ -34,6 +34,29 @@ test("continues after an invalid event and a missing channel when no callback is
     assert.deepEqual(sent, [[valid.eventName, valid.data, valid.channelName]]);
 });
 
+test("nested invalid events leave deferred capacity for send errors without a failure callback", t => {
+    const {sink, source} = setupDriver(t.mock, {onSendFailure: undefined});
+    t.after(() => source.dispose());
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const errors = [];
+    const invalid = {...missing, eventName: "message"};
+    const nested = {...missing, data: "nested"};
+    source.selectSendErrors(missing.channelName).addListener({
+        next: error => {
+            errors.push(error);
+            if (errors.length !== 1) return;
+            for (let i = 0; i < 1000; i++) sink.shamefullySendNext(invalid);
+            sink.shamefullySendNext(nested);
+        }
+    });
+
+    sink.shamefullySendNext(missing);
+    assert.equal(errors.length, 1);
+    assert.equal(source.deferredSendErrors.length, 1);
+    t.mock.timers.tick(0);
+    assert.deepEqual(errors, [missing, nested].map(payload => ({payload, reason: "channel-not-registered"})));
+});
+
 test("reports failures on unobserved channels without retaining send error entries", ({mock}) => {
     const {failures, sink, source} = setupDriver(mock);
     const payloads = Array.from({length: 20}, (_, i) => ({...missing, channelName: `private-missing-${i}`}));
