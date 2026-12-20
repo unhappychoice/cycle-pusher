@@ -252,35 +252,11 @@ export const installAuthorization = (
         const onResult: AuthorizationCallback = (error, data) => {
             if (responseReceived || settled) return;
             responseReceived = true;
-            let sharedSecret: string | undefined;
-            if (!error && params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)) {
-                const secret = data?.shared_secret;
-                if (typeof secret !== "string" || !ENCRYPTED_CHANNEL_SECRET.test(secret)) {
-                    return finish(new Error("Invalid shared_secret for encrypted channel"), null);
-                }
-                sharedSecret = secret;
-            }
-            if (!error && params.channelName.startsWith("presence-")) {
-                if (data == null) return finish(new Error("Invalid presence authorization response"), null);
-                const {channel_data} = data;
-                if (channel_data != null && !isValidPresenceChannelData(channel_data)) {
-                    return finish(new Error("Invalid presence authorization channel_data"), null);
-                }
-            }
-            if (!error && typeof data?.auth !== "string") {
-                return finish(new Error("Channel authorization response must contain an auth string"), null);
-            }
-            if (data && sharedSecret !== undefined) {
-                // Pusher deletes shared_secret from the response it receives.
-                const {auth, channel_data} = data;
-                return finish(null, {
-                    auth,
-                    ...(channel_data === undefined ? {} : {channel_data}),
-                    shared_secret: sharedSecret
-                });
-            }
+            if (error) return finish(error, data);
+            const response = normalizeChannelAuthorization(params.channelName, data);
+            if (response instanceof Error) return finish(response, null);
             // Keep the deadline active until Pusher can process an auth-only presence response.
-            if (!error && params.channelName.startsWith("presence-") && data?.channel_data == null) {
+            if (params.channelName.startsWith("presence-") && response.channel_data == null) {
                 const signIn = socket.user.signinDonePromise;
                 const fail = () =>
                     finish(
@@ -289,11 +265,11 @@ export const installAuthorization = (
                     );
                 if (!signIn) return fail();
                 removeSignInWaiter = waitForSignIn(signInWaiters, signIn, () =>
-                    socket.user.user_data == null ? fail() : finish(null, data)
+                    socket.user.user_data == null ? fail() : finish(null, response)
                 );
                 return;
             }
-            finish(error, data);
+            finish(null, response);
         };
         try {
             if (transportOptions) {
@@ -333,10 +309,38 @@ export const installAuthorization = (
     };
 };
 
+type AuthorizationData = Parameters<AuthorizationCallback>[1];
+
+const normalizeChannelAuthorization = (
+    channelName: string,
+    data: AuthorizationData
+): NonNullable<AuthorizationData> | Error => {
+    const encrypted = channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX);
+    const sharedSecret = encrypted ? data?.shared_secret : undefined;
+    if (encrypted && (typeof sharedSecret !== "string" || !ENCRYPTED_CHANNEL_SECRET.test(sharedSecret))) {
+        return new Error("Invalid shared_secret for encrypted channel");
+    }
+    const channelData = data?.channel_data;
+    if (channelName.startsWith("presence-")) {
+        if (data == null) return new Error("Invalid presence authorization response");
+        if (channelData != null && !isValidPresenceChannelData(channelData)) {
+            return new Error("Invalid presence authorization channel_data");
+        }
+    }
+    const auth = data?.auth;
+    if (typeof auth !== "string")
+        return new Error("Channel authorization response must contain an auth string");
+    return {
+        auth,
+        ...(channelData === undefined ? {} : {channel_data: channelData}),
+        ...(sharedSecret === undefined ? {} : {shared_secret: sharedSecret})
+    };
+};
+
 const deliverRefresh = (
     waiter: AuthorizationCallback,
     error: Error | null,
-    data: Parameters<AuthorizationCallback>[1]
+    data: AuthorizationData
 ): void => {
     try {
         // Each encrypted authorize callback consumes shared_secret.
