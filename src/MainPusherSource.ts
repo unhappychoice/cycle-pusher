@@ -24,6 +24,7 @@ import {
     snapshotMembers,
     toMember
 } from "./members";
+import {disposePusherClient} from "./network";
 import {PendingSends, SendQueue} from "./pendingSends";
 import {SUBSCRIPTION_ERROR, SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
 import {SubscriptionStateStream} from "./subscriptionStateStream";
@@ -76,7 +77,7 @@ export class MainPusherSource implements PusherSource {
     constructor(
         private pusher: Pusher,
         private readonly onSendFailure?: (failure: SendFailure) => void,
-        private readonly releaseNetworkCallbacks?: () => void,
+        private readonly disposeClient: () => void = () => disposePusherClient(pusher),
         private readonly authorization?: ChannelAuthorization
     ) {
         this.connectionState$ = this.observeConnection();
@@ -142,10 +143,7 @@ export class MainPusherSource implements PusherSource {
         cancelledChannels.forEach(cleanup => cleanup());
         this.sendErrors.forEach(({selectors}) => selectors.forEach(listener => listeners.add(listener)));
         this.sendErrors.clear();
-        this.releaseNetworkCallbacks?.();
-        this.unregisterClient();
-        this.pusher.disconnect();
-        this.pusher.allChannels().forEach(channel => this.pusher.channels.remove(channel.name));
+        this.disposeClient();
         this.completeStreams(listeners);
     }
 
@@ -722,21 +720,6 @@ export class MainPusherSource implements PusherSource {
         this.bindConnection("connected", watchTransport);
         watchTransport();
         return stopWatchingTransport;
-    }
-
-    private unregisterClient(): void {
-        const remove = () => {
-            const index = Pusher.instances.indexOf(this.pusher);
-            if (index !== -1) Pusher.instances.splice(index, 1);
-        };
-        if (!Pusher.isReady) return remove();
-
-        // ready() sets isReady before iterating over the registry.
-        void Promise.resolve().then(() => {
-            remove();
-            // connect() can start a runner after disposal inside its connecting notification.
-            this.pusher.disconnect();
-        });
     }
 
     private channelMembers(channelName: string): MemberStream {
