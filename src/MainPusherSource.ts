@@ -30,6 +30,7 @@ import {SubscriptionStateStream} from "./subscriptionStateStream";
 
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
 const CHANNEL_RESET_STATES: ConnectionState[] = ["connecting", "disconnected"];
+const NAMED_CONNECTION_STATES: ConnectionState[] = [...CHANNEL_RESET_STATES, "connected"];
 const SEND_BATCH_SIZE = 100;
 const SUBSCRIPTION_WAIT_MS = 20_000;
 const MAX_DEFERRED_SEND_ERRORS = 1000;
@@ -675,10 +676,12 @@ export class MainPusherSource implements PusherSource {
                 if (this.disposed) return listener._c();
                 unbind = [
                     this.bindConnection("state_change", ({current}: {current: ConnectionState}) => {
-                        if (CHANNEL_RESET_STATES.indexOf(current) === -1) listener._n(current);
+                        if (NAMED_CONNECTION_STATES.indexOf(current) === -1) listener._n(current);
                     }),
-                    // The SDK and driver reset channels in earlier handlers for these events.
-                    ...CHANNEL_RESET_STATES.map(state => this.bindConnection(state, () => listener._n(state)))
+                    // Publish after earlier handlers reset channels or run Pusher's subscribeAll().
+                    ...NAMED_CONNECTION_STATES.map(state =>
+                        this.bindConnection(state, () => listener._n(state))
+                    )
                 ];
                 listener._n(connection.state as ConnectionState);
             },

@@ -1,24 +1,22 @@
 const assert = require('node:assert/strict');
 const {setTimeout} = require('node:timers/promises');
+const {EventEmitter} = require('node:events');
 const {test} = require('node:test');
 const {MainPusherSource} = require('../dist/MainPusherSource');
 
 test('connection state shares a lazy binding, replays the latest state, and refreshes after teardown', async (t) => {
-    const handlers = new Set();
+    const events = new EventEmitter();
     const connection = {
         state: 'initialized',
-        bind: t.mock.fn((event, handler) => {
-            if (event === 'state_change') handlers.add(handler);
-        }),
-        unbind: t.mock.fn((event, handler) => {
-            if (event === 'state_change') handlers.delete(handler);
-        })
+        bind: t.mock.fn(events.on.bind(events)),
+        unbind: t.mock.fn(events.off.bind(events))
     };
     const stateCalls = method => method.mock.calls.filter(({arguments: [event]}) => event === 'state_change');
     const changeState = current => {
         const previous = connection.state;
         connection.state = current;
-        handlers.forEach(handler => handler({previous, current}));
+        events.emit('state_change', {previous, current});
+        events.emit(current);
     };
     const source = new MainPusherSource({connection});
     const isolated = source.isolateSource(source, 'outer');
@@ -51,7 +49,7 @@ test('connection state shares a lazy binding, replays the latest state, and refr
     await setTimeout(0);
     assert.equal(stateCalls(connection.unbind).length, 1);
     assert.deepEqual(stateCalls(connection.unbind)[0].arguments, stateCalls(connection.bind)[0].arguments);
-    assert.equal(handlers.size, 0);
+    assert.equal(events.listenerCount('state_change'), 0);
 
     changeState('disconnected');
     const restartedStates = [];

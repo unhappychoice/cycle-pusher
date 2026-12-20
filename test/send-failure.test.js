@@ -366,19 +366,16 @@ test("reports queued and later sends when a retained channel fails reauthorizati
     });
     socket.connection.state = "connected";
     socket.connection.emit("state_change", {previous: "connecting", current: "connected"});
+    // Queue a send before Pusher reauthorizes the channel and the connected listener sends again.
+    sink.shamefullySendNext(valid);
     assert.deepEqual(errors, []);
     socket.connection.emit("connected");
     assert.equal(authorize.mock.callCount(), 1);
     assert.equal(channel.subscriptionPending, false);
-    assert.deepEqual(errors, [{
-        payload: valid,
-        reason: "subscription-error",
-        cause: {type: "AuthError", error: cause.message}
-    }]);
-    sink.shamefullySendNext(valid);
-
-    assert.deepEqual(errors.at(-1), {payload: valid, reason: "subscription-error"});
-    assert.equal(errors.length, 2);
+    assert.deepEqual(errors, [
+        {payload: valid, reason: "subscription-error", cause: {type: "AuthError", error: cause.message}},
+        {payload: valid, reason: "subscription-error"}
+    ]);
     assert.deepEqual(sent.filter(([event]) => event === valid.eventName), [
         [valid.eventName, valid.data, channelName]
     ]);

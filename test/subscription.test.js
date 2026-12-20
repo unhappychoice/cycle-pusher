@@ -8,6 +8,34 @@ const Stream = require("xstream").default;
 const {makePusherDriver} = require("../dist");
 const {MainPusherSource} = require("../dist/MainPusherSource");
 
+test("authorizes once from a connected listener and retries on a fresh selector", (t) => {
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    let attempts = 0;
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {
+            customHandler: (_, callback) => callback(new Error(`denied ${++attempts}`), null),
+        },
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const {connection} = Pusher.instances.at(-1);
+    const errors = [];
+    const channel = "private-test";
+    source.connectionState().addListener({next: state => {
+        if (state === "connected") {
+            source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error.error)});
+        }
+    }});
+
+    completeHandshake(t, connection, "123.456");
+    assert.equal(attempts, 1);
+    assert.deepEqual(errors, ["denied 1"]);
+
+    source.select(channel, "message").addListener({});
+    assert.equal(attempts, 2);
+    assert.deepEqual(errors, ["denied 1", "denied 2"]);
+});
+
 test("subscribes after a connection-state listener throws during the handshake", (t) => {
     t.mock.method(Pusher.prototype, "connect", function () {
         this.connection.updateState("connecting");
