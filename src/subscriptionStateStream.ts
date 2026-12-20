@@ -7,7 +7,7 @@ type VersionedState = {
 };
 
 export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
-    private pending: VersionedState[] | undefined;
+    private pending: Set<VersionedState> | undefined;
     private version = 0;
     private readonly replayed = new WeakMap<InternalListener<SubscriptionState>, VersionedState>();
 
@@ -32,19 +32,20 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
     public override _n(state: SubscriptionState): void {
         const notification = {state, version: ++this.version};
         if (this.pending) {
-            this.pending.push(notification);
+            this.pending.add(notification);
             return;
         }
 
-        const pending = (this.pending = [notification]);
+        const pending = (this.pending = new Set([notification]));
         try {
             for (const update of pending) {
                 const listeners = this._ils.slice();
                 if (this._d) this.notify(this._dl, update.state);
                 for (const listener of listeners) {
-                    if (pending.length === 0) break;
+                    if (pending.size === 0) break;
                     this.deliver(listener, update);
                 }
+                pending.delete(update);
             }
         } finally {
             this.pending = undefined;
@@ -68,7 +69,7 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
     }
 
     public override _x(): void {
-        if (this.pending) this.pending.length = 0;
+        this.pending?.clear();
         super._x();
     }
 
