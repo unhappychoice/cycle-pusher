@@ -25,6 +25,7 @@ import {
     toMember
 } from "./members";
 import {PendingSends, SendQueue} from "./pendingSends";
+import {selectorStream} from "./selectorStream";
 import {SUBSCRIPTION_ERROR, SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
 import {SubscriptionStateStream} from "./subscriptionStateStream";
 
@@ -209,8 +210,8 @@ export class MainPusherSource implements PusherSource {
         const events$ = this.selectEvents(channelName, [eventName]);
         const snapshot = this.eventSnapshotter(channelName, eventName);
         if (!snapshot) return events$;
-        const valid$ = isMemberEvent(eventName) ? events$.filter(isMember) : events$;
-        return valid$.map(snapshot);
+        const valid$ = isMemberEvent(eventName) ? selectorStream(events$.filter(isMember)) : events$;
+        return selectorStream(valid$.map(snapshot));
     }
 
     public selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata> {
@@ -218,11 +219,13 @@ export class MainPusherSource implements PusherSource {
         this.requireChannelName(channelName);
         if (channelName.startsWith("private-encrypted-")) {
             // Pusher's event-specific callbacks omit falsy decrypted data.
-            return this.selectEvents(channelName, [eventName]).map(data => ({data, metadata: {}}));
+            return selectorStream(
+                this.selectEvents(channelName, [eventName]).map(data => ({data, metadata: {}}))
+            );
         }
 
         const snapshot = this.eventSnapshotter(channelName, eventName);
-        return this.listenToChannel<EventWithMetadata>(
+        const events$ = this.listenToChannel<EventWithMetadata>(
             channelName,
             (receiver, listener) => {
                 const {channel, metadataEvents} = receiver;
@@ -241,10 +244,13 @@ export class MainPusherSource implements PusherSource {
             },
             true,
             eventName === SUBSCRIPTION_ERROR ? data => ({data, metadata: {}}) : undefined
-        ).map(({data, metadata}) => ({
-            data: snapshot ? snapshot(data) : data,
-            metadata: {...metadata}
-        }));
+        );
+        return selectorStream(
+            events$.map(({data, metadata}) => ({
+                data: snapshot ? snapshot(data) : data,
+                metadata: {...metadata}
+            }))
+        );
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
