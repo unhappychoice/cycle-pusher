@@ -142,9 +142,14 @@ send-error selector is active for the channel, a new listener immediately
 receives the most recent error, if any. The driver clears that error when the
 last send-error selector stops. It saves no errors reported while none are active.
 
-The stream also reports authorization failures, subscription confirmation
-timeouts, connection failures, and overflow of the 1,000-event pending queue
-shared across channels. See
+Each send error refers to an outgoing payload. Authorization failures and
+subscription confirmation timeouts produce `subscription-error` for queued
+payloads. Connection failures produce `connection-unavailable` for queued or
+attempted sends. With no sends, neither failure emits a send error. Use
+[`selectSubscriptionState(channelName)`](#subscription-state) and
+[`connectionState()`](#connection-state) to observe failures independently of sends.
+
+The stream also reports overflow of the 1,000-event pending queue shared across channels. See
 [Client events](../README.md#client-events) for the error reasons and queue behavior.
 
 The optional `onSendFailure` callback receives the payload and a `reason` of

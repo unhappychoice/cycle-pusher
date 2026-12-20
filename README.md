@@ -309,8 +309,13 @@ accepts two arguments in `makePusherDriver`.
 
 Pass an optional callback to `makePusherDriver` to receive a `SendFailure` for an
 invalid event name, a missing channel, or a failed trigger, including triggers
-attempted after subscription succeeds. Use `selectSendErrors` for subscription and
-connection failures. Each failure contains the outgoing `payload` and a `reason`.
+attempted after subscription succeeds. Each failure contains the outgoing
+`payload` and a `reason`.
+
+`selectSendErrors(channelName)` reports subscription and connection failures
+only when they affect an outgoing payload. If your app waits for readiness
+before sending, use `selectSubscriptionState(channelName)` to detect a failed
+subscription and `connectionState()` to track connection failures.
 
 ```typescript
 const driver = makePusherDriver(app_key, config, ({ payload, reason }) => {

@@ -201,6 +201,20 @@ test("a reset skips a pending joining notification if another listener confirms 
     assert.deepEqual(other.values, [joining, ready, ready]);
 });
 
+test("authorization denial without a send fails the subscription but emits no send error", t => {
+    const authorize = (_, callback) => callback(new Error("Denied"), null);
+    const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
+    const name = "private-room";
+    pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
+    const sendErrors = observe(source.selectSendErrors(name));
+
+    const state = observe(source.selectSubscriptionState(name));
+
+    assert.deepEqual(state.values, [joining, {status: "failed", cause: {type: "AuthError", error: "Denied"}}]);
+    assert.deepEqual(sendErrors.values, []);
+});
+
 test("authorization failure is replayed with its original cause and a receive selector can retry", t => {
     const authorize = t.mock.fn((_, callback) => callback(new Error("Denied"), null));
     const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
