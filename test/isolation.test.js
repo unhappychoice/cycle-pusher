@@ -210,8 +210,8 @@ test("sink isolation rejects a literal dotted scope before consuming the stream"
 
 test("the driver sends getter-backed payloads through root and isolated sinks", (t) => {
     const trigger = t.mock.fn();
-    t.mock.module("pusher-js", {
-        defaultExport: class {
+    t.mock.method(require("../dist/network"), "createPusherClient", () => ({
+        socket: new class {
             config = {};
             connection = {state: "connected", connection: {bind() {}, unbind() {}}, bind() {}};
             channelMap = new Map();
@@ -241,8 +241,9 @@ test("the driver sends getter-backed payloads through root and isolated sinks", 
             channel(name) {
                 return this.channelMap.get(name);
             }
-        }
-    });
+        }(),
+        dispose() {}
+    }));
 
     const {makePusherDriver} = require("../dist");
     const driver = makePusherDriver("test-key", {cluster: "test"});
