@@ -799,6 +799,29 @@ test("expires queued sends when no subscription lifecycle event arrives", t => {
     assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
 });
 
+test("pauses a batch when a trigger starts reconnection and resumes in order after resubscription", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, socket, channel, errors} = setup();
+    channel.trigger = (event, data) => {
+        channel.sent.push([event, data]);
+        if (channel.sent.length === 1) socket.changeState("connecting");
+        return true;
+    };
+    const send = data => sink.shamefullySendNext({...payload, data});
+    [1, 2, 3].forEach(send);
+    socket.connect();
+    succeed(channel);
+    assert.deepEqual(channel.sent, [[payload.eventName, 1]]);
+
+    send(4);
+    socket.connect();
+    assert.deepEqual(channel.sent, [[payload.eventName, 1]]);
+    succeed(channel);
+    t.mock.timers.runAll();
+    assert.deepEqual(channel.sent, [1, 2, 3, 4].map(data => [payload.eventName, data]));
+    assert.deepEqual(errors, []);
+});
+
 test("yields while draining a large backlog and keeps synchronous retries at the tail", async () => {
     const {sink, source, socket, channel, errors} = setup();
     const backlog = Array.from({length: 1_000}, (_, data) => ({...payload, data}));
