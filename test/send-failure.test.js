@@ -34,6 +34,28 @@ test("continues after an invalid event and a missing channel when no callback is
     assert.deepEqual(sent, [[valid.eventName, valid.data, valid.channelName]]);
 });
 
+test("delivers send errors without creating failure snapshots when no callback is supplied", t => {
+    const {sink, source} = setupDriver(t.mock, {onSendFailure: undefined});
+    t.after(() => source.dispose());
+    const createFailure = t.mock.method(source, "createSendFailure");
+    const rejected = {...valid, eventName: "client-reject"};
+    const broken = {...valid, eventName: "client-error"};
+    const errors = [];
+    source.selectSendErrors(missing.channelName).addListener({next: error => errors.push(error)});
+    source.selectSendErrors(valid.channelName).addListener({next: error => errors.push(error)});
+
+    sink.shamefullySendNext(missing);
+    sink.shamefullySendNext(rejected);
+    sink.shamefullySendNext(broken);
+
+    assert.deepEqual(errors, [
+        {payload: missing, reason: "channel-not-registered"},
+        {payload: rejected, reason: "trigger-rejected"},
+        {payload: broken, reason: "trigger-error", cause: triggerError}
+    ]);
+    assert.equal(createFailure.mock.callCount(), 0);
+});
+
 test("reports failures on unobserved channels without retaining send error entries", ({mock}) => {
     const {failures, sink, source} = setupDriver(mock);
     const payloads = Array.from({length: 20}, (_, i) => ({...missing, channelName: `private-missing-${i}`}));

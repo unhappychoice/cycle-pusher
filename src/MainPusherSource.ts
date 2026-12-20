@@ -451,7 +451,7 @@ export class MainPusherSource implements PusherSource {
                 this.onSendFailure?.(error);
                 return;
             }
-            const failure = this.createSendFailure(error);
+            const failure = this.onSendFailure && this.createSendFailure(error);
             this.emitSendError(error);
             if (failure) this.onSendFailure?.(failure);
         } finally {
