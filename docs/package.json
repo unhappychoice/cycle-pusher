@@ -2,9 +2,11 @@
   "name": "cycle-pusher-docs",
   "private": true,
   "scripts": {
+    "typecheck": "tsc --ignoreConfig --noEmit --strict --skipLibCheck --module preserve --target es2022 .vitepress/config.mts",
     "build": "vitepress build"
   },
   "devDependencies": {
+    "typescript": "^7.0.2",
     "vitepress": "1.6.4"
   }
 }
