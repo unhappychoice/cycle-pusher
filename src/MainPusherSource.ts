@@ -961,6 +961,13 @@ export class MainPusherSource implements PusherSource {
         return receiver;
     }
 
+    private hasErrorListener<T>(listeners?: EventListeners<T>): boolean {
+        // xstream defers producer teardown, and metadata selectors also have a downstream map.
+        return [...(listeners?.active ?? [])].some(
+            listener => listener instanceof Stream && !listener._hasNoSinks(listener, [])
+        );
+    }
+
     private bindGlobal(channelName: string, receiver: ChannelReceivers): void {
         if (receiver.unbindGlobal) return;
         receiver.unbindOutbound?.();
@@ -972,9 +979,9 @@ export class MainPusherSource implements PusherSource {
             const listeners = events.get(eventName);
             if (
                 eventName === SUBSCRIPTION_ERROR &&
-                !listeners &&
-                !metadataEvents.has(eventName) &&
-                receiver.subscribing
+                receiver.subscribing &&
+                !this.hasErrorListener(listeners) &&
+                !this.hasErrorListener(metadataEvents.get(eventName))
             ) {
                 receiver.pendingError = {data};
                 return;
