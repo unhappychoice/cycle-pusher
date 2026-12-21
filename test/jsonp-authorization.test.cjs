@@ -124,6 +124,20 @@ for (const outcome of ["success", "error", "missing callback", "invalid response
     });
 }
 
+test("browser JSONP authorization uses the document root when the head is missing", t => {
+    const documentElement = {insertBefore: t.mock.fn(script => scripts.add(script))};
+    t.mock.method(Pusher.Runtime, "getDocument", () => ({...document, head: null, documentElement}));
+    const {source, sendEvent} = connect(t);
+
+    source.select(channel, "message").addListener({next() {}});
+    const request = currentRequest();
+    assert.equal(documentElement.insertBefore.mock.callCount(), 1);
+    window.Pusher.auth_callbacks[request.id]({auth: "test-key:signature"});
+
+    assertSubscription(sendEvent, "test-key:signature");
+    assertClean(request);
+});
+
 test("browser JSONP authorization cleans up when script insertion throws", t => {
     const {source, sendEvent} = connect(t);
     const errors = t.mock.fn();
