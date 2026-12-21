@@ -286,6 +286,8 @@ Invalid event names are reported through the optional `onSendFailure` callback.
 | `trigger-rejected` | Pusher returned `false` when the driver attempted the send. |
 | `trigger-error` | Pusher threw while attempting the send. |
 
+The driver attempts up to 100 queued sends per event-loop turn across all channels.
+Ready channels without a backlog can still send immediately.
 Sends added during a drain are processed in a later batch after earlier sends.
 Connection loss and subscription failures free pending capacity immediately,
 even if the driver cannot retain every failure notification. If a send fails

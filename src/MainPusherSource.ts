@@ -43,6 +43,9 @@ export class MainPusherSource implements PusherSource {
     private readonly pending = new PendingSends();
     private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private draining = new Set<string>();
+    private deferredDrains = new SendQueue<string>();
+    private remainingSends = SEND_BATCH_SIZE;
+    private drainTimer: ReturnType<typeof setTimeout> | undefined;
     private sendErrors = new Map<string, SendErrorStream>();
     private reportingSendError = false;
     private deferredSendErrors = new SendQueue<SendNotification>();
@@ -116,6 +119,9 @@ export class MainPusherSource implements PusherSource {
     public dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
+        clearTimeout(this.drainTimer);
+        this.deferredDrains.clear();
+        this.draining.clear();
         clearTimeout(this.sendErrorFlushTimer);
         this.sendErrorFlushTimer = undefined;
         this.deferredSendErrors.clear();
@@ -585,9 +591,10 @@ export class MainPusherSource implements PusherSource {
         this.clearSubscriptionTimer(channelName);
         this.draining.add(channelName);
         try {
-            const batchSize = Math.min(queued.length, SEND_BATCH_SIZE);
+            const batchSize = queued.length;
             for (let sent = 0; sent < batchSize && this.pending.get(channelName) === queued; sent++) {
-                if (!this.canSend(channel)) break;
+                if (!this.remainingSends || !this.canSend(channel)) break;
+                this.remainingSends--;
                 this.trigger(channel, this.pending.dequeue(channelName));
             }
         } finally {
@@ -605,16 +612,27 @@ export class MainPusherSource implements PusherSource {
     }
 
     private continueDrain(channel: Channel, channelName: string): void {
-        if (!this.pending.has(channelName) || !this.canSend(channel)) {
+        if (this.pending.has(channelName) && this.canSend(channel)) {
+            this.deferredDrains.push(channelName);
+        } else {
             this.draining.delete(channelName);
-            return;
         }
 
-        setTimeout(() => {
+        // Even a completed queue uses part of this turn's shared allowance.
+        if (this.disposed || (!this.deferredDrains.length && this.remainingSends === SEND_BATCH_SIZE)) return;
+        this.drainTimer ??= setTimeout(() => this.resumeDrains(), 0);
+    }
+
+    private resumeDrains(): void {
+        this.drainTimer = undefined;
+        this.remainingSends = SEND_BATCH_SIZE;
+        const count = this.deferredDrains.length;
+        for (let index = 0; index < count && this.remainingSends && this.deferredDrains.length; index++) {
+            const channelName = this.deferredDrains.dequeue();
             this.draining.delete(channelName);
             const receiver = this.channelState.receivers.get(channelName);
             if (receiver) this.drain(receiver.channel, channelName);
-        }, 0);
+        }
     }
 
     private failSubscription(channelName: string, cause: unknown): void {
