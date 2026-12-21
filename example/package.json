@@ -2,7 +2,6 @@
   "name": "example",
   "version": "1.0.0",
   "description": "example application for pusher-cycle",
-  "main": "src/index.js",
   "dependencies": {
     "@cycle/dom": "^23.1.0",
     "@cycle/http": "15.4.0",
