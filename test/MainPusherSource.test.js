@@ -353,6 +353,25 @@ test("exposes sender IDs from scoped presence events alongside payload-only sele
     assert.equal(channels.has("presence-room1.chat"), false);
 });
 
+test("dispatches raw data and creates only the delivered metadata pair per event", t => {
+    const {source, channels} = makeSource();
+    const events = observe(source.selectWithMetadata("private-room", "client-update"));
+    const create = t.mock.method(source, "metadataEvent");
+    const data = {value: 1};
+
+    [undefined, {}, {user_id: 0}].forEach((metadata, index) => {
+        channels.get("private-room").emit("client-update", data, metadata);
+        assert.equal(create.mock.callCount(), index + 1);
+        const {arguments: [payload, sender], result: event} = create.mock.calls[index];
+        assert.strictEqual(payload, data);
+        assert.strictEqual(sender, index === 2 ? "0" : undefined);
+        assert.strictEqual(event, events.values[index]);
+        assert.deepEqual(event.metadata, sender === undefined ? {} : {user_id: sender});
+    });
+    assert.equal(new Set(events.values).size, 3);
+    assert.equal(new Set(events.values.map(event => event.metadata)).size, 3);
+});
+
 [
     ["changing the sender ID", event => { event.metadata.user_id = "local-id"; }],
     ["replacing metadata", event => { event.metadata = {user_id: "local-id"}; }]
