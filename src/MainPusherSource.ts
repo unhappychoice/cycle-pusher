@@ -216,33 +216,36 @@ export class MainPusherSource implements PusherSource {
         this.requireChannelName(channelName);
         if (channelName.startsWith("private-encrypted-")) {
             // Pusher's event-specific callbacks omit falsy decrypted data.
-            return this.selectEvents(channelName, [eventName]).map(data => ({data, metadata: {}}));
+            return this.selectEvents(channelName, [eventName]).map(data => this.metadataEvent(data));
         }
 
         const snapshot = this.eventSnapshotter(channelName, eventName);
-        return this.listenToChannel<EventWithMetadata>(
+        const events$ = this.listenToChannel<EventWithMetadata>(
             channelName,
             (receiver, listener) => {
                 const {channel, metadataEvents} = receiver;
-                return this.addListener(metadataEvents, eventName, listener, emit => {
+                return this.addListener(metadataEvents, eventName, listener, listeners => {
                     const callback = (data: any, metadata?: {user_id?: string | number}) => {
                         if (isMemberEvent(eventName) && !isMember(data)) return;
                         const userId = metadata?.user_id;
-                        emit({
+                        this.dispatchMetadata(
+                            listeners,
                             data,
-                            metadata: userId === undefined ? {} : {user_id: String(userId)}
-                        });
+                            userId === undefined ? undefined : String(userId)
+                        );
                     };
                     channel.bind(eventName, callback);
                     return () => channel.unbind(eventName, callback);
                 });
             },
             true,
-            eventName === SUBSCRIPTION_ERROR ? data => ({data, metadata: {}}) : undefined
-        ).map(({data, metadata}) => ({
-            data: snapshot ? snapshot(data) : data,
-            metadata: {...metadata}
-        }));
+            eventName === SUBSCRIPTION_ERROR ? data => this.metadataEvent(data) : undefined
+        );
+        if (!snapshot) return events$;
+        return events$.map(event => {
+            event.data = snapshot(event.data);
+            return event;
+        });
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
@@ -658,7 +661,7 @@ export class MainPusherSource implements PusherSource {
             const listeners = receiver?.events.get(SUBSCRIPTION_ERROR);
             if (listeners) this.dispatch(listeners, error);
             const metadataListeners = receiver?.metadataEvents.get(SUBSCRIPTION_ERROR);
-            if (metadataListeners) this.dispatch(metadataListeners, {data: error, metadata: {}});
+            if (metadataListeners) this.dispatchMetadata(metadataListeners, error);
         } finally {
             if (reconnect && !this.disposed) this.pusher.connect();
         }
@@ -838,12 +841,12 @@ export class MainPusherSource implements PusherSource {
         events: ChannelListeners<T>,
         eventName: string,
         listener: Listener<T>,
-        bind?: (emit: (data: T) => void) => () => void
+        bind?: (listeners: EventListeners<T>) => () => void
     ): () => void {
         let listeners = events.get(eventName);
         if (!listeners) {
             const entry: EventListeners<T> = {active: new Set()};
-            entry.unbind = bind?.(data => this.dispatch(entry, data));
+            entry.unbind = bind?.(entry);
             events.set(eventName, entry);
             listeners = entry;
         }
@@ -860,20 +863,37 @@ export class MainPusherSource implements PusherSource {
         };
     }
 
+    private dispatchMetadata(listeners: EventListeners<EventWithMetadata>, data: any, userId?: string): void {
+        this.notifyListeners(listeners, listener => listener.next(this.metadataEvent(data, userId)));
+    }
+
+    private metadataEvent(data: any, userId?: string): EventWithMetadata {
+        return {data, metadata: userId === undefined ? {} : {user_id: userId}};
+    }
+
     private dispatch<T>(
         listeners: EventListeners<T>,
         data: T,
         isCurrent?: () => boolean,
+        snapshot?: readonly Listener<T>[]
+    ): void {
+        this.notifyListeners(listeners, listener => listener.next(data), isCurrent, snapshot);
+    }
+
+    private notifyListeners<T>(
+        listeners: EventListeners<T>,
+        notify: (listener: Listener<T>) => void,
+        isCurrent?: () => boolean,
         snapshot = (listeners.snapshot ??= [...listeners.active])
     ): void {
-        snapshot.forEach(listener => {
+        for (const listener of snapshot) {
             if (this.disposed || isCurrent?.() === false) return;
             try {
-                listener.next(data);
+                notify(listener);
             } catch (error) {
                 console.error("Pusher receive selector threw", error);
             }
-        });
+        }
     }
 
     private subscribe(channelName: string, listener?: Listener<any>): boolean {
