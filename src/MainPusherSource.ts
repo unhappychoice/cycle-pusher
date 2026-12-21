@@ -1,7 +1,6 @@
 import Pusher, {Channel, PresenceChannel} from "pusher-js";
 import Stream, {InternalProducer, Listener, MemoryStream, Subscription} from "xstream";
 import type {ChannelAuthorization} from "./authorization";
-import {ChannelResetStream, ConnectionStateStream} from "./connectionStreams";
 import {
     ConnectionState,
     EventWithMetadata,
@@ -13,6 +12,7 @@ import {
     SubscriptionState
 } from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
+import {ConnectionStateStream, IsolatedStream, receiveStream} from "./listenerStreams";
 import {
     isMember,
     isMemberEvent,
@@ -56,7 +56,7 @@ export class MainPusherSource implements PusherSource {
         outboundChannels: new Set(),
         cancelledChannels: new Map()
     };
-    private readonly channelResets$ = new ChannelResetStream({
+    private readonly channelResets$ = new IsolatedStream<void>({
         _start: listener => {
             if (this.disposed) listener._c();
         },
@@ -206,9 +206,9 @@ export class MainPusherSource implements PusherSource {
         this.requireChannelName(channelName);
         const events$ = this.selectEvents(channelName, [eventName]);
         const snapshot = this.eventSnapshotter(channelName, eventName);
-        if (!snapshot) return events$;
+        if (!snapshot) return receiveStream(events$);
         const valid$ = isMemberEvent(eventName) ? events$.filter(isMember) : events$;
-        return valid$.map(snapshot);
+        return receiveStream(valid$.map(snapshot));
     }
 
     public selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata> {
@@ -216,11 +216,13 @@ export class MainPusherSource implements PusherSource {
         this.requireChannelName(channelName);
         if (channelName.startsWith("private-encrypted-")) {
             // Pusher's event-specific callbacks omit falsy decrypted data.
-            return this.selectEvents(channelName, [eventName]).map(data => ({data, metadata: {}}));
+            return receiveStream(
+                this.selectEvents(channelName, [eventName]).map(data => ({data, metadata: {}}))
+            );
         }
 
         const snapshot = this.eventSnapshotter(channelName, eventName);
-        return this.listenToChannel<EventWithMetadata>(
+        const events$ = this.listenToChannel<EventWithMetadata>(
             channelName,
             (receiver, listener) => {
                 const {channel, metadataEvents} = receiver;
@@ -239,10 +241,13 @@ export class MainPusherSource implements PusherSource {
             },
             true,
             eventName === SUBSCRIPTION_ERROR ? data => ({data, metadata: {}}) : undefined
-        ).map(({data, metadata}) => ({
-            data: snapshot ? snapshot(data) : data,
-            metadata: {...metadata}
-        }));
+        );
+        return receiveStream(
+            events$.map(({data, metadata}) => ({
+                data: snapshot ? snapshot(data) : data,
+                metadata: {...metadata}
+            }))
+        );
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
@@ -868,12 +873,16 @@ export class MainPusherSource implements PusherSource {
     ): void {
         snapshot.forEach(listener => {
             if (this.disposed || isCurrent?.() === false) return;
-            try {
-                listener.next(data);
-            } catch (error) {
-                console.error("Pusher receive selector threw", error);
-            }
+            this.notifyReceive(listener, data);
         });
+    }
+
+    private notifyReceive<T>(listener: Listener<T>, data: T): void {
+        try {
+            listener.next(data);
+        } catch (error) {
+            console.error("Pusher receive selector threw", error);
+        }
     }
 
     private subscribe(channelName: string, listener?: Listener<any>): boolean {
@@ -930,11 +939,7 @@ export class MainPusherSource implements PusherSource {
             listener.error(error);
             return;
         }
-        try {
-            listener.next(snapshot);
-        } catch (error) {
-            console.error("Pusher receive selector threw", error);
-        }
+        this.notifyReceive(listener, snapshot);
     }
 
     private getReceiver(channelName: string, registeredChannel?: Channel): ChannelReceivers {

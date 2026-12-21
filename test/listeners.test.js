@@ -188,6 +188,40 @@ test("ordinary event selectors receive the payload in registration order after a
     ]);
 });
 
+test("a throwing observer does not interrupt delivery on a shared event stream", t => {
+    const pusher = createPusher();
+    const source = new MainPusherSource(pusher);
+    const messages$ = source.select("room", "message");
+    const failure = new Error("Message listener failed");
+    const report = t.mock.method(console, "error", () => {});
+    const deliveries = [];
+    const first = messages$.subscribe({
+        next: data => {
+            deliveries.push(["first", data]);
+            throw failure;
+        }
+    });
+    const second = messages$.subscribe({ next: data => deliveries.push(["second", data]) });
+    t.after(() => {
+        first.unsubscribe();
+        second.unsubscribe();
+    });
+
+    const channel = pusher.channel("room");
+    assert.equal(channel.callbacks.size, 1);
+    channel.emit("message", "hello");
+    channel.emit("message", "again");
+
+    assert.deepEqual(deliveries, [
+        ["first", "hello"], ["second", "hello"],
+        ["first", "again"], ["second", "again"]
+    ]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", failure],
+        ["Pusher receive selector threw", failure]
+    ]);
+});
+
 test("driver invocations keep receive bindings and outbound retention independent", async t => {
     const connect = t.mock.method(Pusher.prototype, "connect", () => {});
     const driver = makePusherDriver("test", { cluster: "mt1" });
