@@ -20,6 +20,7 @@ For built-in AJAX authorization, a `pusher:subscription_error` with type
 | `Channel authorization request failed with HTTP status 403` | Check that the requester is authenticated and has access to the requested channel. For other HTTP failures, use the event's `status` and check the authorization server logs. |
 | `JSON returned from channel-authorization endpoint was invalid` | The request returned HTTP 200. Check that the endpoint returned valid JSON, such as a signed authorization response, instead of an HTML page. |
 | `Channel authorization response must contain an auth string` | The response parsed as JSON. Check that it contains a string-valued `auth` field. |
+| `Presence authorization requires channel_data or an authenticated user` | An `auth`-only response fails because configuring `userAuthentication` does not start sign-in. Have the server sign and return [`channel_data` containing a string or numeric `user_id`](../README.md#presence-channels) alongside `auth`. |
 
 The driver's HTTP failure messages omit the endpoint URL and response body.
 
