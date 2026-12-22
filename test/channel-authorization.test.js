@@ -189,6 +189,23 @@ test('an existing error listener receives the original failure before a retry fr
     assert.deepEqual(retried, ['Denied 3']);
 });
 
+test('a synchronous retry from a metadata listener preserves failure order for payload listeners', t => {
+    const { source, attempts } = failingAuthorization(t);
+    const channel = 'private-room';
+    const metadataErrors = [];
+    const payloadErrors = [];
+    source.selectWithMetadata(channel, 'pusher:subscription_error').addListener({ next: ({ data }) => {
+        metadataErrors.push(data.error);
+        if (data.error === 'Denied 2') source.select(channel, 'message').addListener({ next: assert.fail });
+    } });
+    source.select(channel, 'pusher:subscription_error')
+        .addListener({ next: error => payloadErrors.push(error.error) });
+
+    assert.equal(attempts(), 3);
+    assert.deepEqual(metadataErrors, ['Denied 1', 'Denied 2', 'Denied 3']);
+    assert.deepEqual(payloadErrors, ['Denied 2', 'Denied 3']);
+});
+
 test('delivers a synchronous channel authorization failure exactly once', (t) => {
     t.mock.method(Pusher.prototype, 'connect', () => {});
     const payload = { channelName: 'private-room', eventName: 'client-message', data: {} };

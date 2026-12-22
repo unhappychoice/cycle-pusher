@@ -612,12 +612,28 @@ export class MainPusherSource implements PusherSource {
         }, 0);
     }
 
-    private failSubscription(channelName: string, cause: unknown, publish?: () => void): void {
+    private failSubscription(channelName: string, cause: unknown, receiver?: ChannelReceivers): void {
         this.failQueuedSubscription(channelName, cause, () => {
             const notifyFailed = this.commitSubscriptionState(channelName, {status: "failed", cause});
-            publish?.();
-            notifyFailed?.();
+            const listeners = receiver?.events.get(SUBSCRIPTION_ERROR);
+            if (!receiver || !listeners) return notifyFailed?.();
+            const snapshot = listeners.snapshot();
+            this.enqueueAuthorizationFailure(receiver, () => {
+                this.dispatch(listeners, cause, undefined, snapshot);
+                notifyFailed?.();
+            });
         });
+    }
+
+    private enqueueAuthorizationFailure(receiver: ChannelReceivers, notify: () => void): void {
+        const queue = receiver.authorizationFailures;
+        if (queue.push(notify) > 1) return;
+        try {
+            // A listener can synchronously append another failure while this one is being delivered.
+            for (const publish of queue) publish();
+        } finally {
+            queue.length = 0;
+        }
     }
 
     private failQueuedSubscription(channelName: string, cause: unknown, notify?: () => void): void {
@@ -981,6 +997,7 @@ export class MainPusherSource implements PusherSource {
         const receiver: ChannelReceivers = {
             channel,
             events: new Map(),
+            authorizationFailures: [],
             metadataEvents: new Map(),
             subscriptionState: Object.freeze({status: channel.subscribed ? "ready" : "joining"}),
             subscriptionListeners: new ListenerCollection()
@@ -1006,7 +1023,7 @@ export class MainPusherSource implements PusherSource {
             if (eventName === SUBSCRIPTION_ERROR) {
                 receiver.pendingError =
                     receiver.subscribing && !this.hasErrorListener(listeners) ? {data} : undefined;
-                this.failSubscription(channelName, data, listeners && (() => this.dispatch(listeners, data)));
+                this.failSubscription(channelName, data, receiver);
                 return;
             }
             if (eventName === SUBSCRIPTION_SUCCEEDED) receiver.pendingError = undefined;
@@ -1176,6 +1193,7 @@ interface MemberStream {
 interface ChannelReceivers {
     channel: Channel;
     events: ChannelListeners;
+    authorizationFailures: Array<() => void>;
     metadataEvents: ChannelListeners<EventWithMetadata>;
     subscriptionState: SubscriptionState;
     subscriptionListeners: ListenerCollection<SubscriptionState>;
