@@ -141,7 +141,8 @@ export const installAuthorization = (
     socket.config.channelAuthorizer = (params, callback) => authorizeChannel(params, [callback]);
     const authorizeChannel = (
         params: Parameters<ChannelAuthorizer>[0],
-        callbacks: AuthorizationCallback[]
+        callbacks: AuthorizationCallback[],
+        batchBudget = REFRESH_BATCH_SIZE
     ) => {
         const transport = connection.connection;
         const group = pending.get(transport) ?? createPendingAuthorizations();
@@ -212,22 +213,22 @@ export const installAuthorization = (
                 cancellations.has(cancel) &&
                 isCurrentSocket() &&
                 socket.channel(params.channelName) === refreshChannel;
-            const drain = () => {
-                const count = Math.min(remaining, REFRESH_BATCH_SIZE);
+            const drain = (budget = REFRESH_BATCH_SIZE) => {
+                const count = Math.min(remaining, budget);
                 for (let index = 0; index < count; index++) {
                     if (!isCurrent()) return cancel();
                     deliverRefresh(callbacks.shift()!, error, data);
                 }
                 if (!isCurrent()) return cancel();
                 remaining -= count;
-                if (remaining > 0) {
+                if (count === budget && callbacks.length) {
                     batchTimer = setTimeout(drain, 0);
                     return;
                 }
                 release();
-                if (callbacks.length) authorizeChannel(params, callbacks);
+                if (callbacks.length) authorizeChannel(params, callbacks, budget - count);
             };
-            drain();
+            drain(batchBudget);
         };
         const timer = setTimeout(() => {
             if (!settle()) return;

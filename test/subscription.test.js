@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const {EventEmitter} = require("node:events");
 const attachMockTransport = require("./mock-transport.cjs");
 const {test} = require("node:test");
-const {setImmediate: nextTurn} = require("node:timers/promises");
+const {setImmediate: nextTurn, setTimeout: delay} = require("node:timers/promises");
 const Pusher = require("pusher-js");
 const Stream = require("xstream").default;
 const {makePusherDriver} = require("../dist");
@@ -2021,6 +2021,47 @@ test("deferred teardown leaves a replacement SDK channel's refresh active", (t) 
     finishAuthorization(requests[3], {...response, shared_secret: key.toString("base64")});
     assert.deepEqual(messages, ["new"]);
 });
+
+for (const [firstCount, outcome] of [[64, "deliver"], [45, "deliver"], [64, "close"], [64, "dispose"]]) {
+    test(`synchronous key rotation after ${firstCount} retries: ${outcome}`, async (t) => {
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const nacl = require("tweetnacl");
+        const channel = "private-encrypted-room";
+        const key = Buffer.alloc(32, 1);
+        const nextKey = Buffer.alloc(32, 2);
+        const response = secret => ({auth: "test-key:signature", shared_secret: secret.toString("base64")});
+        const requests = [];
+        const authorize = (_, callback) => {
+            requests.push(callback);
+            if (requests.length === 3) callback(null, response(nextKey));
+        };
+        const source = makePusherDriver("test-key", {
+            cluster: "test", nacl, channelAuthorization: {customHandler: authorize},
+        })(Stream.never());
+        t.after(() => source.dispose());
+        const pusher = Pusher.instances.at(-1);
+        const transport = completeHandshake(t, pusher.connection, "123.456");
+        const messages = [];
+        source.select(channel, "message").addListener({next: message => messages.push(message)});
+        requests[0](null, response(Buffer.alloc(32)));
+        transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+
+        const payloads = Array.from({length: firstCount + 32}, (_, index) => index);
+        const emit = secret => data => emitEncryptedMessage(transport, nacl, channel, secret, data);
+        payloads.slice(0, firstCount).forEach(emit(key));
+        requests[1](null, response(key));
+        assert.deepEqual(messages, payloads.slice(0, 32));
+        payloads.slice(firstCount).forEach(emit(nextKey));
+        await delay(0);
+        assert.deepEqual(messages, payloads.slice(0, 64));
+
+        if (outcome === "close") transport.emit("closed");
+        if (outcome === "dispose") source.dispose();
+        await delay(0);
+        assert.deepEqual(messages, outcome === "deliver" ? payloads : payloads.slice(0, 64));
+        assert.equal(requests.length, outcome === "deliver" ? 3 : 2);
+    });
+}
 
 for (const outcome of ["close", "dispose", "replace channel", "dispose in listener", "rotate again"]) {
     test(`encrypted key refresh between batches: ${outcome}`, (t) => {
