@@ -1515,7 +1515,7 @@ test("presence authorization times out while waiting for sign-in and only the re
     ]);
 });
 
-test("presence authorization ignores duplicate responses while waiting for sign-in", async t => {
+test("presence authorization ignores mutations and duplicate responses while waiting for sign-in", async t => {
     const channel = "presence-room";
     const user_data = JSON.stringify({id: "alice"});
     const authorize = t.mock.fn();
@@ -1537,7 +1537,10 @@ test("presence authorization ignores duplicate responses while waiting for sign-
     source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
     assert.equal(authorize.mock.callCount(), 1);
     const [, respond] = authorize.mock.calls[0].arguments;
-    respond(null, {auth: "test-key:first"});
+    const response = {auth: "test-key:first"};
+    respond(null, response);
+    response.auth = "test-key:changed";
+    response.channel_data = JSON.stringify({user_id: "bob"});
     respond(null, {auth: "test-key:duplicate", channel_data: JSON.stringify({user_id: "alice"})});
     assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
         ["pusher:signin", {auth: "signin", user_data}],
@@ -1888,6 +1891,34 @@ function assertAjaxAuthorizationRetry(t, responseText, message, status) {
     assert.equal(logs.some(message => message.includes(authorizationCanary)), false);
     assert.equal(logs.some(message => message.includes(endpointCanary)), false);
 }
+
+test("encrypted authorization reads the validated auth string only once", t => {
+    const channel = "private-encrypted-room";
+    const auth = "test-key:signature";
+    let reads = 0;
+    const response = {
+        get auth() { return ++reads === 1 ? auth : undefined; },
+        shared_secret: Buffer.alloc(32).toString("base64"),
+    };
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        nacl: require("tweetnacl"),
+        channelAuthorization: {customHandler: (_, callback) => callback(null, response)},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
+    pusher.connection.socket_id = "123.456";
+    const sendEvent = t.mock.method(pusher, "send_event", () => true);
+
+    source.select(channel, "message").addListener({next: assert.fail});
+    assert.deepEqual(sendEvent.mock.calls.map(call => call.arguments), [
+        ["pusher:subscribe", {auth, channel, channel_data: undefined}],
+    ]);
+    assert.equal(reads, 1);
+});
 
 test("encrypted authorization preserves frozen responses and drains a bounded burst in FIFO batches", async (t) => {
     const channel = "private-encrypted-room";
