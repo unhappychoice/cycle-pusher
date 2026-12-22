@@ -117,6 +117,20 @@ test("isolation scopes selected channels and outgoing payloads", (t) => {
 const dottedScopeError = /Pusher isolation scopes must not contain dots/;
 const dottedChannelError = /Pusher isolation base channel names must not contain dots/;
 
+[["team"], ["team.chat"]].forEach(scope => {
+    test(`both isolation hooks reject ${JSON.stringify(scope)} before subscribing`, (t) => {
+        const {source, subscriptions} = setup();
+        const start = t.mock.fn();
+        const sink = Stream.create({start, stop() {}});
+        const scopeError = /Pusher isolation scopes must be strings/;
+
+        assert.throws(() => source.isolateSource(source, scope), scopeError);
+        assert.throws(() => source.isolateSink(sink, scope), scopeError);
+        assert.deepEqual(subscriptions, []);
+        assert.equal(start.mock.callCount(), 0);
+    });
+});
+
 test("isolated selectors reject dotted base names before subscribing", () => {
     const {source, subscriptions} = setup();
     const team = source.isolateSource(source, "team");
