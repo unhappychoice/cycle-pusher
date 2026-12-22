@@ -295,11 +295,9 @@ export const installAuthorization = (
             }
         } catch (error) {
             if (!settle()) throw error;
-            const failure =
-                transportOptions?.transport === "ajax"
-                    ? new Error("AJAX channel authorization setup failed")
-                    : toAuthorizationError(error);
-            deliver(failure, null);
+            if (!transportOptions) return deliver(toAuthorizationError(error), null);
+            const name = transportOptions.transport === "jsonp" ? "JSONP" : "AJAX";
+            deliver(new Error(`${name} channel authorization setup failed`), null);
         }
     };
 
@@ -412,7 +410,7 @@ const encodeQuery = (entries: [string, string | undefined][]): string =>
         .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
         .join("&");
 
-const buildJsonpUrl = (endpoint: string, query: string): string => {
+const buildJsonpUrl = (endpoint: string, query: string): string | Error => {
     const fragmentIndex = endpoint.indexOf("#");
     const queryEnd = fragmentIndex === -1 ? endpoint.length : fragmentIndex;
     const endpointWithoutFragment = endpoint.slice(0, queryEnd);
@@ -420,7 +418,7 @@ const buildJsonpUrl = (endpoint: string, query: string): string => {
     if (queryStart === -1) return `${endpointWithoutFragment}?${query}${endpoint.slice(queryEnd)}`;
     const existingParams = new URLSearchParams(endpointWithoutFragment.slice(queryStart));
     const reservedField = reservedJsonpParams.find(key => existingParams.has(key));
-    if (reservedField) throw new Error(`Reserved channel authorization parameter: ${reservedField}`);
+    if (reservedField) return new Error(`Reserved channel authorization parameter: ${reservedField}`);
     return `${endpointWithoutFragment}&${query}${endpoint.slice(queryEnd)}`;
 };
 
@@ -428,7 +426,7 @@ const authorizeJsonp = (
     options: TransportOptions,
     query: string,
     callback: AuthorizationCallback
-): AuthorizationRequest => {
+): AuthorizationRequest | undefined => {
     // Share Pusher's browser callback IDs with its other JSONP authorizers.
     const runtime = Pusher.Runtime as typeof Pusher.Runtime & {
         nextAuthCallbackID: number;
@@ -437,6 +435,10 @@ const authorizeJsonp = (
     const id = runtime.nextAuthCallbackID;
     const callbackName = encodeURIComponent(`Pusher.auth_callbacks['${id}']`);
     const url = buildJsonpUrl(options.endpoint, `callback=${callbackName}&${query}`);
+    if (url instanceof Error) {
+        callback(url, null);
+        return undefined;
+    }
     runtime.nextAuthCallbackID++;
     const callbacks = Pusher.auth_callbacks;
     const document = runtime.getDocument();
