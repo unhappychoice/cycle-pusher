@@ -8,7 +8,7 @@ export class SubscriptionAcknowledgements {
     private timers = new Map<Channel, ReturnType<typeof setTimeout>>();
     private expiredWhileCancelled = new WeakSet<Channel>();
     private recovered = new WeakSet<Channel>();
-    private expired = new WeakSet<Channel>();
+    private expired = new WeakMap<Channel, "pending" | "acknowledged">();
 
     constructor(
         private expire: (channel: Channel, reconnect: boolean) => void,
@@ -32,7 +32,10 @@ export class SubscriptionAcknowledgements {
 
         const acknowledge = channel.handleSubscriptionSucceededEvent.bind(channel);
         channel.handleSubscriptionSucceededEvent = event => {
-            if (this.isExpired(channel) && !channel.subscriptionCancelled) return;
+            if (this.isExpired(channel) && !channel.subscriptionCancelled) {
+                this.expired.set(channel, "acknowledged");
+                return;
+            }
             this.stop(channel);
             this.recovered.delete(channel);
             this.onAcknowledged(channel);
@@ -44,6 +47,13 @@ export class SubscriptionAcknowledgements {
         return this.expired.has(channel);
     }
 
+    public prepareForUnsubscribe(channel: Channel): void {
+        if (this.expired.get(channel) !== "acknowledged") return;
+        // Expose the server subscription to Pusher only when it needs to send the unsubscribe frame.
+        channel.subscriptionPending = false;
+        channel.subscribed = true;
+    }
+
     public resume(channel: Channel): void {
         if (this.expiredWhileCancelled.delete(channel) && channel.subscriptionPending) this.start(channel);
     }
@@ -52,7 +62,7 @@ export class SubscriptionAcknowledgements {
         this.timers.forEach(timer => clearTimeout(timer));
         this.timers.clear();
         this.expiredWhileCancelled = new WeakSet<Channel>();
-        this.expired = new WeakSet<Channel>();
+        this.expired = new WeakMap();
     }
 
     private start(channel: Channel): void {
@@ -81,7 +91,7 @@ export class SubscriptionAcknowledgements {
                 });
             } else {
                 // Keep Pusher's pending attempt in place until the socket changes.
-                this.expired.add(channel);
+                this.expired.set(channel, "pending");
             }
             this.expire(channel, reconnect);
         }, ACKNOWLEDGEMENT_TIMEOUT_MS);
