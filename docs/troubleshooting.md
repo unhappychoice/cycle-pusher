@@ -48,6 +48,17 @@ selector for the same channel. Call `.addListener({ next: handleMessage })` on
 the returned stream to retry authorization on the existing connection.
 Calling `select` alone only creates the stream.
 
+## JSONP channel authorization fails
+
+When `channelAuthorization.transport` is `"jsonp"`, check the `error` message
+on the `pusher:subscription_error` event to identify where authorization stopped.
+
+| Error | What to check |
+| --- | --- |
+| `JSONP channel authorization setup failed` | Check whether `paramsProvider` throws or the browser fails to insert the script. The driver hides the original exception because it can contain credentials in the request URL. |
+| `Channel authorization script failed to load` | Check the browser's Network panel to see why the script request to the configured endpoint failed. |
+| `JSONP channel authorization failed` | The script loaded without calling the callback. Make sure the endpoint invokes the function named by the request's `callback` parameter with the authorization response. If the endpoint accepts POST requests and returns plain JSON, use `transport: "ajax"`. |
+
 ## A presence roster is missing or empty
 
 Check that the channel name starts with `presence-`. Listen to
