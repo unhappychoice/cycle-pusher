@@ -906,6 +906,26 @@ test("expires queued sends when no subscription lifecycle event arrives", t => {
     assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
 });
 
+test("starts the queued send deadline only when a replacement transport connects", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, socket, errors} = setup();
+    socket.connect();
+    socket.connection.connection = null;
+    sink.shamefullySendNext(payload);
+    t.mock.timers.tick(20_000);
+    assert.deepEqual(errors, []);
+
+    socket.changeState("connecting");
+    attachMockTransport(socket.connection);
+    socket.connect();
+    t.mock.timers.tick(19_999);
+    assert.deepEqual(errors, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(errors, [{
+        payload, reason: "subscription-error", cause: new Error("Channel subscription confirmation timed out")
+    }]);
+});
+
 test("pauses a batch when a trigger starts reconnection and resumes in order after resubscription", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const {sink, socket, channel, errors} = setup();
