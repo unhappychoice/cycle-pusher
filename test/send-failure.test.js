@@ -74,7 +74,7 @@ test("snapshots send error selectors once per membership change", ({mock}) => {
     const observe = () => source.selectSendErrors(missing.channelName).subscribe({next: () => {}});
     const first = observe();
     const {selectors} = source.sendErrors.get(missing.channelName);
-    const iterate = mock.method(selectors, Symbol.iterator);
+    const iterate = mock.method(selectors.active, Symbol.iterator);
     const failTwice = () => {
         sink.shamefullySendNext(missing);
         sink.shamefullySendNext(missing);

@@ -133,7 +133,7 @@ test("starts and stops matching selectors with one registry operation each and n
 
     const rest = selectors.slice(1).map(observe);
     assert.strictEqual(events.get("update"), registry);
-    assert.equal(registry.active.size, count);
+    assert.equal(registry.size, count);
     [first, ...rest].forEach(({subscription}) => subscription.unsubscribe());
     t.mock.timers.runAll();
 
@@ -141,7 +141,7 @@ test("starts and stops matching selectors with one registry operation each and n
     assert.equal(remove.mock.callCount(), count);
     assert.equal(iterate.mock.callCount(), 0);
     assert.equal(forEach.mock.callCount(), 0);
-    assert.equal(registry.snapshot, undefined);
+    assert.equal(registry.size, 0);
     assert.equal(events.has("update"), false);
 });
 
@@ -173,22 +173,24 @@ for (const [scenario, select] of [
     });
 }
 
-test("reuses dispatch snapshots until selector membership changes", () => {
+test("reuses dispatch snapshots until selector membership changes", t => {
     const {source, channels} = makeSource();
     observe(source.select("room", "message"));
     const room = channels.get("room");
     const registry = source.channelState.receivers.get("room").events.get("message");
 
+    const {mock} = t.mock.method(registry, "snapshot");
+
     room.emit("message", 0);
-    const snapshot = registry.snapshot;
+    const snapshot = mock.calls[0].result;
     assert.equal(snapshot.length, 1);
     room.emit("message", 1);
-    assert.strictEqual(registry.snapshot, snapshot);
+    assert.strictEqual(mock.calls[1].result, snapshot);
 
     observe(source.select("room", "message"));
     room.emit("message", 2);
-    assert.notStrictEqual(registry.snapshot, snapshot);
-    assert.equal(registry.snapshot.length, 2);
+    assert.notStrictEqual(mock.calls[2].result, snapshot);
+    assert.equal(mock.calls[2].result.length, 2);
 });
 
 test("preserves dispatch order and membership across callback changes and nested dispatches", t => {
