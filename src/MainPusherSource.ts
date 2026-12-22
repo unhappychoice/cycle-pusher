@@ -226,7 +226,11 @@ export class MainPusherSource implements PusherSource {
                 const {channel, metadataEvents} = receiver;
                 return this.addListener(metadataEvents, eventName, listener, listeners => {
                     const callback = (data: any, metadata?: {user_id?: string | number}) => {
-                        if (isMemberEvent(eventName) && !isMember(data)) return;
+                        if (
+                            isMemberEvent(eventName) &&
+                            (this.acknowledgements.isExpired(channel) || !isMember(data))
+                        )
+                            return;
                         const userId = metadata?.user_id;
                         this.dispatchMetadata(
                             listeners,
@@ -1035,6 +1039,7 @@ export class MainPusherSource implements PusherSource {
         receiver.unbindOutbound = undefined;
         const {channel, events, metadataEvents} = receiver;
         const callback = (eventName: string, data: any) => {
+            if (isMemberEvent(eventName) && this.acknowledgements.isExpired(channel)) return;
             if (eventName === SUBSCRIPTION_ERROR) this.failSubscription(channelName, data);
 
             const listeners = events.get(eventName);

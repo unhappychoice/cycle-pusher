@@ -682,6 +682,64 @@ function mockTeardownTimers(t) {
         mockTimeout(callback, timeout, ...args));
 }
 
+test("expired presence subscriptions suppress membership changes until a fresh subscription succeeds", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const auth = {auth: "test", channel_data: JSON.stringify({user_id: "alice"})};
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: (_, callback) => callback(null, auth)},
+    })(Stream.never());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const {connection} = pusher;
+    t.mock.method(pusher, "connect", () => connection.updateState("connecting"));
+    completeHandshake(t, connection, "123.456");
+
+    const channel = "presence-room";
+    const states = [];
+    const rosters = [];
+    source.selectSubscriptionState(channel).addListener({next: ({status}) => states.push(status)});
+    source.selectMembers(channel).addListener({next: members => rosters.push(members)});
+    const changes = [
+        source.selectMemberAdded(channel),
+        source.selectMemberRemoved(channel),
+        source.select(channel, "pusher:member_added"),
+        source.select(channel, "pusher:member_removed"),
+        source.selectWithMetadata(channel, "pusher:member_added"),
+        source.selectWithMetadata(channel, "pusher:member_removed"),
+    ].map(stream => {
+        const values = [];
+        stream.addListener({next: value => values.push(value)});
+        return values;
+    });
+
+    const sendMembership = transport => {
+        const send = (event, data) => transport.emit("message", {channel, event: `pusher_internal:${event}`, data});
+        send("subscription_succeeded", {presence: {hash: {alice: "Alice"}, count: 1}});
+        send("member_added", {user_id: "bob", user_info: "Bob"});
+        send("member_removed", {user_id: "bob"});
+    };
+    t.mock.timers.tick(10_000);
+    const retry = completeHandshake(t, connection, "789.012");
+    t.mock.timers.tick(10_000);
+    rosters.length = 0;
+    sendMembership(retry);
+    assert.equal(states.at(-1), "failed");
+    assert.deepEqual(rosters, []);
+    assert.deepEqual(changes, [[], [], [], [], [], []]);
+
+    source.select(channel, "message").addListener({});
+    rosters.length = 0;
+    sendMembership(completeHandshake(t, connection, "345.678"));
+    const alice = {id: "alice", info: "Alice"};
+    const bob = {id: "bob", info: "Bob"};
+    const event = {data: bob, metadata: {}};
+    assert.equal(states.at(-1), "ready");
+    assert.deepEqual(rosters, [[alice], [alice, bob], [alice]]);
+    assert.deepEqual(changes, [[bob], [bob], [bob], [bob], [event], [event]]);
+});
+
 for (const order of ["before", "after"]) {
     test(`cleans up an expired retry acknowledged ${order} listener removal`, (t) => {
         mockTeardownTimers(t);
