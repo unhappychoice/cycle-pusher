@@ -646,3 +646,58 @@ test("observes subscription results for a registered channel without a receive s
     source.releaseOutboundChannel(channel.name);
     assert.equal(socket.channel(channel.name), undefined);
 });
+
+async function releaseBeforeAcknowledgement(t) {
+    const {sink, source, sent, channel, subscription} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const socket = Pusher.instances.at(-1);
+    channel.subscribed = false;
+    channel.subscriptionPending = true;
+    sink.shamefullySendNext(valid);
+    subscription.unsubscribe();
+    await delay(0);
+    source.releaseOutboundChannel(channel.name);
+    assert.equal(socket.channel(channel.name), channel);
+    assert.deepEqual(sent, []);
+    return {sink, sent, channel, socket};
+}
+
+test("releasing before acknowledgement sends the queued event once and unsubscribes", async t => {
+    const {sent, channel, socket} = await releaseBeforeAcknowledgement(t);
+
+    channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+
+    assert.deepEqual(sent, [
+        [valid.eventName, valid.data, channel.name],
+        ["pusher:unsubscribe", {channel: channel.name}]
+    ]);
+    assert.equal(socket.channel(channel.name), undefined);
+});
+
+test("a send queued after release can retain the channel on acknowledgement", async t => {
+    const {sink, sent, channel, socket} = await releaseBeforeAcknowledgement(t);
+    const next = {...valid, data: {text: "Again"}};
+    sink.shamefullySendNext(next);
+
+    channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+
+    assert.deepEqual(sent, [
+        [valid.eventName, valid.data, channel.name],
+        [next.eventName, next.data, channel.name]
+    ]);
+    assert.equal(socket.channel(channel.name), channel);
+});
+
+test("a rejected send queued after release does not renew retention", async t => {
+    const {sink, sent, channel, socket} = await releaseBeforeAcknowledgement(t);
+    sink.shamefullySendNext({...valid, eventName: "client-reject"});
+
+    channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+
+    assert.deepEqual(sent, [
+        [valid.eventName, valid.data, channel.name],
+        ["client-reject", valid.data, channel.name],
+        ["pusher:unsubscribe", {channel: channel.name}]
+    ]);
+    assert.equal(socket.channel(channel.name), undefined);
+});
