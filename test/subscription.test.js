@@ -2506,6 +2506,49 @@ for (const [selector, wrapError] of [
     ["select", data => data],
     ["selectWithMetadata", data => ({data, metadata: {}})],
 ]) {
+    test(`${selector} retries on a fresh connection when a timeout supersedes a buffered authorization error`, (t) => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const channel = "private-chat";
+        let denied = false;
+        const customHandler = t.mock.fn(({socketId}, callback) => {
+            if (denied) callback(new Error("Authorization denied"), null);
+            else callback(null, {auth: socketId});
+        });
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            channelAuthorization: {customHandler},
+        })(Stream.empty());
+        t.after(() => source.dispose());
+        const pusher = Pusher.instances.at(-1);
+        const {connection} = pusher;
+        const connect = t.mock.method(pusher, "connect", () => connection.updateState("connecting"));
+        completeHandshake(t, connection, "123.456");
+        source.select(channel, "message").addListener({});
+        t.mock.timers.tick(10_000);
+        assert.equal(connect.mock.callCount(), 1);
+
+        denied = true;
+        const retry = completeHandshake(t, connection, "789.012");
+        source.select(channel, "announcement").addListener({});
+        assert.equal(customHandler.mock.callCount(), 3);
+        denied = false;
+        source.select(channel, "update").addListener({});
+        assert.equal(retry.send_event.mock.callCount(), 1);
+        t.mock.timers.tick(10_000);
+        assert.equal(retry.close.mock.callCount(), 0);
+
+        const errors = [];
+        source[selector](channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+        assert.deepEqual(errors, []);
+        assert.equal(retry.close.mock.callCount(), 1);
+        assert.equal(connect.mock.callCount(), 2);
+        const replacement = completeHandshake(t, connection, "345.678");
+        assert.deepEqual(replacement.send_event.mock.calls[0].arguments, [
+            "pusher:subscribe", {auth: "345.678", channel, channel_data: undefined}, undefined,
+        ]);
+    });
+
     test(`${selector} discards a buffered authorization error after reconnecting`, (t) => {
         const channelName = "private-chat";
         const subscriptionError = "pusher:subscription_error";
