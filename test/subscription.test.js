@@ -2506,6 +2506,50 @@ for (const [selector, wrapError] of [
     ["select", data => data],
     ["selectWithMetadata", data => ({data, metadata: {}})],
 ]) {
+    test(`${selector} buffers a synchronous retry failure only after its last listener leaves`, (t) => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const customHandler = t.mock.fn((_, callback) => {
+            callback(new Error(`Denied ${customHandler.mock.callCount() + 1}`), null);
+        });
+        const pusher = new Pusher("test-key", {
+            cluster: "test",
+            channelAuthorization: {customHandler},
+        });
+        pusher.connection.state = "connected";
+        attachMockTransport(pusher.connection);
+        pusher.connection.socket_id = "123.456";
+        const source = new MainPusherSource(pusher);
+        t.after(() => source.dispose());
+        const errors = () => source[selector]("private-chat", "pusher:subscription_error");
+        const retry = () => source.select("private-chat", "message").addListener({next: assert.fail});
+        const failure = attempt => wrapError({type: "AuthError", error: `Denied ${attempt}`});
+        const received = [];
+        const listener = {next: error => received.push(error)};
+
+        const first = errors().subscribe(listener);
+        assert.deepEqual(received, [failure(1)]);
+        first.unsubscribe();
+        retry();
+        t.mock.timers.tick(1);
+
+        errors().addListener(listener);
+        assert.equal(customHandler.mock.callCount(), 2);
+        assert.deepEqual(received, [failure(1), failure(2)]);
+
+        const fresh = [];
+        const observe = {next: error => fresh.push(error)};
+        const second = errors().subscribe(observe);
+        assert.deepEqual(fresh, [failure(3)]);
+        second.unsubscribe();
+        retry();
+        assert.deepEqual(received, [failure(1), failure(2), failure(3), failure(4)]);
+
+        errors().addListener(observe);
+        assert.equal(customHandler.mock.callCount(), 5);
+        assert.deepEqual(fresh, [failure(3), failure(5)]);
+    });
+
     test(`${selector} discards a buffered authorization error after reconnecting`, (t) => {
         const channelName = "private-chat";
         const subscriptionError = "pusher:subscription_error";
