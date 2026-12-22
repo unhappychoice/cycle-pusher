@@ -13,6 +13,7 @@ import {
     SubscriptionState
 } from "./interfaces";
 import {isolatePusherSink, isolatePusherSource} from "./isolation";
+import {ListenerCollection} from "./listenerCollection";
 import {
     isMember,
     isMemberEvent,
@@ -91,7 +92,7 @@ export class MainPusherSource implements PusherSource {
                 this.resetSubscriptionStates();
                 [...this.channelState.memberStreams.values()].forEach(roster => {
                     roster.entries = undefined;
-                    this.dispatch(roster, []);
+                    this.dispatch(roster.listeners, []);
                 });
                 this.channelResets$.shamefullySendNext(undefined);
             });
@@ -128,12 +129,14 @@ export class MainPusherSource implements PusherSource {
         this.pending.detachAll();
         const {receivers, memberStreams, outboundChannels, cancelledChannels} = this.channelState;
         const listeners = new Set<Listener<any>>();
-        memberStreams.forEach(roster => roster.active.forEach(listener => listeners.add(listener)));
+        memberStreams.forEach(roster =>
+            roster.listeners.snapshot().forEach(listener => listeners.add(listener))
+        );
         receivers.forEach(receiver => {
             receiver.unbindGlobal?.();
             receiver.unbindOutbound?.();
-            receiver.subscriptionListeners.active.forEach(listener => listeners.add(listener));
-            receiver.subscriptionListeners.active.clear();
+            receiver.subscriptionListeners.snapshot().forEach(listener => listeners.add(listener));
+            receiver.subscriptionListeners.clear();
             this.collectListeners(receiver.events, listeners);
             this.collectListeners(receiver.metadataEvents, listeners);
         });
@@ -141,7 +144,9 @@ export class MainPusherSource implements PusherSource {
         memberStreams.clear();
         outboundChannels.clear();
         cancelledChannels.forEach(cleanup => cleanup());
-        this.sendErrors.forEach(({selectors}) => selectors.forEach(listener => listeners.add(listener)));
+        this.sendErrors.forEach(({selectors}) =>
+            selectors.snapshot().forEach(listener => listeners.add(listener))
+        );
         this.sendErrors.clear();
         this.disposeClient();
         this.completeStreams(listeners);
@@ -166,7 +171,7 @@ export class MainPusherSource implements PusherSource {
                 }
                 this.bindGlobal(channelName, receiver);
                 const observers = receiver.subscriptionListeners;
-                const firstObserver = observers.active.size === 0;
+                const firstObserver = observers.size === 0;
                 const observer: Listener<SubscriptionState> = {
                     next: state => listener._n(state),
                     error: error => listener._e(error),
@@ -176,11 +181,9 @@ export class MainPusherSource implements PusherSource {
                         listener._c();
                     }
                 };
-                observers.active.add(observer);
-                observers.snapshot = undefined;
+                observers.add(observer);
                 detach = () => {
-                    observers.active.delete(observer);
-                    observers.snapshot = undefined;
+                    observers.delete(observer);
                     this.releaseReceiveChannel(channelName);
                 };
                 observer.next(receiver.subscriptionState);
@@ -256,10 +259,8 @@ export class MainPusherSource implements PusherSource {
                 if (this.disposed) return listener.complete();
                 const errors = this.channelSendErrors(channelName);
                 errors.selectors.add(listener);
-                errors.snapshot = undefined;
                 detach = () => {
                     errors.selectors.delete(listener);
-                    errors.snapshot = undefined;
                     if (errors.selectors.size === 0) this.sendErrors.delete(channelName);
                 };
                 if (errors.latest) this.notifySendError(listener, errors.latest);
@@ -338,16 +339,14 @@ export class MainPusherSource implements PusherSource {
                     },
                     complete: () => this.completeListener(listener)
                 };
-                roster.active.add(rosterListener);
-                roster.snapshot = undefined;
+                roster.listeners.add(rosterListener);
                 detach = () => {
-                    roster.active.delete(rosterListener);
-                    roster.snapshot = undefined;
-                    if (roster.active.size > 0) return;
+                    roster.listeners.delete(rosterListener);
+                    if (roster.listeners.size > 0) return;
                     this.channelState.memberStreams.delete(channelName);
                     roster.subscription?.unsubscribe();
                 };
-                if (roster.active.size === 1) this.watchRoster(roster);
+                if (roster.listeners.size === 1) this.watchRoster(roster);
                 if (emitted || this.disposed) return;
                 if (this.subscribe(channelName, listener) && !emitted) {
                     this.emitInitialMembers(channelName, roster, rosterListener);
@@ -384,6 +383,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     public releaseOutboundChannel(channelName: string): void {
+        this.pending.release(channelName);
         if (this.channelState.outboundChannels.delete(channelName)) {
             if (this.channelState.receivers.has(channelName)) this.releaseReceiveChannel(channelName);
             else this.unsubscribeIfUnused(channelName);
@@ -429,7 +429,7 @@ export class MainPusherSource implements PusherSource {
         };
     }
 
-    private trigger(channel: Channel, payload: PayloadInput): void {
+    private trigger(channel: Channel, payload: PayloadInput, retain = true): void {
         let accepted: boolean;
         try {
             accepted = channel.trigger(payload.eventName, payload.data);
@@ -438,7 +438,7 @@ export class MainPusherSource implements PusherSource {
             return;
         }
         if (accepted === false) this.report({payload, reason: "trigger-rejected"});
-        else if (!this.disposed) this.retainChannel(payload.channelName);
+        else if (retain && !this.disposed) this.retainChannel(payload.channelName);
     }
 
     private report(error: SendNotification): void {
@@ -456,7 +456,7 @@ export class MainPusherSource implements PusherSource {
             }
             const failure = this.onSendFailure && this.createSendFailure(error);
             this.emitSendError(error);
-            if (failure) this.onSendFailure?.(failure);
+            if (failure && !this.disposed) this.onSendFailure?.(failure);
         } finally {
             this.reportingSendError = false;
         }
@@ -500,8 +500,7 @@ export class MainPusherSource implements PusherSource {
         const errors = this.sendErrors.get(error.payload.channelName);
         if (!errors) return;
         errors.latest = error;
-        const snapshot = (errors.snapshot ??= [...errors.selectors]);
-        snapshot.forEach(listener => this.notifySendError(listener, error));
+        errors.selectors.snapshot().forEach(listener => this.notifySendError(listener, error));
     }
 
     private notifySendError(listener: Listener<SendError>, error: SendError): void {
@@ -517,7 +516,7 @@ export class MainPusherSource implements PusherSource {
         const existing = this.sendErrors.get(channelName);
         if (existing) return existing;
         const errors = {
-            selectors: new Set<Listener<SendError>>()
+            selectors: new ListenerCollection<SendError>()
         };
         this.sendErrors.set(channelName, errors);
         return errors;
@@ -591,7 +590,8 @@ export class MainPusherSource implements PusherSource {
             const batchSize = Math.min(queued.length, SEND_BATCH_SIZE);
             for (let sent = 0; sent < batchSize && this.pending.get(channelName) === queued; sent++) {
                 if (!this.canSend(channel)) break;
-                this.trigger(channel, this.pending.dequeue(channelName));
+                const {payload, retain} = this.pending.dequeue(channelName);
+                this.trigger(channel, payload, retain);
             }
         } finally {
             if (this.pending.get(channelName) === queued && !queued.length) {
@@ -671,15 +671,28 @@ export class MainPusherSource implements PusherSource {
         const connection = this.pusher.connection;
         let unbind: Array<() => void> = [];
 
-        return new ConnectionStateStream({
+        const states = new ConnectionStateStream({
             _start: listener => {
                 if (this.disposed) return listener._c();
+                // Accept standalone named events until the first state_change.
+                let pendingReset: ConnectionState | "unobserved" | undefined = "unobserved";
                 unbind = [
                     this.bindConnection("state_change", ({current}: {current: ConnectionState}) => {
-                        if (CHANNEL_RESET_STATES.indexOf(current) === -1) listener._n(current);
+                        pendingReset = CHANNEL_RESET_STATES.indexOf(current) !== -1 ? current : undefined;
+                        if (pendingReset) states.prepareReset(current);
+                        else listener._n(current);
                     }),
                     // The SDK and driver reset channels in earlier handlers for these events.
-                    ...CHANNEL_RESET_STATES.map(state => this.bindConnection(state, () => listener._n(state)))
+                    ...CHANNEL_RESET_STATES.map(state =>
+                        this.bindConnection(state, () => {
+                            // Consume the latest transition before a listener can trigger another reset.
+                            if (pendingReset !== "unobserved") {
+                                if (pendingReset !== state) return;
+                                pendingReset = undefined;
+                            }
+                            listener._n(state);
+                        })
+                    )
                 ];
                 listener._n(connection.state as ConnectionState);
             },
@@ -688,12 +701,13 @@ export class MainPusherSource implements PusherSource {
                 unbind = [];
             }
         });
+        return states;
     }
 
     private collectListeners<T>(events: ChannelListeners<T>, listeners: Set<Listener<any>>): void {
         events.forEach(group => {
-            group.active.forEach(listener => listeners.add(listener));
-            group.active.clear();
+            group.snapshot().forEach(listener => listeners.add(listener));
+            group.clear();
             group.unbind?.();
         });
         events.clear();
@@ -739,16 +753,16 @@ export class MainPusherSource implements PusherSource {
             .filter(channel => channel.subscribed)
             .map(channel => (roster.entries ??= readMemberEntries(channel.members)));
 
-        const roster: MemberStream = {stream: changes$, active: new Set()};
+        const roster: MemberStream = {stream: changes$, listeners: new ListenerCollection()};
         memberStreams.set(channelName, roster);
         return roster;
     }
 
     private watchRoster(roster: MemberStream): void {
         roster.subscription = roster.stream.subscribe({
-            next: members => this.dispatch(roster, members),
+            next: members => this.dispatch(roster.listeners, members),
             error: error => {
-                [...roster.active].forEach(observer => {
+                roster.listeners.snapshot().forEach(observer => {
                     try {
                         observer.error(error);
                     } catch (cause) {
@@ -841,29 +855,31 @@ export class MainPusherSource implements PusherSource {
         events: ChannelListeners<T>,
         eventName: string,
         listener: Listener<T>,
-        bind?: (listeners: EventListeners<T>) => () => void
+        bind?: (listeners: ListenerCollection<T>) => () => void
     ): () => void {
         let listeners = events.get(eventName);
         if (!listeners) {
-            const entry: EventListeners<T> = {active: new Set()};
+            const entry = new EventListeners<T>();
             entry.unbind = bind?.(entry);
             events.set(eventName, entry);
             listeners = entry;
         }
 
         const entry = listeners;
-        entry.active.add(listener);
-        entry.snapshot = undefined;
+        entry.add(listener);
         return () => {
-            if (!entry.active.delete(listener)) return;
-            entry.snapshot = undefined;
-            if (entry.active.size > 0) return;
+            if (!entry.delete(listener)) return;
+            if (entry.size > 0) return;
             events.delete(eventName);
             entry.unbind?.();
         };
     }
 
-    private dispatchMetadata(listeners: EventListeners<EventWithMetadata>, data: any, userId?: string): void {
+    private dispatchMetadata(
+        listeners: ListenerCollection<EventWithMetadata>,
+        data: any,
+        userId?: string
+    ): void {
         this.notifyListeners(listeners, listener => listener.next(this.metadataEvent(data, userId)));
     }
 
@@ -872,7 +888,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     private dispatch<T>(
-        listeners: EventListeners<T>,
+        listeners: ListenerCollection<T>,
         data: T,
         isCurrent?: () => boolean,
         snapshot?: readonly Listener<T>[]
@@ -881,10 +897,10 @@ export class MainPusherSource implements PusherSource {
     }
 
     private notifyListeners<T>(
-        listeners: EventListeners<T>,
+        listeners: ListenerCollection<T>,
         notify: (listener: Listener<T>) => void,
         isCurrent?: () => boolean,
-        snapshot = (listeners.snapshot ??= [...listeners.active])
+        snapshot = listeners.snapshot()
     ): void {
         for (const listener of snapshot) {
             if (this.disposed || isCurrent?.() === false) return;
@@ -975,10 +991,17 @@ export class MainPusherSource implements PusherSource {
             events: new Map(),
             metadataEvents: new Map(),
             subscriptionState: Object.freeze({status: channel.subscribed ? "ready" : "joining"}),
-            subscriptionListeners: {active: new Set()}
+            subscriptionListeners: new ListenerCollection()
         };
         receivers.set(channelName, receiver);
         return receiver;
+    }
+
+    private hasErrorListener<T>(listeners?: EventListeners<T>): boolean {
+        // xstream defers producer teardown, and metadata selectors also have a downstream map.
+        return (listeners?.snapshot() ?? []).some(
+            listener => listener instanceof Stream && !listener._hasNoSinks(listener, [])
+        );
     }
 
     private bindGlobal(channelName: string, receiver: ChannelReceivers): void {
@@ -992,9 +1015,9 @@ export class MainPusherSource implements PusherSource {
             const listeners = events.get(eventName);
             if (
                 eventName === SUBSCRIPTION_ERROR &&
-                !listeners &&
-                !metadataEvents.has(eventName) &&
-                receiver.subscribing
+                receiver.subscribing &&
+                !this.hasErrorListener(listeners) &&
+                !this.hasErrorListener(metadataEvents.get(eventName))
             ) {
                 receiver.pendingError = {data};
                 return;
@@ -1042,8 +1065,8 @@ export class MainPusherSource implements PusherSource {
         }
         receiver.subscriptionState = Object.freeze(state);
         const listeners = receiver.subscriptionListeners;
-        if (listeners.active.size === 0) return;
-        const snapshot = (listeners.snapshot ??= [...listeners.active]);
+        if (listeners.size === 0) return;
+        const snapshot = listeners.snapshot();
         return () => this.dispatch(listeners, state, () => receiver.subscriptionState === state, snapshot);
     }
 
@@ -1073,7 +1096,7 @@ export class MainPusherSource implements PusherSource {
             !receiver ||
             receiver.events.size ||
             receiver.metadataEvents.size ||
-            receiver.subscriptionListeners.active.size
+            receiver.subscriptionListeners.size
         )
             return;
 
@@ -1097,6 +1120,7 @@ export class MainPusherSource implements PusherSource {
         const channel = receiverChannel ?? this.pusher.channel(channelName);
         if (channel) this.authorization?.cancelKeyRefresh(channel);
         if (receiverChannel && this.pusher.channel(channelName) !== receiverChannel) return;
+        if (channel) this.acknowledgements.prepareForUnsubscribe(channel);
         if (channel?.subscriptionPending) {
             // Pusher can remove the channel immediately if no subscribe frame was sent.
             if (this.authorization?.cancelInitial(channel)) channel.subscriptionPending = false;
@@ -1154,11 +1178,11 @@ interface ChannelState {
 
 interface SendErrorStream {
     latest?: SendError;
-    selectors: Set<Listener<SendError>>;
-    snapshot?: readonly Listener<SendError>[] | undefined;
+    selectors: ListenerCollection<SendError>;
 }
 
-interface MemberStream extends EventListeners<Member[]> {
+interface MemberStream {
+    listeners: ListenerCollection<Member[]>;
     stream: Stream<Member[]>;
     subscription?: Subscription;
     entries?: Member[] | undefined;
@@ -1169,17 +1193,15 @@ interface ChannelReceivers {
     events: ChannelListeners;
     metadataEvents: ChannelListeners<EventWithMetadata>;
     subscriptionState: SubscriptionState;
-    subscriptionListeners: EventListeners<SubscriptionState>;
+    subscriptionListeners: ListenerCollection<SubscriptionState>;
     unbindGlobal?: (() => void) | undefined;
     unbindOutbound?: (() => void) | undefined;
     subscribing?: boolean | undefined;
     pendingError?: {data: any} | undefined;
 }
 
-interface EventListeners<T> {
-    active: Set<Listener<T>>;
-    snapshot?: readonly Listener<T>[] | undefined;
-    unbind?: (() => void) | undefined;
+class EventListeners<T> extends ListenerCollection<T> {
+    public unbind?: (() => void) | undefined;
 }
 
 type ChannelListeners<T = any> = Map<string, EventListeners<T>>;

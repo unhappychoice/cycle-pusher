@@ -17,19 +17,25 @@ npm --prefix example ci
 ```
 
 In [`example/src/index.ts`](../example/src/index.ts), replace `YOUR_APP_KEY`
-and `YOUR_APP_CLUSTER` with the values from your app's **App Keys** tab. The
-example development server serves the page and bundle only. The placeholder
-`/pusher/auth` resolves against that server, so set `channelAuthorization.endpoint`
-to the full URL of your running authorization endpoint, such as
-`http://127.0.0.1:3000/pusher/auth`. For a cross-origin endpoint, configure CORS
-on the authorization server to allow POST requests from the example page's
-origin (`http://127.0.0.1:4444` by default).
+and `YOUR_APP_CLUSTER` with the values from your app's **App Keys** tab.
+
+The development server serves files from `example/` and the generated bundle
+on `127.0.0.1`. It has no authorization handler, so leaving `/pusher/auth` in
+place sends the authorization request to the development server. Set
+`channelAuthorization.endpoint` to the full URL of your authorization server's
+endpoint, such as `http://127.0.0.1:3000/pusher/auth`. Keep the Pusher app
+secret on that server, outside `example/`.
 
 Start the development server from the repository root:
 
 ```sh
 npm --prefix example start
 ```
+
+The default URL is `http://127.0.0.1:4444`. If that port is busy, run
+`npm --prefix example start -- 4445` to use port 4445. For a cross-origin
+endpoint, configure CORS on the authorization server to allow POST requests
+from the exact origin printed by the development server, including the port.
 
 ## Send and receive a test event
 
