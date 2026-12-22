@@ -8,11 +8,11 @@
     "build": "tsc",
     "prepack": "npm run build",
     "test": "npm run build && node --experimental-test-module-mocks --experimental-test-coverage \"--test-coverage-include=dist/**/*.js\" --test-coverage-lines=100 --test \"test/**/*.test.js\" \"test/**/*.test.cjs\"",
-    "lint": "oxlint -c .oxlintrc.json src example test",
+    "lint": "oxlint -c .oxlintrc.json src example test docs/.vitepress/config.mts",
     "test:all": "npm test && npm --prefix example test",
     "watch": "tsc --watch",
-    "format": "prettier --write \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\" \"example/test/**/*.js\" \"{package,tsconfig,.oxlintrc,.prettierrc}.json\" example/package.json example/src/tsconfig.json",
-    "format:check": "prettier --check \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\" \"example/test/**/*.js\" \"{package,tsconfig,.oxlintrc,.prettierrc}.json\" example/package.json example/src/tsconfig.json"
+    "format": "prettier --write \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\" \"example/test/**/*.js\" \"{package,tsconfig,.oxlintrc,.prettierrc}.json\" example/package.json example/src/tsconfig.json docs/.vitepress/config.mts docs/.vitepress/tsconfig.json docs/package.json",
+    "format:check": "prettier --check \"src/**/*.ts\" \"example/src/**/*.ts\" \"example/*.js\" \"example/test/**/*.js\" \"{package,tsconfig,.oxlintrc,.prettierrc}.json\" example/package.json example/src/tsconfig.json docs/.vitepress/config.mts docs/.vitepress/tsconfig.json docs/package.json"
   },
   "repository": {
     "type": "git",

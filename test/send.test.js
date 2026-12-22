@@ -112,7 +112,7 @@ test("sends sequential events on a ready channel without creating pending queues
     const {sink, source, socket, channel} = setup();
     socket.connect();
     succeed(channel);
-    const enqueue = t.mock.method(source.pending, "set");
+    const enqueue = t.mock.method(source.pending, "enqueue");
     const events = Array.from({length: 10}, (_, id) => ({...payload, data: {id}}));
 
     events.forEach(event => sink.shamefullySendNext(event));
@@ -155,12 +155,32 @@ test("sends sequential events on a ready channel without creating pending queues
     });
 });
 
+test("reclaims each slot before triggering and keeps the rest of a partial drain counted", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, socket, channel, errors} = setup();
+    const backlog = Array.from({length: pendingCapacity}, (_, data) => ({...payload, data}));
+    const replacements = backlog.slice(0, 100).map(event => ({...event, data: event.data + pendingCapacity}));
+    socket.connect();
+    backlog.forEach(event => sink.shamefullySendNext(event));
+    const trigger = channel.trigger.bind(channel);
+    channel.trigger = (event, data) => {
+        if (data === 0) sink.shamefullySendNext(replacements[0]);
+        return trigger(event, data);
+    };
+
+    succeed(channel);
+    assert.equal(channel.sent.length, 100);
+    replacements.slice(1).forEach(event => sink.shamefullySendNext(event));
+    sink.shamefullySendNext(payload);
+    assert.deepEqual(errors, [{payload, reason: "queue-overflow"}]);
+    t.mock.timers.runAll();
+    assert.deepEqual(channel.sent, [...backlog, ...replacements].map(event => [event.eventName, event.data]));
+});
+
 ["subscription-error", "connection-unavailable"].forEach(reason => {
     const cause = reason === "subscription-error" ? {status: 403} : "unavailable";
     const backlog = Array.from({length: pendingCapacity}, (_, data) => ({...payload, data}));
-    const fail = ({socket, channel, sink}) => {
-        socket.connect();
-        backlog.forEach(event => sink.shamefullySendNext(event));
+    const failChannel = (socket, channel) => {
         if (reason === "subscription-error") {
             channel.subscriptionPending = false;
             channel.emit("pusher:subscription_error", cause);
@@ -168,6 +188,47 @@ test("sends sequential events on a ready channel without creating pending queues
             socket.changeState(cause);
         }
     };
+    const fail = ({socket, channel, sink}) => {
+        socket.connect();
+        backlog.forEach(event => sink.shamefullySendNext(event));
+        failChannel(socket, channel);
+    };
+
+    test(`reuses only the slots freed by ${reason} inside the first failure observer`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const {sink, source, socket, channel, errors} = setup();
+        const other = {...payload, channelName: "private-other"};
+        const otherErrors = [];
+        source.select(other.channelName, "message").addListener({});
+        source.selectSendErrors(other.channelName).addListener({next: error => otherErrors.push(error)});
+        socket.connect();
+        sink.shamefullySendNext(payload);
+        const otherBacklog = Array.from({length: pendingCapacity - 1}, (_, data) => ({...other, data}));
+        otherBacklog.forEach(event => sink.shamefullySendNext(event));
+
+        const disconnected = reason === "connection-unavailable";
+        const replacements = Array.from({length: disconnected ? pendingCapacity : 1}, (_, data) => ({
+            ...other, data: pendingCapacity + data
+        }));
+        source.selectSendErrors(payload.channelName).addListener({
+            next: () => {
+                if (disconnected) socket.changeState("connecting");
+                replacements.forEach(event => sink.shamefullySendNext(event));
+                sink.shamefullySendNext(other);
+            }
+        });
+        failChannel(socket, channel);
+        if (disconnected) socket.connect();
+
+        const receiver = socket.channel(other.channelName);
+        succeed(receiver);
+        t.mock.timers.runAll();
+        const expected = disconnected ? replacements : [...otherBacklog, ...replacements];
+        assert.deepEqual(receiver.sent, expected.map(event => [event.eventName, event.data]));
+        assert.deepEqual(errors, [{payload, reason, cause}]);
+        const failed = disconnected ? otherBacklog.map(payload => ({payload, reason, cause})) : [];
+        assert.deepEqual(otherErrors, [...failed, {payload: other, reason: "queue-overflow"}]);
+    });
 
     test(`batches queued failures and immediately reclaims capacity after ${reason}`, t => {
         t.mock.timers.enable({apis: ["setTimeout"]});
@@ -191,6 +252,25 @@ test("sends sequential events on a ready channel without creating pending queues
         assert.deepEqual(boundaries, [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]);
         assert.deepEqual(errors, backlog.map(payload => ({payload, reason, cause})));
         assert.deepEqual(channel.sent, backlog.map(event => [event.eventName, event.data]));
+    });
+
+    test(`a listener joining between batches receives only pending ${reason} notifications`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const sink = Stream.create();
+        const source = makePusherDriver("key", {})(sink);
+        const socket = FakePusher.instance;
+        source.select(payload.channelName, "message").addListener({});
+        socket.connect();
+        const events = backlog.slice(0, 101);
+        events.forEach(event => sink.shamefullySendNext(event));
+        failChannel(socket, socket.channel(payload.channelName));
+
+        const errors = [];
+        source.selectSendErrors(payload.channelName).addListener({next: error => errors.push(error)});
+        assert.deepEqual(errors, []);
+        t.mock.timers.runAll();
+        assert.deepEqual(errors, [{payload: events[100], reason, cause}]);
+        source.dispose();
     });
 
     test(`bounds repeated queued failures before timers run after ${reason}`, t => {
@@ -758,6 +838,29 @@ test("expires queued sends when no subscription lifecycle event arrives", t => {
     assert.deepEqual(channel.sent, []);
     sink.shamefullySendNext(payload);
     assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
+});
+
+test("pauses a batch when a trigger starts reconnection and resumes in order after resubscription", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, socket, channel, errors} = setup();
+    channel.trigger = (event, data) => {
+        channel.sent.push([event, data]);
+        if (channel.sent.length === 1) socket.changeState("connecting");
+        return true;
+    };
+    const send = data => sink.shamefullySendNext({...payload, data});
+    [1, 2, 3].forEach(send);
+    socket.connect();
+    succeed(channel);
+    assert.deepEqual(channel.sent, [[payload.eventName, 1]]);
+
+    send(4);
+    socket.connect();
+    assert.deepEqual(channel.sent, [[payload.eventName, 1]]);
+    succeed(channel);
+    t.mock.timers.runAll();
+    assert.deepEqual(channel.sent, [1, 2, 3, 4].map(data => [payload.eventName, data]));
+    assert.deepEqual(errors, []);
 });
 
 test("yields while draining a large backlog and keeps synchronous retries at the tail", async () => {

@@ -50,23 +50,38 @@ Calling `select` alone only creates the stream.
 
 ## A presence roster is missing or empty
 
-`selectMembers` emits the current roster when the presence channel is already
-subscribed. For an unsubscribed channel, the first synchronized roster arrives
-on subscription success. If the connection enters `connecting` or
-`disconnected` while the selector is active, it emits `[]` to clear the roster.
-This can be the first emission, even while authorization is still pending.
+Check that the channel name starts with `presence-`. Listen to
+[`selectSubscriptionState(channelName)`](./api-reference.md#subscription-state)
+alongside `selectMembers(channelName)`. Even if you start listening after the
+subscription succeeds, the state stream immediately reports the current status.
 
-An empty array can mean either a connection reset or a synchronized roster
-with zero members. Track readiness by listening to
-`select(channelName, "pusher:subscription_succeeded")` and
-`selectChannelResets()` from the start of the subscription. Start with the
-roster marked unsynchronized, mark it synchronized on that channel's success
-event, and clear readiness on every reset until the next success event. Check
-for an authorization failure if subscription success never arrives. All
-three membership selectors require a channel name beginning with `presence-`.
+- `joining` — Hide the roster while waiting for subscription confirmation.
+  `selectMembers` can emit `[]` before authorization finishes.
+- `ready` — Display the synchronized roster. An empty array means the channel
+  has no members.
+- `failed` — Inspect `cause` and [check channel authorization](#a-private-or-presence-channel-fails-to-subscribe).
+
+## A presence roster still shows old members after a connection loss
+
+When the transport closes, the subscription returns to `joining` immediately.
+Pusher can still report `connected` during the reconnect delay, and a new
+`selectMembers` listener can receive the previous roster. Existing listeners
+receive `[]` to clear the roster when Pusher enters `connecting` or `disconnected`.
+
+Hide the old members as soon as the subscription leaves `ready`. Wait for the
+channel to become `ready` again before displaying the resynchronized roster.
 
 ## A selector throws before it subscribes
 
-Channel names such as `constructor`, `__proto__`, and `toString` conflict with
-inherited JavaScript properties. Rename the channel and use the new name on
-both the publishing and receiving sides.
+Match the exception message to the channel name or [isolation scope](../README.md#isolation)
+that needs changing.
+
+| Message fragment | What to check |
+| --- | --- |
+| `conflicts with an inherited property` | The driver checks the channel name after applying any scope. Rename unscoped channels such as `constructor`, `__proto__`, and `toString`. In scope `room`, selecting `constructor` works because the actual channel is `room.constructor`. |
+| `A presence channel is required` | Use a `presence-` channel for `selectMembers`, `selectMemberAdded`, and `selectMemberRemoved`. |
+| `Pusher isolation base channel names must not contain dots` | Pass only the local name to the isolated selector. For `private-room.messages` in scope `room`, select `private-messages`. |
+| `changes the channel type` | Choose a scope that preserves the channel prefix. For example, use `room1` instead of `cache-room1` for `private-location` to avoid turning it into a cache channel. |
+
+If you change the actual channel name, update the publisher and any authorization
+rules to match.
