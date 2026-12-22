@@ -8,6 +8,7 @@ const REFRESH_BATCH_SIZE = 32;
 
 export class KeyRefresh {
     private readonly callbacks: AuthorizationCallback[] = [];
+    private batchBudget = REFRESH_BATCH_SIZE;
     private cancelRequest?: () => void;
     private batchTimer?: ReturnType<typeof setTimeout>;
     private state: "idle" | "active" | "closed" = "idle";
@@ -50,16 +51,20 @@ export class KeyRefresh {
         // Waiters arriving during delivery need a newer key.
         let remaining = this.callbacks.length;
         const drain = () => {
-            const count = Math.min(remaining, REFRESH_BATCH_SIZE);
+            const count = Math.min(remaining, this.batchBudget);
             for (let index = 0; index < count; index++) {
                 if (this.state === "closed" || !this.isCurrent()) return this.cancel();
                 deliverRefresh(this.callbacks.shift()!, error, data);
             }
             if (this.state === "closed" || !this.isCurrent()) return this.cancel();
             remaining -= count;
-            if (remaining > 0) this.batchTimer = setTimeout(drain, 0);
-            else if (this.callbacks.length) this.start();
-            else this.cancel();
+            this.batchBudget -= count;
+            if (!this.callbacks.length) return this.cancel();
+            if (this.batchBudget > 0) return this.start();
+            this.batchTimer = setTimeout(() => {
+                this.batchBudget = REFRESH_BATCH_SIZE;
+                drain();
+            }, 0);
         };
         drain();
     };

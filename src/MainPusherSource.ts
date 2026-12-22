@@ -999,7 +999,7 @@ export class MainPusherSource implements PusherSource {
 
     private hasErrorListener<T>(listeners?: EventListeners<T>): boolean {
         // xstream defers producer teardown, and metadata selectors also have a downstream map.
-        return [...(listeners?.active ?? [])].some(
+        return (listeners?.snapshot() ?? []).some(
             listener => listener instanceof Stream && !listener._hasNoSinks(listener, [])
         );
     }
