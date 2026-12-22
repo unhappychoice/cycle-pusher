@@ -4,6 +4,10 @@ const {mkdtempSync, readFileSync, rmSync, symlinkSync} = require('node:fs');
 const {join} = require('node:path');
 const {test} = require('node:test');
 
+test('the browser example declares no Node.js entry point', () => {
+  assert.equal(require('./package.json').main, undefined);
+});
+
 test('the standalone build produces the bundle referenced by the example HTML', (t) => {
   const buildDir = mkdtempSync(join(__dirname, '.build-test-'));
   t.after(() => rmSync(buildDir, {recursive: true, force: true}));
