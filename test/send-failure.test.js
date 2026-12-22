@@ -23,6 +23,38 @@ test("reports a send to a missing channel and processes the next payload", ({moc
     assert.deepEqual(sent, [[valid.eventName, valid.data, valid.channelName]]);
 });
 
+test("skips the failure callback when a send-error listener disposes the driver", ({mock}) => {
+    const {failures, sink, source} = setupDriver(mock);
+    const errors = [];
+    source.selectSendErrors(missing.channelName).addListener({
+        next: error => {
+            errors.push(error);
+            source.dispose();
+        }
+    });
+
+    sink.shamefullySendNext(missing);
+
+    assert.deepEqual(errors, [{payload: missing, reason: "channel-not-registered"}]);
+    assert.deepEqual(failures, []);
+});
+
+test("calls the failure callback once after stream delivery while the driver is active", t => {
+    const notifications = [];
+    const {sink, source} = setupDriver(t.mock, {
+        onSendFailure: failure => notifications.push(failure)
+    });
+    t.after(() => source.dispose());
+    source.selectSendErrors(missing.channelName).addListener({next: error => notifications.push(error)});
+
+    sink.shamefullySendNext(missing);
+
+    assert.deepEqual(notifications, [
+        {payload: missing, reason: "channel-not-registered"},
+        {payload: missing, reason: "channel-not-found"}
+    ]);
+});
+
 test("continues after an invalid event and a missing channel when no callback is supplied", ({mock}) => {
     const {sent, sink} = setupDriver(mock, {onSendFailure: undefined});
 
@@ -74,7 +106,7 @@ test("snapshots send error selectors once per membership change", ({mock}) => {
     const observe = () => source.selectSendErrors(missing.channelName).subscribe({next: () => {}});
     const first = observe();
     const {selectors} = source.sendErrors.get(missing.channelName);
-    const iterate = mock.method(selectors, Symbol.iterator);
+    const iterate = mock.method(selectors.active, Symbol.iterator);
     const failTwice = () => {
         sink.shamefullySendNext(missing);
         sink.shamefullySendNext(missing);
@@ -612,5 +644,60 @@ test("observes subscription results for a registered channel without a receive s
     channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
     assert.deepEqual(sent.at(-1), [payload.eventName, payload.data, channel.name]);
     source.releaseOutboundChannel(channel.name);
+    assert.equal(socket.channel(channel.name), undefined);
+});
+
+async function releaseBeforeAcknowledgement(t) {
+    const {sink, source, sent, channel, subscription} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const socket = Pusher.instances.at(-1);
+    channel.subscribed = false;
+    channel.subscriptionPending = true;
+    sink.shamefullySendNext(valid);
+    subscription.unsubscribe();
+    await delay(0);
+    source.releaseOutboundChannel(channel.name);
+    assert.equal(socket.channel(channel.name), channel);
+    assert.deepEqual(sent, []);
+    return {sink, sent, channel, socket};
+}
+
+test("releasing before acknowledgement sends the queued event once and unsubscribes", async t => {
+    const {sent, channel, socket} = await releaseBeforeAcknowledgement(t);
+
+    channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+
+    assert.deepEqual(sent, [
+        [valid.eventName, valid.data, channel.name],
+        ["pusher:unsubscribe", {channel: channel.name}]
+    ]);
+    assert.equal(socket.channel(channel.name), undefined);
+});
+
+test("a send queued after release can retain the channel on acknowledgement", async t => {
+    const {sink, sent, channel, socket} = await releaseBeforeAcknowledgement(t);
+    const next = {...valid, data: {text: "Again"}};
+    sink.shamefullySendNext(next);
+
+    channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+
+    assert.deepEqual(sent, [
+        [valid.eventName, valid.data, channel.name],
+        [next.eventName, next.data, channel.name]
+    ]);
+    assert.equal(socket.channel(channel.name), channel);
+});
+
+test("a rejected send queued after release does not renew retention", async t => {
+    const {sink, sent, channel, socket} = await releaseBeforeAcknowledgement(t);
+    sink.shamefullySendNext({...valid, eventName: "client-reject"});
+
+    channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+
+    assert.deepEqual(sent, [
+        [valid.eventName, valid.data, channel.name],
+        ["client-reject", valid.data, channel.name],
+        ["pusher:unsubscribe", {channel: channel.name}]
+    ]);
     assert.equal(socket.channel(channel.name), undefined);
 });

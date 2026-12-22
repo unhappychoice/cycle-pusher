@@ -313,6 +313,21 @@ test("disposing an outer driver preserves the nested driver's network listeners"
     assert.deepEqual(bindingsFor(innerSocket), [0, 0]);
 });
 
+for (const selector of ["selectChannelResets", "connectionState"]) {
+    test(`disposal completes later ${selector} listeners when the first throws`, t => {
+        const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+        const stream = source[selector]();
+        const error = new Error("Completion failed");
+        const complete = t.mock.fn();
+        stream.addListener({complete: () => { throw error; }});
+        stream.addListener({complete});
+
+        assert.throws(() => source.dispose(), cause => cause === error);
+        assert.doesNotThrow(() => source.dispose());
+        assert.equal(complete.mock.callCount(), 1);
+    });
+}
+
 test("source disposal finishes cleanup and completes other streams when a listener throws", async t => {
     const network = FakePusher.Runtime.getNetwork();
     const networkCounts = () => ["online", "offline"].map(event => network.callbacks.get(event)?.length ?? 0);

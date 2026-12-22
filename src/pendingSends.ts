@@ -3,7 +3,7 @@ import type {PayloadInput} from "./interfaces";
 const MAX_PENDING_SENDS = 1000;
 
 export class PendingSends {
-    private queues = new Map<string, SendQueue<PayloadInput>>();
+    private queues = new Map<string, PendingSendQueue>();
     private count = 0;
 
     get full(): boolean {
@@ -26,14 +26,21 @@ export class PendingSends {
         const {channelName} = payload;
         const queue = this.queues.get(channelName);
         if (queue) queue.push(payload);
-        else this.queues.set(channelName, new SendQueue(payload));
+        else this.queues.set(channelName, new PendingSendQueue(payload));
         this.count++;
     }
 
-    dequeue(channelName: string): PayloadInput {
-        const payload = this.queues.get(channelName)!.dequeue();
+    release(channelName: string): void {
+        const queue = this.queues.get(channelName);
+        if (queue) queue.released = queue.length;
+    }
+
+    dequeue(channelName: string): {payload: PayloadInput; retain: boolean} {
+        const queue = this.queues.get(channelName)!;
+        const retain = queue.released === 0;
+        if (!retain) queue.released--;
         this.count--;
-        return payload;
+        return {payload: queue.dequeue(), retain};
     }
 
     detach(channelName: string): SendQueue<PayloadInput> | undefined {
@@ -79,4 +86,8 @@ export class SendQueue<T> {
         this.entries.clear();
         this.head = this.tail = 0;
     }
+}
+
+class PendingSendQueue extends SendQueue<PayloadInput> {
+    released = 0;
 }

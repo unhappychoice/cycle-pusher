@@ -681,37 +681,54 @@ function mockTeardownTimers(t) {
         mockTimeout(callback, timeout, ...args));
 }
 
-test("a late acknowledgement cleans up a subscription cancelled after its retry times out", (t) => {
-    mockTeardownTimers(t);
-    t.mock.method(Pusher.prototype, "connect", () => {});
-    const source = makePusherDriver("test-key", {
-        cluster: "test",
-        channelAuthorization: {customHandler: (_, callback) => callback(null, {auth: "test"})},
-    })(Stream.empty());
-    t.after(() => source.dispose());
-    const pusher = Pusher.instances.at(-1);
-    const {connection} = pusher;
-    const connect = t.mock.method(pusher, "connect", () => connection.updateState("connecting"));
-    completeHandshake(t, connection, "123.456");
-    const channel = "private-abandoned";
-    const subscription = source.select(channel, "message").subscribe({});
-    t.mock.timers.tick(10_000);
-    assert.equal(connect.mock.callCount(), 1);
+for (const order of ["before", "after"]) {
+    test(`cleans up an expired retry acknowledged ${order} listener removal`, (t) => {
+        mockTeardownTimers(t);
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            channelAuthorization: {customHandler: (_, callback) => callback(null, {auth: "test"})},
+        })(Stream.empty());
+        t.after(() => source.dispose());
+        const pusher = Pusher.instances.at(-1);
+        const {connection} = pusher;
+        const connect = t.mock.method(pusher, "connect", () => connection.updateState("connecting"));
+        completeHandshake(t, connection, "123.456");
+        const channel = "private-abandoned";
+        const subscription = source.select(channel, "message").subscribe({});
+        const successes = t.mock.fn();
+        pusher.channel(channel).bind("pusher:subscription_succeeded", successes);
+        t.mock.timers.tick(10_000);
+        assert.equal(connect.mock.callCount(), 1);
 
-    const retry = completeHandshake(t, connection, "789.012");
-    t.mock.timers.tick(10_000);
-    subscription.unsubscribe();
-    t.mock.timers.tick(0);
-    assert.equal(pusher.channel(channel).subscriptionCancelled, true);
+        const retry = completeHandshake(t, connection, "789.012");
+        source.select("working", "message").addListener({});
+        const acknowledge = name =>
+            retry.emit("message", {channel: name, event: "pusher_internal:subscription_succeeded", data: {}});
+        acknowledge("working");
+        t.mock.timers.tick(10_000);
+        if (order === "before") {
+            acknowledge(channel);
+            assert.equal(pusher.channel(channel).subscribed, false);
+        }
 
-    retry.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
-    assert.equal(pusher.channel(channel), undefined);
-    assert.deepEqual(retry.send_event.mock.calls[1].arguments, [
-        "pusher:unsubscribe", {channel}, undefined,
-    ]);
-    assert.equal(retry.close.mock.callCount(), 0);
-    assert.equal(connect.mock.callCount(), 1);
-});
+        subscription.unsubscribe();
+        t.mock.timers.tick(0);
+        if (order === "after") {
+            assert.equal(pusher.channel(channel).subscriptionCancelled, true);
+            acknowledge(channel);
+        }
+
+        assert.equal(successes.mock.callCount(), 0);
+        assert.equal(pusher.channel(channel), undefined);
+        assert.deepEqual(retry.send_event.mock.calls.slice(2).map(call => call.arguments), [
+            ["pusher:unsubscribe", {channel}, undefined],
+        ]);
+        assert.equal(pusher.channel("working").subscribed, true);
+        assert.equal(retry.close.mock.callCount(), 0);
+        assert.equal(connect.mock.callCount(), 1);
+    });
+}
 
 test("abandoning 32 stalled authorizations releases the channels without rotating the socket", (t) => {
     mockTeardownTimers(t);
@@ -2547,6 +2564,50 @@ for (const [selector, wrapError] of [
         assert.deepEqual(replacement.send_event.mock.calls[0].arguments, [
             "pusher:subscribe", {auth: "345.678", channel, channel_data: undefined}, undefined,
         ]);
+    });
+
+    test(`${selector} buffers a synchronous retry failure only after its last listener leaves`, (t) => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const customHandler = t.mock.fn((_, callback) => {
+            callback(new Error(`Denied ${customHandler.mock.callCount() + 1}`), null);
+        });
+        const pusher = new Pusher("test-key", {
+            cluster: "test",
+            channelAuthorization: {customHandler},
+        });
+        pusher.connection.state = "connected";
+        attachMockTransport(pusher.connection);
+        pusher.connection.socket_id = "123.456";
+        const source = new MainPusherSource(pusher);
+        t.after(() => source.dispose());
+        const errors = () => source[selector]("private-chat", "pusher:subscription_error");
+        const retry = () => source.select("private-chat", "message").addListener({next: assert.fail});
+        const failure = attempt => wrapError({type: "AuthError", error: `Denied ${attempt}`});
+        const received = [];
+        const listener = {next: error => received.push(error)};
+
+        const first = errors().subscribe(listener);
+        assert.deepEqual(received, [failure(1)]);
+        first.unsubscribe();
+        retry();
+        t.mock.timers.tick(1);
+
+        errors().addListener(listener);
+        assert.equal(customHandler.mock.callCount(), 2);
+        assert.deepEqual(received, [failure(1), failure(2)]);
+
+        const fresh = [];
+        const observe = {next: error => fresh.push(error)};
+        const second = errors().subscribe(observe);
+        assert.deepEqual(fresh, [failure(3)]);
+        second.unsubscribe();
+        retry();
+        assert.deepEqual(received, [failure(1), failure(2), failure(3), failure(4)]);
+
+        errors().addListener(observe);
+        assert.equal(customHandler.mock.callCount(), 5);
+        assert.deepEqual(fresh, [failure(3), failure(5)]);
     });
 
     test(`${selector} discards a buffered authorization error after reconnecting`, (t) => {
