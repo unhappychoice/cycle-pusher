@@ -281,7 +281,7 @@ test("coalesces acknowledgement timeouts across channels and allows an explicit 
     assert.equal(pusher.channel(channel).subscribed, false);
     const payload = {channelName: channel, eventName: "client-message", data: "expired"};
     source.send(payload);
-    assert.deepEqual(sendErrors, [{payload, reason: "subscription-error"}]);
+    assert.deepEqual(sendErrors, [{payload, reason: "subscription-error", cause: timeout}]);
     const emitHealthy = data => retry.emit("message", {channel: healthy, event: "message", data});
     emitHealthy("first");
     t.mock.timers.tick(60_000);
@@ -454,9 +454,10 @@ test("queues sends during reconnect after authorization failed on the closed tra
     source.selectSendErrors(channelName).addListener({next: error => errors.push(error)});
     const trigger = t.mock.method(pusher.channel(channelName), "trigger");
     const rejected = {channelName, eventName: "client-message", data: "rejected"};
-    assert.deepEqual(states.at(-1), {status: "failed", cause: {type: "AuthError", error: "Denied"}});
+    const cause = {type: "AuthError", error: "Denied"};
+    assert.deepEqual(states.at(-1), {status: "failed", cause});
     source.send(rejected);
-    assert.deepEqual(errors, [{payload: rejected, reason: "subscription-error"}]);
+    assert.deepEqual(errors, [{payload: rejected, reason: "subscription-error", cause}]);
 
     initial.emit("closed");
     assert.equal(connection.state, "connected");

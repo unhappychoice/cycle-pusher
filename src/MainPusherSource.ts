@@ -283,6 +283,7 @@ export class MainPusherSource implements PusherSource {
             return;
         }
         const channel = this.pusher.channel(payload.channelName);
+        const subscriptionState = this.channelState.receivers.get(channelName)?.subscriptionState;
         if (!channel || channel.subscriptionCancelled || typeof channel.trigger !== "function") {
             this.report({payload, reason: "channel-not-registered"});
         } else if (
@@ -296,9 +297,10 @@ export class MainPusherSource implements PusherSource {
             this.pusher.connection.state === "connected" &&
             !channel.subscribed &&
             (!channel.subscriptionPending || this.acknowledgements.isExpired(channel)) &&
-            this.channelState.receivers.get(payload.channelName)?.subscriptionState.status === "failed"
+            subscriptionState?.status === "failed"
         ) {
-            this.report({payload, reason: "subscription-error"});
+            const {cause} = subscriptionState;
+            this.report({payload, reason: "subscription-error", ...(cause === undefined ? {} : {cause})});
         } else if (this.pending.full) {
             this.report({payload, reason: "queue-overflow"});
         } else {
