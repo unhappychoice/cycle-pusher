@@ -673,6 +673,7 @@ export class MainPusherSource implements PusherSource {
 
     private recoverSubscription(channel: Channel, reconnect: boolean): void {
         const receiver = this.channelState.receivers.get(channel.name);
+        if (receiver) receiver.pendingError = undefined;
         const error = {
             type: "SubscriptionError",
             error: "Channel subscription acknowledgement timed out"
