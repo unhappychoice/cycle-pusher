@@ -6,5 +6,23 @@
   },
   "options": {
     "denyWarnings": true
-  }
+  },
+  "overrides": [
+    {
+      "files": ["test/**/*.js", "test/**/*.cjs", "example/**/*.js"],
+      "env": {
+        "node": true
+      },
+      "rules": {
+        "no-undef": "error"
+      }
+    },
+    {
+      "files": ["test/jsonp-authorization.test.cjs"],
+      "globals": {
+        "window": "readonly",
+        "document": "readonly"
+      }
+    }
+  ]
 }
