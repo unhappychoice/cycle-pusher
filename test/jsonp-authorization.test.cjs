@@ -167,17 +167,40 @@ for (const outcome of ["success", "error", "missing callback", "invalid response
     });
 }
 
-test("browser JSONP authorization cleans up when script insertion throws", t => {
+test("browser JSONP authorization uses the document root when the head is missing", t => {
+    const documentElement = {insertBefore: t.mock.fn(script => scripts.add(script))};
+    t.mock.method(Pusher.Runtime, "getDocument", () => ({...document, head: null, documentElement}));
     const {source, sendEvent} = connect(t);
+
+    source.select(channel, "message").addListener({next() {}});
+    const request = currentRequest();
+    assert.equal(documentElement.insertBefore.mock.callCount(), 1);
+    window.Pusher.auth_callbacks[request.id]({auth: "test-key:signature"});
+
+    assertSubscription(sendEvent, "test-key:signature");
+    assertClean(request);
+});
+
+test("browser JSONP redacts credentials and cleans up when script insertion throws", t => {
+    const token = "synthetic-jsonp-token";
+    const logs = [];
+    const previousLog = Pusher.log;
+    Pusher.log = message => logs.push(message);
+    t.after(() => { Pusher.log = previousLog; });
+    const {source, sendEvent} = connect(t, false, {params: {marker: "test marker & value", token}});
     const errors = t.mock.fn();
     let first;
     const insert = t.mock.method(head, "insertBefore", script => {
         scripts.add(script);
         first = currentRequest();
-        throw new Error("Script insertion failed");
+        throw new Error(script.src);
     });
     source.select(channel, "pusher:subscription_error").addListener({next: errors});
-    assertAuthError(errors, "Script insertion failed");
+    assert.ok(first.script.src.includes(token));
+    const message = "JSONP channel authorization setup failed";
+    assertAuthError(errors, message);
+    assert.ok(logs.some(log => log.includes(message)));
+    assert.ok(logs.every(log => !log.includes(token)));
     assertClean(first);
 
     insert.mock.restore();

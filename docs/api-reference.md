@@ -27,10 +27,15 @@ settings and defaults.
 For built-in AJAX and JSONP channel authorization, supply extra request parameters
 through `channelAuthorization.params` or `channelAuthorization.paramsProvider`.
 The driver supplies `socket_id` and `channel_name` for both transports and
-`callback` for JSONP. If either option includes a reserved key for the selected
-transport, the driver emits `pusher:subscription_error` with type `AuthError` and
-the message `Reserved channel authorization parameter: <key>` before sending
-the request. Remove the reserved key from the options and retry the subscription.
+`callback` for JSONP. These keys are reserved in both `params` and `paramsProvider`.
+For JSONP, the driver also checks the query string in `channelAuthorization.endpoint`
+after decoding parameter names.
+
+If a reserved key is present, the driver emits `pusher:subscription_error` with
+type `AuthError` and the message `Reserved channel authorization parameter: <key>`
+before sending the request. Remove the key and retry the subscription. For example,
+change a JSONP endpoint of `/pusher/auth?tenant=blue&callback=stale` to
+`/pusher/auth?tenant=blue`. The driver adds its own callback.
 
 For built-in user authentication, omit `socket_id` from `userAuthentication.params`
 and the result of `userAuthentication.paramsProvider`. JSONP also reserves `callback`.
@@ -142,14 +147,24 @@ you use with `select`. A later accepted send can retain the channel again.
 Sends to registered public channels are rejected before queueing and emit a
 `public-channel` error through `selectSendErrors(channelName)`.
 
-Listen to `selectSendErrors(channelName)` before sending. While at least one
-send-error selector is active for the channel, a new listener immediately
-receives the most recent error, if any. The driver clears that error when the
-last send-error selector stops. It saves no errors reported while none are active.
+Listen to `selectSendErrors(channelName)` before sending to avoid missing errors.
+The driver queues deferred notifications even when no send-error selector is
+active. A listener that joins between batches can receive failures from earlier
+sends that are still awaiting notification. If no send-error selector is active
+for the channel at delivery time, the driver discards that stream notification.
 
-The stream also reports authorization failures, subscription confirmation
-timeouts, connection failures, and overflow of the 1,000-event pending queue
-shared across channels. See
+While at least one send-error selector is active for the channel, a new listener
+immediately receives the most recent error delivered to the stream, if any.
+The driver clears this replay value when the last send-error selector stops.
+
+Each send error refers to an outgoing payload. Authorization failures and
+subscription confirmation timeouts produce `subscription-error` for queued
+payloads. Connection failures produce `connection-unavailable` for queued or
+attempted sends. With no sends, neither failure emits a send error. Use
+[`selectSubscriptionState(channelName)`](#subscription-state) and
+[`connectionState()`](#connection-state) to observe failures independently of sends.
+
+The stream also reports overflow of the 1,000-event pending queue shared across channels. See
 [Client events](../README.md#client-events) for the error reasons and queue behavior.
 
 The optional `onSendFailure` callback receives the payload and a `reason` of
