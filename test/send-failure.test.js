@@ -23,6 +23,38 @@ test("reports a send to a missing channel and processes the next payload", ({moc
     assert.deepEqual(sent, [[valid.eventName, valid.data, valid.channelName]]);
 });
 
+test("skips the failure callback when a send-error listener disposes the driver", ({mock}) => {
+    const {failures, sink, source} = setupDriver(mock);
+    const errors = [];
+    source.selectSendErrors(missing.channelName).addListener({
+        next: error => {
+            errors.push(error);
+            source.dispose();
+        }
+    });
+
+    sink.shamefullySendNext(missing);
+
+    assert.deepEqual(errors, [{payload: missing, reason: "channel-not-registered"}]);
+    assert.deepEqual(failures, []);
+});
+
+test("calls the failure callback once after stream delivery while the driver is active", t => {
+    const notifications = [];
+    const {sink, source} = setupDriver(t.mock, {
+        onSendFailure: failure => notifications.push(failure)
+    });
+    t.after(() => source.dispose());
+    source.selectSendErrors(missing.channelName).addListener({next: error => notifications.push(error)});
+
+    sink.shamefullySendNext(missing);
+
+    assert.deepEqual(notifications, [
+        {payload: missing, reason: "channel-not-registered"},
+        {payload: missing, reason: "channel-not-found"}
+    ]);
+});
+
 test("continues after an invalid event and a missing channel when no callback is supplied", ({mock}) => {
     const {sent, sink} = setupDriver(mock, {onSendFailure: undefined});
 
