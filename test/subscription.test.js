@@ -1378,6 +1378,25 @@ test("AJAX sign-in preserves custom parameters and ignores a changed socket ID",
     assert.equal(connection.connection.listenerCount("closed"), initialListeners);
 });
 
+test("disposal while resolving AJAX sign-in parameters prevents the request from starting", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const paramsProvider = t.mock.fn(() => {
+        source.dispose();
+        return {token: "expired"};
+    });
+    const {source, pusher, requests, sendEvent} = setupAjaxSignin(t, {paramsProvider});
+    const errors = t.mock.fn();
+    pusher.user.bind("pusher:signin_error", errors);
+
+    pusher.signin();
+    t.mock.timers.tick(10_000);
+
+    assert.equal(paramsProvider.mock.callCount(), 1);
+    assert.equal(requests.length, 0);
+    assert.equal(sendEvent.mock.callCount(), 0);
+    assert.equal(errors.mock.callCount(), 0);
+});
+
 test("disposal during AJAX sign-in setup aborts the request once it is available", t => {
     const {source, pusher, requests} = setupAjaxSignin(t, {
         headersProvider: () => {
