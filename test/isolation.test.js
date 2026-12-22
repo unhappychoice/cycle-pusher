@@ -67,6 +67,18 @@ const typeChange = /Isolation scope .* changes the channel type/;
     });
 });
 
+test("sink isolation stops checking prefixes after the first match", (t) => {
+    const {source} = setup();
+    const channelName = Object("private-encrypted-cache-location");
+    const startsWith = t.mock.method(channelName, "startsWith");
+    const sink = source.isolateSink(Stream.of({channelName, eventName: "new"}), "room1");
+    const next = t.mock.fn();
+    sink.addListener({next});
+
+    assert.deepEqual(startsWith.mock.calls.map(call => call.arguments), [["private-encrypted-cache-"]]);
+    assert.equal(next.mock.calls[0].arguments[0].channelName, "private-encrypted-cache-room1.location");
+});
+
 test("isolation scopes selected channels and outgoing payloads", (t) => {
     const channel = {bind_global() {}, unbind_global() {}};
     const subscribe = t.mock.fn(() => channel);
@@ -104,6 +116,20 @@ test("isolation scopes selected channels and outgoing payloads", (t) => {
 
 const dottedScopeError = /Pusher isolation scopes must not contain dots/;
 const dottedChannelError = /Pusher isolation base channel names must not contain dots/;
+
+[["team"], ["team.chat"]].forEach(scope => {
+    test(`both isolation hooks reject ${JSON.stringify(scope)} before subscribing`, (t) => {
+        const {source, subscriptions} = setup();
+        const start = t.mock.fn();
+        const sink = Stream.create({start, stop() {}});
+        const scopeError = /Pusher isolation scopes must be strings/;
+
+        assert.throws(() => source.isolateSource(source, scope), scopeError);
+        assert.throws(() => source.isolateSink(sink, scope), scopeError);
+        assert.deepEqual(subscriptions, []);
+        assert.equal(start.mock.callCount(), 0);
+    });
+});
 
 test("isolated selectors reject dotted base names before subscribing", () => {
     const {source, subscriptions} = setup();
@@ -198,8 +224,8 @@ test("sink isolation rejects a literal dotted scope before consuming the stream"
 
 test("the driver sends getter-backed payloads through root and isolated sinks", (t) => {
     const trigger = t.mock.fn();
-    t.mock.module("pusher-js", {
-        defaultExport: class {
+    t.mock.method(require("../dist/network"), "createPusherClient", () => ({
+        socket: new class {
             config = {};
             connection = {state: "connected", connection: {bind() {}, unbind() {}}, bind() {}};
             channelMap = new Map();
@@ -229,8 +255,9 @@ test("the driver sends getter-backed payloads through root and isolated sinks", 
             channel(name) {
                 return this.channelMap.get(name);
             }
-        }
-    });
+        }(),
+        dispose() {}
+    }));
 
     const {makePusherDriver} = require("../dist");
     const driver = makePusherDriver("test-key", {cluster: "test"});
