@@ -1,4 +1,5 @@
 import Pusher, {Channel, Options} from "pusher-js";
+import {KeyRefresh, type TrackRequest} from "./keyRefresh";
 
 type ChannelAuthorizer = Pusher["config"]["channelAuthorizer"];
 type AjaxTransport = ReturnType<typeof Pusher.Runtime.getAuthorizers>["ajax"];
@@ -7,7 +8,6 @@ type AuthorizationRequest = {abort(): void};
 type AuthorizationCallback = Parameters<ChannelAuthorizer>[1];
 type AuthorizationTransport = Pusher["connection"]["connection"];
 type SignInWaiters = {ready: boolean; callbacks: Set<() => void>};
-type KeyRefresh = {socketId: string; callbacks: AuthorizationCallback[]; cancel: () => void};
 type PendingRequests = Map<AuthorizationTransport, PendingAuthorizations>;
 type PendingAuthorizations = {
     cancellations: Set<() => void>;
@@ -16,8 +16,6 @@ type PendingAuthorizations = {
 };
 
 const AUTHORIZATION_TIMEOUT_MS = 10_000;
-const MAX_REFRESH_WAITERS = 256;
-const REFRESH_BATCH_SIZE = 32;
 const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
 // A 32-byte secretbox key is encoded as 43 Base64 characters and one pad character.
 const ENCRYPTED_CHANNEL_SECRET = /^[A-Za-z0-9+/]{43}=$/;
@@ -120,6 +118,7 @@ export const resolveChannelAuthorization = (options: Options) => {
 };
 
 export type ChannelAuthorization = {
+    cancelInitial(channel: Channel): boolean;
     cancelKeyRefresh(channel: Channel): void;
     dispose(): void;
 };
@@ -129,6 +128,7 @@ export const installAuthorization = (
     options: Options,
     transportOptions?: TransportOptions
 ): ChannelAuthorization => {
+    const initial = new WeakMap<Channel, () => void>();
     const {channelAuthorizer} = socket.config;
     const signInWaiters = new WeakMap<Promise<unknown>, SignInWaiters>();
     const pending = new Map<AuthorizationTransport, PendingAuthorizations>();
@@ -141,43 +141,71 @@ export const installAuthorization = (
     connection.bind("connecting", reset);
     connection.bind("disconnected", reset);
 
-    socket.config.channelAuthorizer = (params, callback) => authorizeChannel(params, [callback]);
-    const authorizeChannel = (
-        params: Parameters<ChannelAuthorizer>[0],
-        callbacks: AuthorizationCallback[]
-    ) => {
+    socket.config.channelAuthorizer = (params, callback) => {
         const transport = connection.connection;
         const group = pending.get(transport) ?? createPendingAuthorizations();
-        const {cancellations, keyRefreshes} = group;
-        const channel = params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)
-            ? socket.channel(params.channelName)
-            : undefined;
-        const refreshChannel = channel && !channel.subscriptionPending ? channel : undefined;
-        const existingRefresh = refreshChannel && keyRefreshes.get(refreshChannel);
-        if (existingRefresh && existingRefresh.socketId === params.socketId) {
-            if (existingRefresh.callbacks.length < MAX_REFRESH_WAITERS)
-                existingRefresh.callbacks.push(...callbacks);
-            return;
+        const {keyRefreshes} = group;
+        const channel = socket.channel(params.channelName);
+        const isCurrentSocket = () =>
+            Boolean(transport) &&
+            connection.connection === transport &&
+            connection.state === "connected" &&
+            connection.socket_id === params.socketId;
+        const track: TrackRequest = cancel => trackRequest(pending, transport, cancel, group);
+
+        if (
+            channel &&
+            !channel.subscriptionPending &&
+            params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)
+        ) {
+            const existing = keyRefreshes.get(channel);
+            if (existing?.socketId === params.socketId) return existing.enqueue(callback);
+            const refresh = new KeyRefresh(
+                params.socketId,
+                (deliver, trackRequest) => authorizeChannel(params, deliver, trackRequest),
+                () => isCurrentSocket() && socket.channel(params.channelName) === channel,
+                () => {
+                    if (keyRefreshes.get(channel) === refresh) keyRefreshes.delete(channel);
+                    release();
+                }
+            );
+            keyRefreshes.set(channel, refresh);
+            const release = track(refresh.cancel);
+            return refresh.enqueue(callback);
         }
 
+        authorizeChannel(
+            params,
+            (error, data) => {
+                if (isCurrentSocket()) callback(error, data);
+            },
+            cancel => {
+                if (channel?.subscriptionPending) initial.set(channel, cancel);
+                const release = track(cancel);
+                return () => {
+                    if (channel && initial.get(channel) === cancel) initial.delete(channel);
+                    release();
+                };
+            }
+        );
+    };
+
+    const authorizeChannel = (
+        params: Parameters<ChannelAuthorizer>[0],
+        deliver: AuthorizationCallback,
+        track: TrackRequest
+    ) => {
         let abortRequested = false;
         let responseReceived = false;
         let request: AuthorizationRequest | undefined;
         let removeSignInWaiter: (() => void) | undefined;
         let settled = false;
-        let batchTimer: ReturnType<typeof setTimeout> | undefined;
-        const release = () => {
-            if (!untrack()) return;
-            clearTimeout(batchTimer);
-            if (refreshChannel && keyRefreshes.get(refreshChannel) === refresh)
-                keyRefreshes.delete(refreshChannel);
-        };
         const settle = () => {
             if (settled) return false;
             settled = true;
             removeSignInWaiter?.();
             clearTimeout(timer);
-            if (!refresh) release();
+            release();
             return true;
         };
         const abort = () => {
@@ -186,45 +214,7 @@ export const installAuthorization = (
             request?.abort();
         };
         const cancel = () => {
-            const pendingRequest = settle();
-            if (refresh) {
-                callbacks.length = 0;
-                release();
-            }
-            if (pendingRequest) abort();
-        };
-        const deliver: AuthorizationCallback = (error, data) => {
-            const isCurrentSocket = () =>
-                Boolean(transport) &&
-                connection.connection === transport &&
-                connection.state === "connected" &&
-                connection.socket_id === params.socketId;
-            if (!refreshChannel) {
-                if (isCurrentSocket()) callbacks[0]!(error, data);
-                return;
-            }
-            // Waiters arriving during delivery need a newer key. Finish installing this one first.
-            let remaining = callbacks.length;
-            const isCurrent = () =>
-                cancellations.has(cancel) &&
-                isCurrentSocket() &&
-                socket.channel(params.channelName) === refreshChannel;
-            const drain = () => {
-                const count = Math.min(remaining, REFRESH_BATCH_SIZE);
-                for (let index = 0; index < count; index++) {
-                    if (!isCurrent()) return cancel();
-                    deliverRefresh(callbacks.shift()!, error, data);
-                }
-                if (!isCurrent()) return cancel();
-                remaining -= count;
-                if (remaining > 0) {
-                    batchTimer = setTimeout(drain, 0);
-                    return;
-                }
-                release();
-                if (callbacks.length) authorizeChannel(params, callbacks);
-            };
-            drain();
+            if (settle()) abort();
         };
         const timer = setTimeout(() => {
             if (!settle()) return;
@@ -235,9 +225,7 @@ export const installAuthorization = (
             }
         }, AUTHORIZATION_TIMEOUT_MS);
 
-        const refresh = refreshChannel ? {socketId: params.socketId, callbacks, cancel} : undefined;
-        if (refreshChannel && refresh) keyRefreshes.set(refreshChannel, refresh);
-        const untrack = trackRequest(pending, transport, cancel, group);
+        const release = track(cancel);
         const finish: AuthorizationCallback = (error, data) => {
             if (settle()) deliver(error, data);
         };
@@ -299,15 +287,19 @@ export const installAuthorization = (
             }
         } catch (error) {
             if (!settle()) throw error;
-            const failure =
-                transportOptions?.transport === "ajax"
-                    ? new Error("AJAX channel authorization setup failed")
-                    : toAuthorizationError(error);
-            deliver(failure, null);
+            if (!transportOptions) return deliver(toAuthorizationError(error), null);
+            const name = transportOptions.transport === "jsonp" ? "JSONP" : "AJAX";
+            deliver(new Error(`${name} channel authorization setup failed`), null);
         }
     };
 
     return {
+        cancelInitial(channel) {
+            const cancel = initial.get(channel);
+            if (!cancel) return false;
+            cancel();
+            return true;
+        },
         cancelKeyRefresh(channel) {
             pending.forEach(({keyRefreshes}) => keyRefreshes.get(channel)?.cancel());
         },
@@ -317,19 +309,6 @@ export const installAuthorization = (
             reset();
         }
     };
-};
-
-const deliverRefresh = (
-    waiter: AuthorizationCallback,
-    error: Error | null,
-    data: Parameters<AuthorizationCallback>[1]
-): void => {
-    try {
-        // Each encrypted authorize callback consumes shared_secret.
-        waiter(error, data && {...data});
-    } catch (cause) {
-        console.error("Pusher encrypted channel refresh callback threw", cause);
-    }
 };
 
 const waitForSignIn = (
@@ -371,12 +350,11 @@ const trackRequest = (
         transport?.bind("closed", close);
     }
     return () => {
-        if (!cancellations.delete(cancel)) return false;
+        if (!cancellations.delete(cancel)) return;
         if (cancellations.size === 0) {
             pending.delete(transport);
             transport?.unbind("closed", close);
         }
-        return true;
     };
 };
 
@@ -448,7 +426,7 @@ const encodeQuery = (entries: [string, string | undefined][]): string =>
         .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
         .join("&");
 
-const buildJsonpUrl = (endpoint: string, query: string, kind: AuthKind): string => {
+const buildJsonpUrl = (endpoint: string, query: string, kind: AuthKind): string | Error => {
     const fragmentIndex = endpoint.indexOf("#");
     const queryEnd = fragmentIndex === -1 ? endpoint.length : fragmentIndex;
     const endpointWithoutFragment = endpoint.slice(0, queryEnd);
@@ -456,7 +434,7 @@ const buildJsonpUrl = (endpoint: string, query: string, kind: AuthKind): string 
     if (queryStart === -1) return `${endpointWithoutFragment}?${query}${endpoint.slice(queryEnd)}`;
     const existingParams = new URLSearchParams(endpointWithoutFragment.slice(queryStart));
     const reservedField = reservedJsonpParams[kind].find(key => existingParams.has(key));
-    if (reservedField) throw new Error(`Reserved ${kind.toLowerCase()} parameter: ${reservedField}`);
+    if (reservedField) return new Error(`Reserved ${kind.toLowerCase()} parameter: ${reservedField}`);
     return `${endpointWithoutFragment}&${query}${endpoint.slice(queryEnd)}`;
 };
 
@@ -465,7 +443,7 @@ const authorizeJsonp = <T>(
     query: string,
     callback: (error: Error | null, data: T | null) => void,
     kind: AuthKind = "Channel authorization"
-): AuthorizationRequest => {
+): AuthorizationRequest | undefined => {
     // Share Pusher's browser callback IDs with its other JSONP authorizers.
     const runtime = Pusher.Runtime as typeof Pusher.Runtime & {
         nextAuthCallbackID: number;
@@ -474,6 +452,10 @@ const authorizeJsonp = <T>(
     const id = runtime.nextAuthCallbackID;
     const callbackName = encodeURIComponent(`Pusher.auth_callbacks['${id}']`);
     const url = buildJsonpUrl(options.endpoint, `callback=${callbackName}&${query}`, kind);
+    if (url instanceof Error) {
+        callback(url, null);
+        return undefined;
+    }
     runtime.nextAuthCallbackID++;
     const callbacks = Pusher.auth_callbacks;
     const document = runtime.getDocument();
@@ -519,7 +501,7 @@ const requestAjax = (
 ): AuthorizationRequest | undefined => {
     const runtime = Pusher.Runtime;
     // Pusher 8's AJAX transport returns the XHR even though the shared transport type returns void.
-    const ajax = runtime.getAuthorizers().ajax as (
+    const ajax = runtime.getAuthorizers()["ajax"] as (
         ...args: Parameters<AjaxTransport>
     ) => AuthorizationRequest | undefined;
     return ajax(runtime, query, options, kind as Parameters<AjaxTransport>[3], callback);

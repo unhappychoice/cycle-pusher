@@ -142,6 +142,32 @@ test("channel resets reach later observers when an earlier observer throws", t =
     assert.deepEqual(next.mock.calls.map(call => call.arguments), [[undefined], [undefined]]);
 });
 
+test("disposing during a connection transition stops delivery after completion", t => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    t.after(() => source.dispose());
+    const state$ = source.connectionState();
+    const events = [];
+    state$.addListener({next: state => {
+        if (state === "connecting") source.dispose();
+    }});
+    state$.addListener({next: state => events.push(state), complete: () => events.push("complete")});
+
+    FakePusher.instances.at(-1).connectionEvents.emit("connecting");
+    assert.deepEqual(events, ["connected", "complete"]);
+});
+
+test("disposing during a channel reset stops delivery after completion", t => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    t.after(() => source.dispose());
+    const resets$ = source.selectChannelResets();
+    const events = [];
+    resets$.addListener({next: () => source.dispose()});
+    resets$.addListener({next: () => events.push("reset"), complete: () => events.push("complete")});
+
+    FakePusher.instances.at(-1).connectionEvents.emit("connecting");
+    assert.deepEqual(events, ["complete"]);
+});
+
 test("throwing debug listeners do not interrupt connection state or channel reset delivery", t => {
     const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
     t.after(() => source.dispose());
@@ -286,6 +312,21 @@ test("disposing an outer driver preserves the nested driver's network listeners"
     innerSource.dispose();
     assert.deepEqual(bindingsFor(innerSocket), [0, 0]);
 });
+
+for (const selector of ["selectChannelResets", "connectionState"]) {
+    test(`disposal completes later ${selector} listeners when the first throws`, t => {
+        const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+        const stream = source[selector]();
+        const error = new Error("Completion failed");
+        const complete = t.mock.fn();
+        stream.addListener({complete: () => { throw error; }});
+        stream.addListener({complete});
+
+        assert.throws(() => source.dispose(), cause => cause === error);
+        assert.doesNotThrow(() => source.dispose());
+        assert.equal(complete.mock.callCount(), 1);
+    });
+}
 
 test("source disposal finishes cleanup and completes other streams when a listener throws", async t => {
     const network = FakePusher.Runtime.getNetwork();

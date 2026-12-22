@@ -32,6 +32,23 @@ function observe(stream) {
     return {values, complete, subscription};
 }
 
+test("event-only channels track subscription changes without dispatching state", t => {
+    const {pusher, source} = setup(t);
+    pusher.connection.updateState("connected", {socket_id: "123.456"});
+    observe(source.select("room", "message"));
+    const dispatch = t.mock.method(source, "dispatch");
+    const snapshot = t.mock.method(source.channelState.receivers.get("room").subscriptionListeners, "snapshot");
+
+    confirm(pusher, "room");
+    pusher.connection.updateState("connecting");
+    pusher.connection.updateState("connected", {socket_id: "789.012"});
+    confirm(pusher, "room");
+
+    assert.equal(dispatch.mock.callCount(), 0);
+    assert.equal(snapshot.mock.callCount(), 0);
+    assert.deepEqual(observe(source.selectSubscriptionState("room")).values, [ready]);
+});
+
 test("a state listener added from a subscription success callback immediately receives ready", t => {
     const {pusher, source} = setup(t);
     let snapshots;
@@ -139,16 +156,20 @@ test("a reset updates every channel before notifying any state listener", t => {
     connection.updateState("connected", {socket_id: "123.456"});
     const room = source.selectSubscriptionState("room");
     observe(room);
+    observe(source.select("events", "message"));
     const other = observe(source.selectSubscriptionState("other"));
     confirm(pusher, "room");
+    confirm(pusher, "events");
     confirm(pusher, "other");
     assert.deepEqual(other.values, [joining, ready]);
 
     let late;
+    let events;
     let replay;
     room.addListener({
         next: state => {
             if (state.status !== "joining") return;
+            events = observe(source.selectSubscriptionState("events"));
             late = observe(source.selectSubscriptionState("other"));
             replay = late.values.slice();
         }
@@ -156,8 +177,43 @@ test("a reset updates every channel before notifying any state listener", t => {
     connection.updateState("connecting");
 
     assert.deepEqual(replay, [joining]);
+    assert.deepEqual(events.values, [joining]);
     assert.deepEqual(late.values, [joining]);
     assert.deepEqual(other.values, [joining, ready, joining]);
+    assert.ok(Object.isFrozen(other.values.at(-1)));
+});
+
+test("a reset skips a pending joining notification if another listener confirms that channel", t => {
+    const {pusher, source} = setup(t);
+    pusher.connection.updateState("connected", {socket_id: "123.456"});
+    const room = source.selectSubscriptionState("room");
+    observe(room);
+    const other = observe(source.selectSubscriptionState("other"));
+    confirm(pusher, "room");
+    confirm(pusher, "other");
+    room.addListener({
+        next: state => {
+            if (state.status === "joining") confirm(pusher, "other");
+        }
+    });
+
+    pusher.connection.updateState("connecting");
+
+    assert.deepEqual(other.values, [joining, ready, ready]);
+});
+
+test("authorization denial without a send fails the subscription but emits no send error", t => {
+    const authorize = (_, callback) => callback(new Error("Denied"), null);
+    const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
+    const name = "private-room";
+    pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
+    const sendErrors = observe(source.selectSendErrors(name));
+
+    const state = observe(source.selectSubscriptionState(name));
+
+    assert.deepEqual(state.values, [joining, {status: "failed", cause: {type: "AuthError", error: "Denied"}}]);
+    assert.deepEqual(sendErrors.values, []);
 });
 
 test("authorization failure is replayed with its original cause and a receive selector can retry", t => {
@@ -181,6 +237,29 @@ test("authorization failure is replayed with its original cause and a receive se
     source.select(name, "message").addListener({});
     confirm(pusher, name);
     assert.deepEqual(late.values, [failed, joining, ready]);
+});
+
+test("synchronous retries release processed states before delivery finishes", t => {
+    const authorize = (_, callback) => callback(new Error("Denied"), null);
+    const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
+    const name = "private-room";
+    pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
+    const stream = source.selectSubscriptionState(name);
+    const retries = 1000;
+    let failures = 0;
+    let retained;
+
+    stream.addListener({
+        next: state => {
+            if (state.status !== "failed") return;
+            if (++failures <= retries) source.select(name, "message").addListener({});
+            else retained = [...stream.pending].filter(update => update.state !== state).length;
+        }
+    });
+
+    assert.equal(failures, retries + 1);
+    assert.equal(retained, 0);
 });
 
 test("a successful retry releases replay records for earlier authorization failures", t => {
