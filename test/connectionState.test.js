@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const {EventEmitter} = require('node:events');
 const {setTimeout} = require('node:timers/promises');
 const {test} = require('node:test');
 const {MainPusherSource} = require('../dist/MainPusherSource');
@@ -132,4 +133,112 @@ test('disposal during connection delivery cancels queued and unfinished notifica
     changeState('connected');
 
     assert.deepEqual(notifications, ['initialized', 'complete']);
+});
+
+for (const current of ['connecting', 'disconnected']) {
+    test(`connection state replays ${current} once during channel reset before notifying existing listeners`, () => {
+        const connection = new EventEmitter();
+        connection.bind = connection.on;
+        connection.unbind = connection.off;
+        connection.state = 'connected';
+        const source = new MainPusherSource({connection});
+        const events = [];
+        source.connectionState().addListener({next: state => events.push(['existing', state])});
+        source.selectChannelResets().addListener({next: () => {
+            source.connectionState().addListener({next: state => events.push(['new', state])});
+            source.connectionState().take(1).addListener({next: state => events.push(['once', state])});
+            events.push(['reset complete']);
+        }});
+
+        connection.state = current;
+        connection.emit('state_change', {previous: 'connected', current});
+        connection.emit(current);
+        assert.deepEqual(events, [
+            ['existing', 'connected'],
+            ['new', current],
+            ['once', current],
+            ['reset complete'],
+            ['existing', current],
+        ]);
+    });
+}
+
+function createConnection() {
+    const connection = new EventEmitter();
+    connection.bind = connection.on;
+    connection.unbind = connection.off;
+    connection.state = 'connected';
+    const changeState = current => {
+        const previous = connection.state;
+        connection.state = current;
+        connection.emit('state_change', {previous, current});
+        connection.emit(current);
+    };
+    return {connection, changeState};
+}
+
+test('a listener joining during a queued reset skips only the transition it replayed', () => {
+    const {connection, changeState} = createConnection();
+    const source = new MainPusherSource({connection});
+    const state$ = source.connectionState();
+    const existing = [];
+    const during = [];
+    state$.addListener({next: state => {
+        if (state === 'unavailable') changeState('connecting');
+    }});
+    state$.addListener({next: state => existing.push(state)});
+    source.selectChannelResets().take(1).addListener({next: () => {
+        state$.addListener({next: state => during.push(state)});
+    }});
+
+    changeState('unavailable');
+    assert.deepEqual(existing, ['connected', 'unavailable', 'connecting']);
+    assert.deepEqual(during, ['connecting']);
+
+    changeState('connecting');
+    assert.deepEqual(during, ['connecting', 'connecting']);
+});
+
+test('disconnecting during reset replay supersedes the pending connecting notification', () => {
+    const {connection, changeState} = createConnection();
+    const source = new MainPusherSource({connection});
+    const state$ = source.connectionState();
+    const existing = [];
+    const during = [];
+    const after = [];
+    state$.addListener({next: state => existing.push(state)});
+    source.selectChannelResets().take(1).addListener({next: () => {
+        state$.addListener({next: state => {
+            during.push(state);
+            if (state === 'connecting' && during.length === 1) changeState('disconnected');
+        }});
+    }});
+
+    changeState('connecting');
+    state$.addListener({next: state => after.push(state)});
+    assert.deepEqual(after, ['disconnected']);
+    assert.deepEqual(existing, ['connected', 'disconnected']);
+    assert.deepEqual(during, ['connecting', 'disconnected']);
+});
+
+test('reconnecting during a nested reset publishes only the innermost connecting notification', () => {
+    const {connection, changeState} = createConnection();
+    const source = new MainPusherSource({connection});
+    const state$ = source.connectionState();
+    const existing = [];
+    const during = [];
+    const after = [];
+    state$.addListener({next: state => existing.push(state)});
+    const transitions = ['disconnected', 'connecting'];
+    source.selectChannelResets().addListener({next: () => {
+        const next = transitions.shift();
+        if (next) changeState(next);
+        else state$.addListener({next: state => during.push(state)});
+    }});
+
+    changeState('connecting');
+    state$.addListener({next: state => after.push(state)});
+    assert.deepEqual(existing, ['connected', 'connecting']);
+    assert.deepEqual(during, ['connecting']);
+    assert.deepEqual(after, ['connecting']);
 });
