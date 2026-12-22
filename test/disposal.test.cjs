@@ -239,6 +239,7 @@ test("source disposal stops channel resets after a same-turn unsubscribe", t => 
 for (const [name, select] of [
     ["select", source => source.select("room", "message")],
     ["selectWithMetadata", source => source.selectWithMetadata("room", "message")],
+    ["presence selectWithMetadata", source => source.selectWithMetadata("presence-room", "pusher:subscription_succeeded")],
     ["encrypted selectWithMetadata", source => source.selectWithMetadata("private-encrypted-room", "message")],
     ["presence snapshot", source => source.select("presence-room", "pusher:subscription_succeeded")],
     ["selectMemberAdded", source => source.selectMemberAdded("presence-room")],
@@ -322,6 +323,21 @@ test("disposing an outer driver preserves the nested driver's network listeners"
     innerSource.dispose();
     assert.deepEqual(bindingsFor(innerSocket), [0, 0]);
 });
+
+for (const selector of ["selectChannelResets", "connectionState"]) {
+    test(`disposal completes later ${selector} listeners when the first throws`, t => {
+        const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+        const stream = source[selector]();
+        const error = new Error("Completion failed");
+        const complete = t.mock.fn();
+        stream.addListener({complete: () => { throw error; }});
+        stream.addListener({complete});
+
+        assert.throws(() => source.dispose(), cause => cause === error);
+        assert.doesNotThrow(() => source.dispose());
+        assert.equal(complete.mock.callCount(), 1);
+    });
+}
 
 test("source disposal finishes cleanup and completes other streams when a listener throws", async t => {
     const network = FakePusher.Runtime.getNetwork();

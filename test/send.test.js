@@ -254,6 +254,25 @@ test("reclaims each slot before triggering and keeps the rest of a partial drain
         assert.deepEqual(channel.sent, backlog.map(event => [event.eventName, event.data]));
     });
 
+    test(`a listener joining between batches receives only pending ${reason} notifications`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const sink = Stream.create();
+        const source = makePusherDriver("key", {})(sink);
+        const socket = FakePusher.instance;
+        source.select(payload.channelName, "message").addListener({});
+        socket.connect();
+        const events = backlog.slice(0, 101);
+        events.forEach(event => sink.shamefullySendNext(event));
+        failChannel(socket, socket.channel(payload.channelName));
+
+        const errors = [];
+        source.selectSendErrors(payload.channelName).addListener({next: error => errors.push(error)});
+        assert.deepEqual(errors, []);
+        t.mock.timers.runAll();
+        assert.deepEqual(errors, [{payload: events[100], reason, cause}]);
+        source.dispose();
+    });
+
     test(`bounds repeated queued failures before timers run after ${reason}`, t => {
         t.mock.timers.enable({apis: ["setTimeout"]});
         const context = setup();
@@ -797,6 +816,29 @@ test("expires queued sends when no subscription lifecycle event arrives", t => {
     assert.deepEqual(channel.sent, []);
     sink.shamefullySendNext(payload);
     assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
+});
+
+test("pauses a batch when a trigger starts reconnection and resumes in order after resubscription", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, socket, channel, errors} = setup();
+    channel.trigger = (event, data) => {
+        channel.sent.push([event, data]);
+        if (channel.sent.length === 1) socket.changeState("connecting");
+        return true;
+    };
+    const send = data => sink.shamefullySendNext({...payload, data});
+    [1, 2, 3].forEach(send);
+    socket.connect();
+    succeed(channel);
+    assert.deepEqual(channel.sent, [[payload.eventName, 1]]);
+
+    send(4);
+    socket.connect();
+    assert.deepEqual(channel.sent, [[payload.eventName, 1]]);
+    succeed(channel);
+    t.mock.timers.runAll();
+    assert.deepEqual(channel.sent, [1, 2, 3, 4].map(data => [payload.eventName, data]));
+    assert.deepEqual(errors, []);
 });
 
 test("yields while draining a large backlog and keeps synchronous retries at the tail", async () => {
