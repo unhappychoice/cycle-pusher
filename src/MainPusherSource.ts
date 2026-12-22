@@ -432,16 +432,16 @@ export class MainPusherSource implements PusherSource {
         };
     }
 
-    private trigger(channel: Channel, payload: PayloadInput, retain = true): void {
+    private trigger(channel: Channel, payload: PayloadInput, retain = true): SendError | undefined {
         let accepted: boolean;
         try {
             accepted = channel.trigger(payload.eventName, payload.data);
         } catch (cause) {
-            this.report({payload, reason: "trigger-error", cause});
-            return;
+            return {payload, reason: "trigger-error", cause};
         }
-        if (accepted === false) this.report({payload, reason: "trigger-rejected"});
-        else if (retain && !this.disposed) this.retainChannel(payload.channelName);
+        if (accepted === false) return {payload, reason: "trigger-rejected"};
+        if (retain && !this.disposed) this.retainChannel(payload.channelName);
+        return undefined;
     }
 
     private report(error: SendNotification): void {
@@ -590,7 +590,8 @@ export class MainPusherSource implements PusherSource {
         const {channelName} = payload;
         this.draining.add(channelName);
         try {
-            this.trigger(channel, payload);
+            const error = this.trigger(channel, payload);
+            if (error) this.report(error);
         } finally {
             this.releaseReceiveChannel(channelName);
             this.continueDrain(channel, channelName);
@@ -608,7 +609,11 @@ export class MainPusherSource implements PusherSource {
             for (let sent = 0; sent < batchSize && this.pending.get(channelName) === queued; sent++) {
                 if (!this.canSend(channel)) break;
                 const {payload, retain} = this.pending.dequeue(channelName);
-                this.trigger(channel, payload, retain);
+                const error = this.trigger(channel, payload, retain);
+                if (error && !this.disposed) {
+                    this.deferSendError(error);
+                    this.flushSendErrors();
+                }
             }
         } finally {
             if (this.pending.get(channelName) === queued && !queued.length) {
