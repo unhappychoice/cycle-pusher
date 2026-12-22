@@ -20,12 +20,29 @@ const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
 // A 32-byte secretbox key is encoded as 43 Base64 characters and one pad character.
 const ENCRYPTED_CHANNEL_SECRET = /^[A-Za-z0-9+/]{43}=$/;
 
-const installUserAuthentication = (socket: Pusher, options: Options, pending: PendingRequests): void => {
-    const authentication = {
+export const resolveAuthorization = (configuration: Options) => {
+    const {options, transportOptions} = resolveChannelAuthorization(configuration);
+    const userAuthentication = {
         endpoint: "/pusher/user-auth",
         transport: "ajax" as const,
-        ...options.userAuthentication
+        ...configuration.userAuthentication
     };
+    return {
+        options: Object.create(options, {
+            userAuthentication: {value: userAuthentication, enumerable: true}
+        }) as Options,
+        userAuthentication,
+        transportOptions
+    };
+};
+
+type ResolvedAuthorization = ReturnType<typeof resolveAuthorization>;
+
+const installUserAuthentication = (
+    socket: Pusher,
+    authentication: ResolvedAuthorization["userAuthentication"],
+    pending: PendingRequests
+): void => {
     const jsonp = authentication.transport === "jsonp";
     if (!jsonp && authentication.transport !== "ajax") return;
     if ("customHandler" in authentication && authentication.customHandler != null) return;
@@ -88,7 +105,7 @@ const installUserAuthentication = (socket: Pusher, options: Options, pending: Pe
     };
 };
 
-export const resolveChannelAuthorization = (options: Options) => {
+const resolveChannelAuthorization = (options: Options) => {
     if ("channelAuthorization" in options) {
         const channelAuthorization = {
             endpoint: "/pusher/auth",
@@ -125,14 +142,13 @@ export type ChannelAuthorization = {
 
 export const installAuthorization = (
     socket: Pusher,
-    options: Options,
-    transportOptions?: TransportOptions
+    {userAuthentication, transportOptions}: ResolvedAuthorization
 ): ChannelAuthorization => {
     const initial = new WeakMap<Channel, () => void>();
     const {channelAuthorizer} = socket.config;
     const signInWaiters = new WeakMap<Promise<unknown>, SignInWaiters>();
     const pending = new Map<AuthorizationTransport, PendingAuthorizations>();
-    installUserAuthentication(socket, options, pending);
+    installUserAuthentication(socket, userAuthentication, pending);
     const reset = () =>
         Array.from(pending.values(), ({cancellations}) => [...cancellations]).forEach(cancellations =>
             cancellations.forEach(cancel => cancel())
