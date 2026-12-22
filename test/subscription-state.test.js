@@ -37,6 +37,7 @@ test("event-only channels track subscription changes without dispatching state",
     pusher.connection.updateState("connected", {socket_id: "123.456"});
     observe(source.select("room", "message"));
     const dispatch = t.mock.method(source, "dispatch");
+    const snapshot = t.mock.method(source.channelState.receivers.get("room").subscriptionListeners, "snapshot");
 
     confirm(pusher, "room");
     pusher.connection.updateState("connecting");
@@ -44,7 +45,7 @@ test("event-only channels track subscription changes without dispatching state",
     confirm(pusher, "room");
 
     assert.equal(dispatch.mock.callCount(), 0);
-    assert.equal(source.channelState.receivers.get("room").subscriptionListeners.snapshot, undefined);
+    assert.equal(snapshot.mock.callCount(), 0);
     assert.deepEqual(observe(source.selectSubscriptionState("room")).values, [ready]);
 });
 
