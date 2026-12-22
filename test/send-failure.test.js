@@ -66,6 +66,29 @@ test("continues after an invalid event and a missing channel when no callback is
     assert.deepEqual(sent, [[valid.eventName, valid.data, valid.channelName]]);
 });
 
+test("nested invalid events leave deferred capacity for send errors without a failure callback", t => {
+    const {sink, source} = setupDriver(t.mock, {onSendFailure: undefined});
+    t.after(() => source.dispose());
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const errors = [];
+    const invalid = {...missing, eventName: "message"};
+    const nested = {...missing, data: "nested"};
+    source.selectSendErrors(missing.channelName).addListener({
+        next: error => {
+            errors.push(error);
+            if (errors.length !== 1) return;
+            for (let i = 0; i < 1000; i++) sink.shamefullySendNext(invalid);
+            sink.shamefullySendNext(nested);
+        }
+    });
+
+    sink.shamefullySendNext(missing);
+    assert.equal(errors.length, 1);
+    assert.equal(source.deferredSendErrors.length, 1);
+    t.mock.timers.tick(0);
+    assert.deepEqual(errors, [missing, nested].map(payload => ({payload, reason: "channel-not-registered"})));
+});
+
 test("delivers send errors without creating failure snapshots when no callback is supplied", t => {
     const {sink, source} = setupDriver(t.mock, {onSendFailure: undefined});
     t.after(() => source.dispose());
@@ -431,12 +454,42 @@ test("reports queued and later sends when a retained channel fails reauthorizati
     }]);
     sink.shamefullySendNext(valid);
 
-    assert.deepEqual(errors.at(-1), {payload: valid, reason: "subscription-error"});
     assert.equal(errors.length, 2);
+    assert.deepEqual(errors[1], errors[0]);
     assert.deepEqual(sent.filter(([event]) => event === valid.eventName), [
         [valid.eventName, valid.data, channelName]
     ]);
 });
+
+for (const stream of ["a new stream", "the same stream", "the same isolated stream"]) {
+    test(`defers the error and callback for a send that fails during replay on ${stream}`, t => {
+        const notifications = [];
+        const {sink, source} = setupDriver(t.mock, {
+            onSendFailure: ({payload}) => notifications.push(`callback ${payload.data}`)
+        });
+        t.after(() => source.dispose());
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const isolated = stream === "the same isolated stream";
+        const selector = isolated ? source.isolateSource(source, "team") : source;
+        const channelName = isolated ? "private-team.outbox" : missing.channelName;
+        const send = data => sink.shamefullySendNext({...missing, channelName, data});
+        const errors = selector.selectSendErrors(missing.channelName);
+        errors.addListener({});
+        send(1);
+
+        const replay = stream === "a new stream" ? selector.selectSendErrors(missing.channelName) : errors;
+        replay.addListener({
+            next: ({payload}) => {
+                notifications.push(`error ${payload.data}`);
+                if (payload.data === 1) send(2);
+            }
+        });
+
+        assert.deepEqual(notifications, ["callback 1", "error 1"]);
+        t.mock.timers.tick(0);
+        assert.deepEqual(notifications, ["callback 1", "error 1", "error 2", "callback 2"]);
+    });
+}
 
 test("snapshots a nested invalid event before the sink input is reused", t => {
     const rejected = {...valid, eventName: "message"};

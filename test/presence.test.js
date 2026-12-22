@@ -669,6 +669,57 @@ Object.entries(successSelectors).forEach(([name, select]) => {
     });
 });
 
+test("a reset during a join prevents another selector from replaying the superseded roster", t => {
+    const {source, channel, send} = presence(t);
+    t.after(() => source.dispose());
+    const first = [];
+    source.selectMembers(room).addListener({
+        next: members => {
+            first.push(members);
+            if (members.length === 2) {
+                channel.disconnect();
+                source.pusher.connection.emit("connecting");
+            }
+        }
+    });
+    const second$ = source.selectMembers(room);
+    const second = observe(second$);
+    const alice = {id: "alice", info: "Alice"};
+    const bob = {id: "bob", info: "Bob"};
+
+    send("subscription_succeeded", {presence: {hash: {alice: alice.info}, count: 1}});
+    send("member_added", {user_id: bob.id, user_info: bob.info});
+
+    assert.deepEqual(first, [[alice], [alice, bob], []]);
+    assert.deepEqual(second.values, [[alice], []]);
+    const late = observe(second$);
+    assert.deepEqual(late.values, [[]]);
+
+    send("subscription_succeeded", {presence: {hash: {bob: bob.info}, count: 1}});
+    assert.deepEqual(first.at(-1), [bob]);
+    assert.deepEqual(second.values.at(-1), [bob]);
+    assert.deepEqual(late.values, [[], [bob]]);
+});
+
+test("resubscription during a reset supersedes the empty roster for later selectors", t => {
+    const {source, channel, send} = presence(t);
+    t.after(() => source.dispose());
+    source.selectMembers(room).addListener({
+        next: members => {
+            if (members.length === 0) {
+                send("subscription_succeeded", {presence: {hash: {bob: "Bob"}, count: 1}});
+            }
+        }
+    });
+    const second = observe(source.selectMembers(room));
+    send("subscription_succeeded", {presence: {hash: {alice: "Alice"}, count: 1}});
+
+    channel.disconnect();
+    source.pusher.connection.emit("connecting");
+
+    assert.deepEqual(second.values, [[{id: "alice", info: "Alice"}], [{id: "bob", info: "Bob"}]]);
+});
+
 test("presence readiness follows the updated roster after resubscription", t => {
     const {source, channel, send} = presence(t);
     t.after(() => source.dispose());
