@@ -669,15 +669,28 @@ export class MainPusherSource implements PusherSource {
         const connection = this.pusher.connection;
         let unbind: Array<() => void> = [];
 
-        return new ConnectionStateStream({
+        const states = new ConnectionStateStream({
             _start: listener => {
                 if (this.disposed) return listener._c();
+                // Accept standalone named events until the first state_change.
+                let pendingReset: ConnectionState | "unobserved" | undefined = "unobserved";
                 unbind = [
                     this.bindConnection("state_change", ({current}: {current: ConnectionState}) => {
-                        if (CHANNEL_RESET_STATES.indexOf(current) === -1) listener._n(current);
+                        pendingReset = CHANNEL_RESET_STATES.indexOf(current) !== -1 ? current : undefined;
+                        if (pendingReset) states.prepareReset(current);
+                        else listener._n(current);
                     }),
                     // The SDK and driver reset channels in earlier handlers for these events.
-                    ...CHANNEL_RESET_STATES.map(state => this.bindConnection(state, () => listener._n(state)))
+                    ...CHANNEL_RESET_STATES.map(state =>
+                        this.bindConnection(state, () => {
+                            // Consume the latest transition before a listener can trigger another reset.
+                            if (pendingReset !== "unobserved") {
+                                if (pendingReset !== state) return;
+                                pendingReset = undefined;
+                            }
+                            listener._n(state);
+                        })
+                    )
                 ];
                 listener._n(connection.state as ConnectionState);
             },
@@ -686,6 +699,7 @@ export class MainPusherSource implements PusherSource {
                 unbind = [];
             }
         });
+        return states;
     }
 
     private collectListeners<T>(events: ChannelListeners<T>, listeners: Set<Listener<any>>): void {
