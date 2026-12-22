@@ -83,9 +83,9 @@ require.cache[pusherModule].exports = originalPusher;
 
 const payload = {channelName: "private-room", eventName: "client-message", data: {id: 1}};
 
-function setup() {
+function setup(onSendFailure) {
     const sink = Stream.create();
-    const source = makePusherDriver("key", {})(sink);
+    const source = makePusherDriver("key", {}, onSendFailure)(sink);
     const socket = FakePusher.instance;
     source.select(payload.channelName, "message").addListener({});
     const errors = [];
@@ -537,6 +537,28 @@ test("reports each queued send on subscription error and clears the queue", () =
     assert.deepEqual(channel.sent, []);
 });
 
+test("shares the subscription failure cause with later sends only for the same attempt", () => {
+    const {sink, socket, channel, errors} = setup();
+    const cause = {type: "AuthError", status: 403};
+    const second = {...payload, data: {id: 2}};
+    socket.connect();
+    sink.shamefullySendNext(payload);
+    channel.subscriptionPending = false;
+    channel.emit("pusher:subscription_error", cause);
+    sink.shamefullySendNext(second);
+
+    assert.deepEqual(errors, [payload, second].map(payload => ({payload, reason: "subscription-error", cause})));
+    errors.forEach(error => assert.equal(error.cause, cause));
+
+    socket.changeState("connecting");
+    socket.connect();
+    channel.subscriptionPending = false;
+    channel.emit("pusher:subscription_error");
+    sink.shamefullySendNext(payload);
+    assert.equal(errors.length, 3);
+    assert.deepEqual(errors[2], {payload, reason: "subscription-error"});
+});
+
 test("reports later queued failures when a send error listener throws", ({mock}) => {
     const {sink, source, channel, errors} = setup();
     const report = mock.method(console, "error", () => {});
@@ -584,6 +606,72 @@ test("delivers each send failure past an earlier throwing selector and replays t
         ["Pusher send error listener threw", listenerError],
         ["Pusher send error listener threw", listenerError]
     ]);
+});
+
+function queueTwoChannels(firstCount) {
+    const failures = [];
+    const context = setup(failure => failures.push(failure));
+    const {sink, source, socket, errors} = context;
+    const channelName = "private-other";
+    source.select(channelName, "message").addListener({});
+    source.selectSendErrors(channelName).addListener({next: error => errors.push(error)});
+    const events = Array.from({length: firstCount + 100}, (_, data) => ({
+        ...payload, channelName: data < firstCount ? payload.channelName : channelName, data
+    }));
+    events.forEach(event => sink.shamefullySendNext(event));
+    socket.connect();
+    return {...context, other: socket.channel(channelName), failures, events};
+}
+
+for (const reason of ["trigger-rejected", "trigger-error"]) {
+    test(`shares the queued notification budget across channels for ${reason}`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const {sink, source, channel, other, errors, failures, events} = queueTwoChannels(100);
+        const cause = new Error("Invalid event");
+        const trigger = () => {
+            if (reason === "trigger-error") throw cause;
+            return false;
+        };
+        channel.trigger = trigger;
+        other.trigger = trigger;
+        succeed(channel);
+        succeed(other);
+
+        const check = delivered => {
+            assert.deepEqual(errors, delivered.map(payload =>
+                reason === "trigger-error" ? {payload, reason, cause} : {payload, reason}
+            ));
+            assert.deepEqual(failures, delivered.map(payload =>
+                reason === "trigger-error" ? {payload, reason, error: cause} : {payload, reason}
+            ));
+        };
+        check(events.slice(0, 100));
+        sink.shamefullySendNext(payload);
+        check([...events.slice(0, 100), payload]);
+        t.mock.timers.runAll();
+        check([...events.slice(0, 100), payload, ...events.slice(100)]);
+        source.dispose();
+    });
+}
+
+test("keeps older subscription errors ahead of queued rejections and discards the rest on disposal", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {source, channel, other, errors, failures, events} = queueTwoChannels(101);
+    const cause = {status: 403};
+    channel.emit("pusher:subscription_error", cause);
+    other.trigger = () => false;
+    succeed(other);
+    assert.equal(errors.length, 100);
+    assert.deepEqual(failures, []);
+
+    setTimeout(() => source.dispose(), 0);
+    t.mock.timers.runAll();
+    const rejected = events.slice(101, 200).map(payload => ({payload, reason: "trigger-rejected"}));
+    assert.deepEqual(errors, [
+        ...events.slice(0, 101).map(payload => ({payload, reason: "subscription-error", cause})),
+        ...rejected
+    ]);
+    assert.deepEqual(failures, rejected);
 });
 
 test("reports both a rejected queued trigger and a thrown immediate trigger", () => {
@@ -739,6 +827,19 @@ test("scopes failure selection to the isolated channel", () => {
     assert.equal(errors[0].cause, cause);
 });
 
+test("preserves shared send errors from a custom isolated source", () => {
+    const source = makePusherDriver("key", {})(Stream.never());
+    const shared = {payload: {...payload, channelName: "private-team.room"}, reason: "trigger-rejected"};
+    const team = source.isolateSource({selectSendErrors: () => Stream.of(shared)}, "team");
+    const local = [];
+    team.selectSendErrors(payload.channelName).addListener({next: error => local.push(error)});
+
+    assert.deepEqual(local, [{payload, reason: shared.reason}]);
+    assert.notEqual(local[0], shared);
+    assert.notEqual(local[0].payload, shared.payload);
+    assert.equal(shared.payload.channelName, "private-team.room");
+});
+
 test("reuses each selector's error and payload snapshots for isolated delivery and replay", ({mock}) => {
     const sink = Stream.create();
     const failures = [];
@@ -862,6 +963,26 @@ test("expires queued sends when no subscription lifecycle event arrives", t => {
     assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
 });
 
+test("starts the queued send deadline only when a replacement transport connects", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, socket, errors} = setup();
+    socket.connect();
+    socket.connection.connection = null;
+    sink.shamefullySendNext(payload);
+    t.mock.timers.tick(20_000);
+    assert.deepEqual(errors, []);
+
+    socket.changeState("connecting");
+    attachMockTransport(socket.connection);
+    socket.connect();
+    t.mock.timers.tick(19_999);
+    assert.deepEqual(errors, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(errors, [{
+        payload, reason: "subscription-error", cause: new Error("Channel subscription confirmation timed out")
+    }]);
+});
+
 test("pauses a batch when a trigger starts reconnection and resumes in order after resubscription", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const {sink, socket, channel, errors} = setup();
@@ -883,6 +1004,58 @@ test("pauses a batch when a trigger starts reconnection and resumes in order aft
     t.mock.timers.runAll();
     assert.deepEqual(channel.sent, [1, 2, 3, 4].map(data => [payload.eventName, data]));
     assert.deepEqual(errors, []);
+});
+
+function queueAcrossChannels(count, size) {
+    const {sink, source, socket} = setup();
+    const values = Array.from({length: size}, (_, data) => data);
+    const channels = Array.from({length: count}, (_, index) => {
+        const channelName = index === 0 ? payload.channelName : `private-room-${index}`;
+        if (index > 0) source.select(channelName, "message").addListener({});
+        values.forEach(data => sink.shamefullySendNext({...payload, channelName, data}));
+        return socket.channel(channelName);
+    });
+    socket.connect();
+    return {sink, source, channels};
+}
+
+test("shares the queued send budget across synchronous subscription successes", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {channels} = queueAcrossChannels(10, 100);
+    channels.forEach(succeed);
+    assert.equal(channels.reduce((total, channel) => total + channel.sent.length, 0), 100);
+
+    t.mock.timers.runAll();
+    const expected = Array.from({length: 100}, (_, data) => [payload.eventName, data]);
+    channels.forEach(channel => assert.deepEqual(channel.sent, expected));
+});
+
+test("skips a deferred channel until it is ready again", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {channels} = queueAcrossChannels(3, 100);
+    channels.forEach(succeed);
+    const [, paused, ready] = channels;
+    paused.subscribed = false;
+    t.mock.timers.runAll();
+    assert.deepEqual(paused.sent, []);
+    assert.equal(ready.sent.length, 100);
+
+    succeed(paused);
+    assert.deepEqual(paused.sent, ready.sent);
+});
+
+test("keeps immediate sends synchronous and cancels deferred channels on disposal", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, source, channels} = queueAcrossChannels(3, 60);
+    const [first, second, third] = channels;
+    channels.forEach(succeed);
+    sink.shamefullySendNext({...payload, channelName: first.name});
+    assert.deepEqual(first.sent[60], [payload.eventName, payload.data]);
+    assert.equal(second.sent.length, 40);
+    source.dispose();
+    t.mock.timers.runAll();
+    assert.equal(second.sent.length, 40);
+    assert.deepEqual(third.sent, []);
 });
 
 test("yields while draining a large backlog and keeps synchronous retries at the tail", async () => {

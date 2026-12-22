@@ -13,14 +13,25 @@ import {scopeChannelName, scopePayload, validateBaseChannelName} from "./scope";
 export const isolatePusherSink = (sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput> =>
     sink.filter(payload => payload != null).map(scopePayload(scope));
 
-export const isolatePusherSource = (source: PusherSource, scope: string): PusherSource =>
-    new ScopedPusherSource(source, scope);
+type GuardSendErrorReplay = (stream: Stream<SendError>) => Stream<SendError>;
+
+export const isolatePusherSource = (
+    source: PusherSource,
+    scope: string,
+    root: PusherSource,
+    guardSendErrorReplay: GuardSendErrorReplay
+): PusherSource => new ScopedPusherSource(source, scope, root, guardSendErrorReplay);
 
 class ScopedPusherSource implements PusherSource {
     private source: PusherSource;
     private scoped: (channelName: string) => string;
 
-    constructor(source: PusherSource, scope: string) {
+    constructor(
+        source: PusherSource,
+        scope: string,
+        private readonly root: PusherSource,
+        private readonly guardSendErrorReplay: GuardSendErrorReplay
+    ) {
         const scoped = scopeChannelName(scope);
         if (source instanceof ScopedPusherSource) {
             this.source = source.source;
@@ -52,11 +63,13 @@ class ScopedPusherSource implements PusherSource {
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
-        return this.source.selectSendErrors(this.resolveChannelName(channelName)).map(error => {
-            // MainPusherSource gives each selector its own snapshot, including on replay.
+        const errors = this.source.selectSendErrors(this.resolveChannelName(channelName)).map(error => {
+            // Only the driver guarantees a fresh snapshot per selector, including on replay.
+            if (this.source !== this.root) return {...error, payload: {...error.payload, channelName}};
             error.payload.channelName = channelName;
             return error;
         });
+        return this.guardSendErrorReplay(errors);
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
@@ -80,7 +93,7 @@ class ScopedPusherSource implements PusherSource {
     }
 
     public isolateSource(source: PusherSource, scope: string): PusherSource {
-        return isolatePusherSource(source, scope);
+        return isolatePusherSource(source, scope, this.root, this.guardSendErrorReplay);
     }
 
     private resolveChannelName(channelName: string): string {
