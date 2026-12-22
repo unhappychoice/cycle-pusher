@@ -14,6 +14,10 @@ const scopedPayloadName = Symbol("scopedPayloadName");
 type ScopedPayload = PayloadInput & {[scopedPayloadName]?: string};
 
 export const scopeChannelName = (scope: string): ((channelName: string) => string) => {
+    if (typeof scope !== "string") {
+        throw new TypeError("Pusher isolation scopes must be strings.");
+    }
+
     if (scope.indexOf(".") !== -1) {
         throw new Error("Pusher isolation scopes must not contain dots.");
     }

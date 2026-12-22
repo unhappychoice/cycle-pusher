@@ -23,6 +23,7 @@ test("Disposal before and during Pusher readiness preserves the active client", 
     const realPusher = require(pusherModule);
     require.cache[pusherModule].exports = Pusher;
     const {makePusherDriver} = require("../dist");
+    const {createPusherClient} = require("../dist/network");
     require.cache[pusherModule].exports = realPusher;
 
     const connect = t.mock.method(Pusher.prototype, "connect", () => {});
@@ -34,6 +35,20 @@ test("Disposal before and during Pusher readiness preserves the active client", 
     events.forEach(event => network.bind(event, externalListener));
     const counts = () => events.map(event => network.callbacks.get(event)?.length ?? 0);
     const baseline = counts();
+
+    await t.test("The client factory releases SDK resources before readiness", () => {
+        const {socket, dispose} = createPusherClient("test-key", {cluster: "test"});
+        socket.subscribe("room");
+        assert.equal(socket.allChannels().length, 1);
+        assert.deepEqual(counts(), baseline.map(count => count + 1));
+
+        dispose();
+
+        assert.equal(Pusher.instances.includes(socket), false);
+        assert.equal(socket.connection.state, "disconnected");
+        assert.equal(socket.allChannels().length, 0);
+        assert.deepEqual(counts(), baseline);
+    });
 
     const disposeEarly = start(driver);
     const earlyClient = Pusher.instances.at(-1);
@@ -67,6 +82,7 @@ test("Disposal before and during Pusher readiness preserves the active client", 
         dispose();
         assert.deepEqual(counts(), activeCounts);
         await Promise.resolve();
+        assert.deepEqual(Array.from(Pusher.instances), [activeClient]);
     }
 
     const activeTimeline = t.mock.method(activeClient.timeline, "info", () => {});

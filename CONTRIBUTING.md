@@ -39,8 +39,15 @@ The example build checks that the browser bundle can be generated.
 
 ## Publish the documentation
 
-Run `npm --prefix docs ci` and `npm --prefix docs run build` to check the
-VitePress site locally. The **Documentation** workflow builds the site even
+From the repository root, type-check the VitePress configuration and build the site:
+
+```sh
+npm --prefix docs ci
+npm --prefix docs run typecheck
+npm --prefix docs run build
+```
+
+The **Documentation** workflow builds the site even
 when GitHub Pages is disabled. It skips artifact upload and deployment until
 Pages is enabled.
 

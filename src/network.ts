@@ -27,11 +27,33 @@ export const createPusherClient = (key: string, options: Options) => {
     );
     return {
         socket,
-        releaseNetworkCallbacks: () => {
+        dispose: () => {
             socket.connection.unbind("connected", connected);
             release.forEach(bindings => bindings.forEach(unbind => unbind()));
+            disposePusherClient(socket);
         }
     };
+};
+
+export const disposePusherClient = (socket: Pusher): void => {
+    unregisterClient(socket);
+    socket.disconnect();
+    socket.allChannels().forEach(channel => socket.channels.remove(channel.name));
+};
+
+const unregisterClient = (socket: Pusher): void => {
+    const remove = () => {
+        const index = Pusher.instances.indexOf(socket);
+        if (index !== -1) Pusher.instances.splice(index, 1);
+    };
+    if (!Pusher.isReady) return remove();
+
+    // ready() sets isReady before iterating over the registry.
+    void Promise.resolve().then(() => {
+        remove();
+        // connect() can start a runner after disposal inside its connecting notification.
+        socket.disconnect();
+    });
 };
 
 const claimedBindings = new WeakSet<object>();
