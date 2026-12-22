@@ -14,14 +14,23 @@ import {selectorStream} from "./selectorStream";
 export const isolatePusherSink = (sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput> =>
     sink.filter(payload => payload != null).map(scopePayload(scope));
 
-export const isolatePusherSource = (source: PusherSource, scope: string): PusherSource =>
-    new ScopedPusherSource(source, scope);
+type GuardSendErrorReplay = (stream: Stream<SendError>) => Stream<SendError>;
+
+export const isolatePusherSource = (
+    source: PusherSource,
+    scope: string,
+    guardSendErrorReplay: GuardSendErrorReplay
+): PusherSource => new ScopedPusherSource(source, scope, guardSendErrorReplay);
 
 class ScopedPusherSource implements PusherSource {
     private source: PusherSource;
     private scoped: (channelName: string) => string;
 
-    constructor(source: PusherSource, scope: string) {
+    constructor(
+        source: PusherSource,
+        scope: string,
+        private readonly guardSendErrorReplay: GuardSendErrorReplay
+    ) {
         const scoped = scopeChannelName(scope);
         if (source instanceof ScopedPusherSource) {
             this.source = source.source;
@@ -53,13 +62,11 @@ class ScopedPusherSource implements PusherSource {
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
-        const errors$ = this.source.selectSendErrors(this.resolveChannelName(channelName));
-        return selectorStream(
-            errors$.map(error => ({
-                ...error,
-                payload: {...error.payload, channelName}
-            }))
-        );
+        const errors = this.source.selectSendErrors(this.resolveChannelName(channelName)).map(error => ({
+            ...error,
+            payload: {...error.payload, channelName}
+        }));
+        return this.guardSendErrorReplay(selectorStream(errors));
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {
@@ -83,7 +90,7 @@ class ScopedPusherSource implements PusherSource {
     }
 
     public isolateSource(source: PusherSource, scope: string): PusherSource {
-        return isolatePusherSource(source, scope);
+        return isolatePusherSource(source, scope, this.guardSendErrorReplay);
     }
 
     private resolveChannelName(channelName: string): string {

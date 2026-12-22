@@ -20,6 +20,7 @@ For built-in AJAX authorization, a `pusher:subscription_error` with type
 | `Channel authorization request failed with HTTP status 403` | Check that the requester is authenticated and has access to the requested channel. For other HTTP failures, use the event's `status` and check the authorization server logs. |
 | `JSON returned from channel-authorization endpoint was invalid` | The request returned HTTP 200. Check that the endpoint returned valid JSON, such as a signed authorization response, instead of an HTML page. |
 | `Channel authorization response must contain an auth string` | The response parsed as JSON. Check that it contains a string-valued `auth` field. |
+| `Presence authorization requires channel_data or an authenticated user` | An `auth`-only response fails because configuring `userAuthentication` does not start sign-in. Have the server sign and return [`channel_data` containing a string or numeric `user_id`](../README.md#presence-channels) alongside `auth`. |
 
 The driver's HTTP failure messages omit the endpoint URL and response body.
 
@@ -47,6 +48,17 @@ After inspecting the error and fixing the authorization problem, call
 selector for the same channel. Call `.addListener({ next: handleMessage })` on
 the returned stream to retry authorization on the existing connection.
 Calling `select` alone only creates the stream.
+
+## JSONP channel authorization fails
+
+When `channelAuthorization.transport` is `"jsonp"`, check the `error` message
+on the `pusher:subscription_error` event to identify where authorization stopped.
+
+| Error | What to check |
+| --- | --- |
+| `JSONP channel authorization setup failed` | Check whether `paramsProvider` throws or the browser fails to insert the script. The driver hides the original exception because it can contain credentials in the request URL. |
+| `Channel authorization script failed to load` | Check the browser's Network panel to see why the script request to the configured endpoint failed. |
+| `JSONP channel authorization failed` | The script loaded without calling the callback. Make sure the endpoint invokes the function named by the request's `callback` parameter with the authorization response. If the endpoint accepts POST requests and returns plain JSON, use `transport: "ajax"`. |
 
 ## A presence roster is missing or empty
 
