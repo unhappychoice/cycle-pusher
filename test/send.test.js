@@ -254,6 +254,25 @@ test("reclaims each slot before triggering and keeps the rest of a partial drain
         assert.deepEqual(channel.sent, backlog.map(event => [event.eventName, event.data]));
     });
 
+    test(`a listener joining between batches receives only pending ${reason} notifications`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const sink = Stream.create();
+        const source = makePusherDriver("key", {})(sink);
+        const socket = FakePusher.instance;
+        source.select(payload.channelName, "message").addListener({});
+        socket.connect();
+        const events = backlog.slice(0, 101);
+        events.forEach(event => sink.shamefullySendNext(event));
+        failChannel(socket, socket.channel(payload.channelName));
+
+        const errors = [];
+        source.selectSendErrors(payload.channelName).addListener({next: error => errors.push(error)});
+        assert.deepEqual(errors, []);
+        t.mock.timers.runAll();
+        assert.deepEqual(errors, [{payload: events[100], reason, cause}]);
+        source.dispose();
+    });
+
     test(`bounds repeated queued failures before timers run after ${reason}`, t => {
         t.mock.timers.enable({apis: ["setTimeout"]});
         const context = setup();
