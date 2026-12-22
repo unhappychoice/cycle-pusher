@@ -90,10 +90,7 @@ export class MainPusherSource implements PusherSource {
                 this.clearSubscriptionTimers();
                 this.removeCancelledChannels();
                 this.resetSubscriptionStates();
-                [...this.channelState.memberStreams.values()].forEach(roster => {
-                    roster.entries = undefined;
-                    this.dispatch(roster.listeners, []);
-                });
+                [...this.channelState.memberStreams.values()].forEach(roster => this.publishRoster(roster));
                 this.channelResets$.shamefullySendNext(undefined);
             });
         });
@@ -773,16 +770,16 @@ export class MainPusherSource implements PusherSource {
         )
             .map(() => this.pusher.channel(channelName) as PresenceChannel)
             .filter(channel => channel.subscribed)
-            .map(channel => (roster.entries ??= readMemberEntries(channel.members)));
+            .map(channel => roster.entries ?? readMemberEntries(channel.members));
 
-        const roster: MemberStream = {stream: changes$, listeners: new ListenerCollection()};
+        const roster: MemberStream = {stream: changes$, listeners: new ListenerCollection(), revision: 0};
         memberStreams.set(channelName, roster);
         return roster;
     }
 
     private watchRoster(roster: MemberStream): void {
         roster.subscription = roster.stream.subscribe({
-            next: members => this.dispatch(roster.listeners, members),
+            next: members => this.publishRoster(roster, members),
             error: error => {
                 roster.listeners.snapshot().forEach(observer => {
                     try {
@@ -793,6 +790,12 @@ export class MainPusherSource implements PusherSource {
                 });
             }
         });
+    }
+
+    private publishRoster(roster: MemberStream, entries?: Member[]): void {
+        roster.entries = entries;
+        const revision = ++roster.revision;
+        this.dispatch(roster.listeners, entries ?? [], () => roster.revision === revision);
     }
 
     private requireChannelName(channelName: string): void {
@@ -1208,6 +1211,7 @@ interface MemberStream {
     stream: Stream<Member[]>;
     subscription?: Subscription;
     entries?: Member[] | undefined;
+    revision: number;
 }
 
 interface ChannelReceivers {
