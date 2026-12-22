@@ -1,4 +1,5 @@
 import {InternalListener, InternalProducer, MemoryStream, Stream} from "xstream";
+import {completeStream} from "./completeStream";
 import {SubscriptionState} from "./interfaces";
 
 type VersionedState = {
@@ -53,19 +54,7 @@ export class SubscriptionStateStream extends MemoryStream<SubscriptionState> {
     }
 
     public override _c(): void {
-        const listeners = this._ils.slice();
-        if (this._d) listeners.unshift(this._dl);
-        this._x();
-
-        const errors: unknown[] = [];
-        for (const listener of listeners) {
-            try {
-                listener._c();
-            } catch (error) {
-                errors.push(error);
-            }
-        }
-        if (errors.length) throw errors[0];
+        completeStream(this, this._ils, this._d && this._dl);
     }
 
     public override _x(): void {
