@@ -286,6 +286,8 @@ Invalid event names are reported through the optional `onSendFailure` callback.
 | `trigger-rejected` | Pusher returned `false` when the driver attempted the send. |
 | `trigger-error` | Pusher threw while attempting the send. |
 
+The driver attempts up to 100 queued sends per event-loop turn across all channels.
+Ready channels without a backlog can still send immediately.
 Sends added during a drain are processed in a later batch after earlier sends.
 Connection loss and subscription failures free pending capacity immediately,
 even if the driver cannot retain every failure notification. If a send fails
@@ -371,11 +373,22 @@ function main(sources) {
 }
 ```
 
-Subscribing to a presence channel requires an authorization endpoint (see `channelAuthorization` in the pusher options).
+For `presence-room`, configure `channelAuthorization` as in the
+[source build example](#usage-with-the-source-build). After checking access,
+use the Pusher server SDK to sign the authorization with the member's
+`user_id` (a string or number). Return both `auth` and the exact JSON string
+used as `channel_data` in the signature. For example:
+
+```json
+{"auth":"YOUR_APP_KEY:SIGNATURE","channel_data":"{\"user_id\":\"alice\"}"}
+```
+
+Configuring `userAuthentication` alone does not start sign-in. The driver
+creates the Pusher client internally and neither calls nor exposes `signin()`.
+An `auth`-only presence response therefore fails immediately.
 
 In the source build, private and presence channel authorization times out after
-10 seconds and emits `pusher:subscription_error`. This deadline includes any
-sign-in wait after a presence authorization response without `channel_data`.
+10 seconds and emits `pusher:subscription_error`.
 The built-in AJAX authorizer aborts an expired request that is still in flight.
 
 While the failed subscription is active, another `selectSubscriptionState(channelName)`
