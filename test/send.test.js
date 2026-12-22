@@ -949,6 +949,58 @@ test("pauses a batch when a trigger starts reconnection and resumes in order aft
     assert.deepEqual(errors, []);
 });
 
+function queueAcrossChannels(count, size) {
+    const {sink, source, socket} = setup();
+    const values = Array.from({length: size}, (_, data) => data);
+    const channels = Array.from({length: count}, (_, index) => {
+        const channelName = index === 0 ? payload.channelName : `private-room-${index}`;
+        if (index > 0) source.select(channelName, "message").addListener({});
+        values.forEach(data => sink.shamefullySendNext({...payload, channelName, data}));
+        return socket.channel(channelName);
+    });
+    socket.connect();
+    return {sink, source, channels};
+}
+
+test("shares the queued send budget across synchronous subscription successes", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {channels} = queueAcrossChannels(10, 100);
+    channels.forEach(succeed);
+    assert.equal(channels.reduce((total, channel) => total + channel.sent.length, 0), 100);
+
+    t.mock.timers.runAll();
+    const expected = Array.from({length: 100}, (_, data) => [payload.eventName, data]);
+    channels.forEach(channel => assert.deepEqual(channel.sent, expected));
+});
+
+test("skips a deferred channel until it is ready again", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {channels} = queueAcrossChannels(3, 100);
+    channels.forEach(succeed);
+    const [, paused, ready] = channels;
+    paused.subscribed = false;
+    t.mock.timers.runAll();
+    assert.deepEqual(paused.sent, []);
+    assert.equal(ready.sent.length, 100);
+
+    succeed(paused);
+    assert.deepEqual(paused.sent, ready.sent);
+});
+
+test("keeps immediate sends synchronous and cancels deferred channels on disposal", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, source, channels} = queueAcrossChannels(3, 60);
+    const [first, second, third] = channels;
+    channels.forEach(succeed);
+    sink.shamefullySendNext({...payload, channelName: first.name});
+    assert.deepEqual(first.sent[60], [payload.eventName, payload.data]);
+    assert.equal(second.sent.length, 40);
+    source.dispose();
+    t.mock.timers.runAll();
+    assert.equal(second.sent.length, 40);
+    assert.deepEqual(third.sent, []);
+});
+
 test("yields while draining a large backlog and keeps synchronous retries at the tail", async () => {
     const {sink, source, socket, channel, errors} = setup();
     const backlog = Array.from({length: 1_000}, (_, data) => ({...payload, data}));
