@@ -50,20 +50,26 @@ Calling `select` alone only creates the stream.
 
 ## A presence roster is missing or empty
 
-`selectMembers` emits the current roster when the presence channel is already
-subscribed. For an unsubscribed channel, the first synchronized roster arrives
-on subscription success. If the connection enters `connecting` or
-`disconnected` while the selector is active, it emits `[]` to clear the roster.
-This can be the first emission, even while authorization is still pending.
+Check that the channel name starts with `presence-`. Listen to
+[`selectSubscriptionState(channelName)`](./api-reference.md#subscription-state)
+alongside `selectMembers(channelName)`. Even if you start listening after the
+subscription succeeds, the state stream immediately reports the current status.
 
-An empty array can mean either a connection reset or a synchronized roster
-with zero members. Track readiness by listening to
-`select(channelName, "pusher:subscription_succeeded")` and
-`selectChannelResets()` from the start of the subscription. Start with the
-roster marked unsynchronized, mark it synchronized on that channel's success
-event, and clear readiness on every reset until the next success event. Check
-for an authorization failure if subscription success never arrives. All
-three membership selectors require a channel name beginning with `presence-`.
+- `joining` — Hide the roster while waiting for subscription confirmation.
+  `selectMembers` can emit `[]` before authorization finishes.
+- `ready` — Display the synchronized roster. An empty array means the channel
+  has no members.
+- `failed` — Inspect `cause` and [check channel authorization](#a-private-or-presence-channel-fails-to-subscribe).
+
+## A presence roster still shows old members after a connection loss
+
+When the transport closes, the subscription returns to `joining` immediately.
+Pusher can still report `connected` during the reconnect delay, and a new
+`selectMembers` listener can receive the previous roster. Existing listeners
+receive `[]` to clear the roster when Pusher enters `connecting` or `disconnected`.
+
+Hide the old members as soon as the subscription leaves `ready`. Wait for the
+channel to become `ready` again before displaying the resynchronized roster.
 
 ## A selector throws before it subscribes
 
