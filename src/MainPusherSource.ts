@@ -385,7 +385,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     public isolateSource(source: PusherSource, scope: string): PusherSource {
-        return isolatePusherSource(source, scope, stream => this.guardSendErrorReplay(stream));
+        return isolatePusherSource(source, scope, this, stream => this.guardSendErrorReplay(stream));
     }
 
     public retainChannel(channelName: string): void {

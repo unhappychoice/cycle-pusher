@@ -827,6 +827,63 @@ test("scopes failure selection to the isolated channel", () => {
     assert.equal(errors[0].cause, cause);
 });
 
+test("preserves shared send errors from a custom isolated source", () => {
+    const source = makePusherDriver("key", {})(Stream.never());
+    const shared = {payload: {...payload, channelName: "private-team.room"}, reason: "trigger-rejected"};
+    const team = source.isolateSource({selectSendErrors: () => Stream.of(shared)}, "team");
+    const local = [];
+    team.selectSendErrors(payload.channelName).addListener({next: error => local.push(error)});
+
+    assert.deepEqual(local, [{payload, reason: shared.reason}]);
+    assert.notEqual(local[0], shared);
+    assert.notEqual(local[0].payload, shared.payload);
+    assert.equal(shared.payload.channelName, "private-team.room");
+});
+
+test("reuses each selector's error and payload snapshots for isolated delivery and replay", ({mock}) => {
+    const sink = Stream.create();
+    const failures = [];
+    const source = makePusherDriver("key", {}, failure => failures.push(failure))(sink);
+    const team = source.isolateSource(source, "team");
+    const chat = team.isolateSource(team, "chat");
+    const channelName = "private-team.chat.room";
+    const selectRoot = source.selectSendErrors.bind(source);
+    const snapshots = [];
+    mock.method(source, "selectSendErrors", name => selectRoot(name).debug(error => {
+        snapshots.push([error, error.payload]);
+    }));
+
+    const local = [];
+    const observe = () => chat.selectSendErrors(payload.channelName).addListener({next: error => local.push(error)});
+    observe();
+    chat.select(payload.channelName, "message").addListener({});
+    const socket = FakePusher.instance;
+    const channel = socket.channel(channelName);
+    socket.connect();
+    succeed(channel);
+    channel.trigger = () => false;
+    const outgoing = {...payload, channelName};
+    for (let i = 0; i < 1000; i++) sink.shamefullySendNext(outgoing);
+
+    assert.equal(local.length, 1000);
+    local.at(-1).reason = "changed";
+    local.at(-1).payload.channelName = "changed";
+    observe();
+    assert.equal(local.length, 1001);
+    assert.deepEqual(local.at(-1), {payload, reason: "trigger-rejected"});
+    assert.equal(snapshots.length, local.length);
+    local.forEach((error, index) => {
+        assert.equal(error, snapshots[index][0]);
+        assert.equal(error.payload, snapshots[index][1]);
+    });
+
+    const root = [];
+    selectRoot(channelName).addListener({next: error => root.push(error)});
+    const expected = {payload: outgoing, reason: "trigger-rejected"};
+    assert.deepEqual(root, [expected]);
+    assert.deepEqual(failures.at(-1), expected);
+});
+
 for (const scopes of [["team"], ["team", "chat"]]) {
     test(`retries a rejected send through the same isolated sink under ${scopes.join(".")}`, async () => {
         const sink = Stream.create();

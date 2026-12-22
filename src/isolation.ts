@@ -18,8 +18,9 @@ type GuardSendErrorReplay = (stream: Stream<SendError>) => Stream<SendError>;
 export const isolatePusherSource = (
     source: PusherSource,
     scope: string,
+    root: PusherSource,
     guardSendErrorReplay: GuardSendErrorReplay
-): PusherSource => new ScopedPusherSource(source, scope, guardSendErrorReplay);
+): PusherSource => new ScopedPusherSource(source, scope, root, guardSendErrorReplay);
 
 class ScopedPusherSource implements PusherSource {
     private source: PusherSource;
@@ -28,6 +29,7 @@ class ScopedPusherSource implements PusherSource {
     constructor(
         source: PusherSource,
         scope: string,
+        private readonly root: PusherSource,
         private readonly guardSendErrorReplay: GuardSendErrorReplay
     ) {
         const scoped = scopeChannelName(scope);
@@ -61,10 +63,12 @@ class ScopedPusherSource implements PusherSource {
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
-        const errors = this.source.selectSendErrors(this.resolveChannelName(channelName)).map(error => ({
-            ...error,
-            payload: {...error.payload, channelName}
-        }));
+        const errors = this.source.selectSendErrors(this.resolveChannelName(channelName)).map(error => {
+            // Only the driver guarantees a fresh snapshot per selector, including on replay.
+            if (this.source !== this.root) return {...error, payload: {...error.payload, channelName}};
+            error.payload.channelName = channelName;
+            return error;
+        });
         return this.guardSendErrorReplay(errors);
     }
 
@@ -89,7 +93,7 @@ class ScopedPusherSource implements PusherSource {
     }
 
     public isolateSource(source: PusherSource, scope: string): PusherSource {
-        return isolatePusherSource(source, scope, this.guardSendErrorReplay);
+        return isolatePusherSource(source, scope, this.root, this.guardSendErrorReplay);
     }
 
     private resolveChannelName(channelName: string): string {
