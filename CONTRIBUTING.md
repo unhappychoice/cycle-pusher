@@ -28,9 +28,10 @@ npm --prefix example run typecheck
 npm --prefix example run build
 ```
 
-Lint covers the library, example, and test files. Formatting checks cover the
-library source, the example's source, scripts, and tests, and the hand-written
-JSON configuration files. `npm run test:all`
+Lint covers the library, example, tests, and VitePress configuration.
+Formatting checks cover the library source, the example's source, scripts,
+and tests, the VitePress configuration, and hand-written JSON files including
+`docs/package.json`. `npm run test:all`
 builds the library and runs both the library and example suites. The example
 tests use a mocked Pusher connection, so they need no Pusher account.
 The example type check uses the locally built package's public declarations.
@@ -38,8 +39,15 @@ The example build checks that the browser bundle can be generated.
 
 ## Publish the documentation
 
-Run `npm --prefix docs ci` and `npm --prefix docs run build` to check the
-VitePress site locally. The **Documentation** workflow builds the site even
+From the repository root, type-check the VitePress configuration and build the site:
+
+```sh
+npm --prefix docs ci
+npm --prefix docs run typecheck
+npm --prefix docs run build
+```
+
+The **Documentation** workflow builds the site even
 when GitHub Pages is disabled. It skips artifact upload and deployment until
 Pages is enabled.
 
