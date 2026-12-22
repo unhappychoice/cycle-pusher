@@ -1084,6 +1084,17 @@ function mockAuthorizationRequests(t) {
     );
 });
 
+test("configuring userAuthentication alone does not start sign-in for an auth-only presence response", async t => {
+    const authenticate = t.mock.fn();
+    await assertPresenceAuthorizationRetry(
+        t,
+        {auth: "test-key:test-signature"},
+        "Presence authorization requires channel_data or an authenticated user",
+        {userAuthentication: {customHandler: authenticate}}
+    );
+    assert.equal(authenticate.mock.callCount(), 0);
+});
+
 test("an auth-only presence response emits one error when pending sign-in fails", async t => {
     const channel = "presence-room";
     const requests = mockAuthorizationRequests(t);
@@ -1576,7 +1587,7 @@ test("presence authorization ignores mutations and duplicate responses while wai
     assert.deepEqual(errors, []);
 });
 
-async function assertPresenceAuthorizationRetry(t, response, message) {
+async function assertPresenceAuthorizationRetry(t, response, message, options = {}) {
     const channel = "presence-room";
     const socketId = "123.456";
     const auth = "test-key:test-signature";
@@ -1587,7 +1598,7 @@ async function assertPresenceAuthorizationRetry(t, response, message) {
         return xhr;
     });
     t.mock.method(Pusher.prototype, "connect", () => {});
-    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.empty());
+    const source = makePusherDriver("test-key", {cluster: "test", ...options})(Stream.empty());
     t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
     pusher.connection.state = "connected";
