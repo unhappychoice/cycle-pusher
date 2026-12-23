@@ -85,7 +85,7 @@ test("independent presence selectors share one roster enumeration per join and l
     channel.emit(SUBSCRIPTION_SUCCEEDED);
     const second = observe(source.selectMembers("presence-room"));
     const third = observe(source.selectMembers("presence-room"));
-    assert.equal(subscribe.mock.callCount(), 3);
+    assert.equal(subscribe.mock.callCount(), 1);
     assert.equal(bindGlobal.mock.callCount(), 1);
     const alice = {id: "alice", info: "Alice"};
     const bob = {id: "bob", info: "Bob"};
@@ -799,6 +799,27 @@ test("typed and generic membership selectors detach event info and preserve rost
     assert.equal(channel.members.get("ada"), null);
     assert.deepEqual(rosters, [[], [expected], []]);
     assert.deepEqual(readRoster(source), []);
+});
+
+test("independent selectors reuse an active presence subscription", t => {
+    const {source, channel, send} = presence(t);
+    const subscribe = t.mock.method(source.pusher, "subscribe");
+    observe(source.selectMembers(room));
+    send("subscription_succeeded", {presence: {hash: {ada: "Ada"}, count: 1}});
+    assert.equal(subscribe.mock.callCount(), 1);
+
+    const selectors = Array.from({length: 2}, () => ({
+        payloads: observe(source.select(room, "client-message")).values,
+        events: observe(source.selectWithMetadata(room, "client-message")).values,
+        rosters: observe(source.selectMembers(room)).values
+    }));
+    assert.equal(subscribe.mock.callCount(), 1);
+    channel.handleEvent({event: "client-message", data: "Hello", user_id: "ada"});
+    selectors.forEach(({payloads, events, rosters}) => {
+        assert.deepEqual(payloads, ["Hello"]);
+        assert.deepEqual(events, [{data: "Hello", metadata: {user_id: "ada"}}]);
+        assert.deepEqual(rosters, [[{id: "ada", info: "Ada"}]]);
+    });
 });
 
 test("numeric presence IDs match across roster, membership, and client event selectors", t => {
