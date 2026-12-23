@@ -22,6 +22,8 @@ export class SubscriptionAcknowledgements {
 
         const authorize = channel.authorize.bind(channel);
         channel.authorize = (socketId, callback) => {
+            // Expired attempts stay pending for cleanup, so a key refresh can look like a new attempt.
+            if (this.isExpired(channel)) return;
             if (channel.subscriptionPending && !this.onAttempt(channel)) return;
             authorize(socketId, (error, data) => {
                 // Encrypted channels also authorize when refreshing their decryption key.
