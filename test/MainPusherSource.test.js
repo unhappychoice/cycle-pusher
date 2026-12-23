@@ -361,6 +361,7 @@ test("dispatches raw data and creates only the delivered metadata pair per event
     const create = t.mock.method(source, "metadataEvent");
     const data = {value: 1};
 
+    // This mock passes metadata directly to the driver, bypassing the SDK's numeric zero check.
     [undefined, {}, {user_id: 0}].forEach((metadata, index) => {
         channels.get("private-room").emit("client-update", data, metadata);
         assert.equal(create.mock.callCount(), index + 1);

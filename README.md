@@ -376,8 +376,10 @@ function main(sources) {
 For `presence-room`, configure `channelAuthorization` as in the
 [source build example](#usage-with-the-source-build). After checking access,
 use the Pusher server SDK to sign the authorization with the member's
-`user_id` (a string or number). Return both `auth` and the exact JSON string
-used as `channel_data` in the signature. For example:
+`user_id` (a string or number). If you need [sender IDs on presence client events](#sender-ids-on-presence-client-events),
+sign zero as the string `"0"` because `pusher-js` 8.6.0 omits numeric `0` from
+sender metadata. Return both `auth` and the exact JSON string used as
+`channel_data` in the signature. For example:
 
 ```json
 {"auth":"YOUR_APP_KEY:SIGNATURE","channel_data":"{\"user_id\":\"alice\"}"}
@@ -434,6 +436,11 @@ Each event emits `{data, metadata}`. The metadata contains only the optional
 `user_id`, which matches the sender's `id` in `selectMembers`. Events without a
 sender ID emit an empty metadata object. The selector uses the same channel
 scoping rules as `select`.
+
+Both numeric `0` and string `"0"` appear as `id: "0"` in the roster.
+For numeric `0`, `pusher-js` 8.6.0 drops the sender ID before the driver
+receives the event, so `metadata` is `{}`. Sign `user_id` as `"0"` to receive
+`metadata.user_id` matching the roster ID.
 
 ### Encrypted channels
 
