@@ -1389,8 +1389,26 @@ function openDebugSocket(t) {
         event: "pusher:connection_established",
         data: {socket_id: "123.456", activity_timeout: 120},
     })});
-    return {webSocket, sentFrame};
+    return {source, webSocket, sentFrame};
 }
+
+test("with logging disabled, selectors keep receiving events after a malformed frame", t => {
+    const {consoleLog} = captureDebugLogs(t, "disabled");
+    const warn = t.mock.method(console, "warn", () => {});
+    const {source, webSocket} = openDebugSocket(t);
+    const messages = [];
+    source.select("chat", "notice").addListener({next: data => messages.push(data)});
+    const receive = (event, data) => webSocket.onmessage({data: JSON.stringify({channel: "chat", event, data})});
+
+    receive("pusher_internal:subscription_succeeded", {});
+    receive("notice", {text: "before"});
+    webSocket.onmessage({data: '{"event":"pusher:signin_success",'});
+    receive("notice", {text: "after"});
+
+    assert.deepEqual(messages, [{text: "before"}, {text: "after"}]);
+    assert.equal(consoleLog.mock.callCount(), 0);
+    assert.equal(warn.mock.callCount(), 0);
+});
 
 for (const destination of ["custom logger", "console"]) {
     test(`ordinary incoming frames are parsed once with the ${destination}`, t => {
