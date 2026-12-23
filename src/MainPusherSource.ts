@@ -1,5 +1,5 @@
 import Pusher, {Channel, PresenceChannel} from "pusher-js";
-import Stream, {InternalProducer, Listener, MemoryStream, Subscription} from "xstream";
+import Stream, {InternalListener, InternalProducer, Listener, MemoryStream, Subscription} from "xstream";
 import type {ChannelAuthorization} from "./authorization";
 import {ChannelResetStream, ConnectionStateStream} from "./connectionStreams";
 import {
@@ -472,7 +472,22 @@ export class MainPusherSource implements PusherSource {
     private guardSendErrorReplay(stream: Stream<SendError>): Stream<SendError> {
         // MemoryStream replays directly to additional listeners without starting the producer.
         const add = stream._add.bind(stream);
-        stream._add = listener => this.withSendErrorGuard(() => add(listener));
+        const observers = new WeakMap<InternalListener<SendError>, InternalListener<SendError>>();
+        stream._add = listener => {
+            let observer = observers.get(listener);
+            if (!observer) {
+                // Keep xstream's operator links visible for cycle detection.
+                observer = Object.assign(Object.create(listener), {
+                    _n: (error: SendError) => this.notifySendErrorObserver(() => listener._n(error)),
+                    _e: (cause: unknown) => listener._e(cause),
+                    _c: () => listener._c()
+                }) as InternalListener<SendError>;
+                observers.set(listener, observer);
+            }
+            this.withSendErrorGuard(() => add(observer));
+        };
+        stream._remove = listener =>
+            Stream.prototype._remove.call(stream, observers.get(listener) ?? listener);
         return stream;
     }
 
@@ -529,8 +544,12 @@ export class MainPusherSource implements PusherSource {
 
     private notifySendError(listener: Listener<SendError>, error: SendError): void {
         if (this.disposed) return;
+        this.notifySendErrorObserver(() => listener.next({...error, payload: {...error.payload}}));
+    }
+
+    private notifySendErrorObserver(notify: () => void): void {
         try {
-            listener.next({...error, payload: {...error.payload}});
+            notify();
         } catch (cause) {
             console.error("Pusher send error listener threw", cause);
         }

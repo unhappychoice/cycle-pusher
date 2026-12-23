@@ -461,6 +461,35 @@ test("reports queued and later sends when a retained channel fails reauthorizati
     ]);
 });
 
+for (const scope of ["root", "isolated"]) {
+    test(`contains throwing replay and live observers on a reused ${scope} send-error stream`, t => {
+        const {sink, source} = setupDriver(t.mock);
+        t.after(() => source.dispose());
+        const report = t.mock.method(console, "error", () => {});
+        const cause = new Error("observer failed");
+        const selector = scope === "root" ? source : source.isolateSource(source, "team");
+        const channelName = scope === "root" ? missing.channelName : "private-team.outbox";
+        const send = data => sink.shamefullySendNext({...missing, channelName, data});
+        const errors = selector.selectSendErrors(missing.channelName);
+        const received = [];
+        errors.addListener({});
+        send(1);
+
+        const subscription = errors.subscribe({next() { throw cause; }});
+        assert.equal(report.mock.callCount(), 1);
+        errors.addListener({next: ({payload}) => received.push(payload.data)});
+        send(2);
+        subscription.unsubscribe();
+        send(3);
+
+        assert.deepEqual(received, [1, 2, 3]);
+        assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+            ["Pusher send error listener threw", cause],
+            ["Pusher send error listener threw", cause]
+        ]);
+    });
+}
+
 for (const stream of ["a new stream", "the same stream", "the same isolated stream"]) {
     test(`defers the error and callback for a send that fails during replay on ${stream}`, t => {
         const notifications = [];
