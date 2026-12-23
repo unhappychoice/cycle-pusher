@@ -964,6 +964,8 @@ export class MainPusherSource implements PusherSource {
 
     private subscribe(channelName: string, listener?: Listener<any>): boolean {
         const receiver = this.channelState.receivers.get(channelName)!;
+        if (receiver.channel.subscribed) return true;
+
         // Pusher still reports connected during the retry delay. It will subscribe registered channels on reconnect.
         const {state, connection} = this.pusher.connection;
         if (state === "connected" && !connection) return true;
