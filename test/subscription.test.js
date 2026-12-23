@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const {EventEmitter} = require("node:events");
+const authorizationParams = require("./authorization-params.cjs");
 const attachMockTransport = require("./mock-transport.cjs");
 const {test} = require("node:test");
 const {setImmediate: nextTurn, setTimeout: delay} = require("node:timers/promises");
@@ -36,6 +37,27 @@ test("subscribes after a connection-state listener throws during the handshake",
     transport.emit("message", {channel, event: "message", data: "hello"});
     assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["hello"]]);
 });
+
+for (const [name, prototype] of [["inherited properties", {internalToken: "sample"}], ["a null prototype", null]]) {
+    test(`AJAX authorization and sign-in send only own parameters with ${name}`, t => {
+        const requests = mockAuthorizationRequests(t);
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const options = {transport: "ajax", ...authorizationParams(prototype)};
+        const source = makePusherDriver("test-key", {
+            cluster: "test", channelAuthorization: options, userAuthentication: options,
+        })(Stream.empty());
+        t.after(() => source.dispose());
+        const pusher = Pusher.instances.at(-1);
+        completeHandshake(t, pusher.connection, "123.456");
+        source.select("private-room", "message").addListener({next() {}});
+        pusher.signin();
+
+        assert.deepEqual(requests.map(xhr => xhr.send.mock.calls[0].arguments[0]), [
+            "socket_id=123.456&channel_name=private-room&locale=en%20US&scope=a%26b",
+            "socket_id=123.456&locale=en%20US&scope=a%26b",
+        ]);
+    });
+}
 
 test("AJAX rejects reserved authorization parameters before creating an XHR", async (t) => {
     for (const option of ["params", "paramsProvider"]) {
