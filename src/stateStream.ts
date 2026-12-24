@@ -51,11 +51,13 @@ export class StateStream<T> extends MemoryStream<T> {
         const pending = (this.pending = new Set([notification]));
         try {
             for (const update of pending) {
-                const listeners = this._ils.slice();
+                // Resolve replays before callbacks can remove listeners and clear their records.
+                const listeners = this._ils.filter(listener => this.shouldDeliver(listener, update));
                 if (this._d) this.notify(this._dl, update.state);
                 for (const listener of listeners) {
                     if (pending.size === 0) break;
-                    this.deliver(listener, update);
+                    // A listener re-added during dispatch already received the latest state.
+                    if (!this.replayed.has(listener)) this.notify(listener, update.state);
                 }
                 pending.delete(update);
             }
@@ -92,16 +94,14 @@ export class StateStream<T> extends MemoryStream<T> {
         this.replayed = new WeakMap();
     }
 
-    private deliver(listener: InternalListener<T>, update: VersionedState<T>): void {
+    private shouldDeliver(listener: InternalListener<T>, update: VersionedState<T>): boolean {
         const replay = this.replayed.get(listener);
-        if (replay) {
-            // A subscription snapshot can be committed before its notification is queued.
-            const sameSnapshot = this.currentState && update.state === replay.state;
-            if (update.version <= replay.version && !sameSnapshot) return;
-            this.replayed.delete(listener);
-            if (sameSnapshot) return;
-        }
-        this.notify(listener, update.state);
+        if (!replay) return true;
+        // A subscription snapshot can be committed before its notification is queued.
+        const sameSnapshot = this.currentState && update.state === replay.state;
+        if (update.version <= replay.version && !sameSnapshot) return false;
+        this.replayed.delete(listener);
+        return !sameSnapshot;
     }
 
     private notify(listener: InternalListener<T>, state: T): void {

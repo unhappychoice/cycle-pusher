@@ -512,6 +512,27 @@ test("a listener added during a reentrant reset receives the current state", t =
     assert.deepEqual(existing.values, [joining, ready, joining]);
 });
 
+test("unsubscribing during a queued reset does not repeat the replayed state", t => {
+    const {pusher, source} = setup(t);
+    pusher.connection.updateState("connected", {socket_id: "123.456"});
+    const stream = source.selectSubscriptionState("room");
+    let late;
+    stream.addListener({
+        next: state => {
+            if (state.status === "ready") {
+                pusher.connection.updateState("connecting");
+                late = observe(stream);
+            } else {
+                late?.subscription.unsubscribe();
+            }
+        }
+    });
+
+    confirm(pusher, "room");
+
+    assert.deepEqual(late.values, [joining]);
+});
+
 test("an observer throwing after a reset does not interrupt queued state delivery", t => {
     const {pusher, source} = setup(t);
     const {connection} = pusher;
