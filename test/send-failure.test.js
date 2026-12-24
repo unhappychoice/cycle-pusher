@@ -491,6 +491,40 @@ for (const stream of ["a new stream", "the same stream", "the same isolated stre
     });
 }
 
+for (const nested of [false, true]) {
+    test(`guards only the source driver during ${nested ? "nested " : ""}isolated replay`, t => {
+        const caller = setupDriver(t.mock);
+        const owner = setupDriver(t.mock);
+        t.after(() => caller.source.dispose());
+        t.after(() => owner.source.dispose());
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const team = caller.source.isolateSource(owner.source, "team");
+        const selector = nested ? caller.source.isolateSource(team, "chat") : team;
+        const channelName = nested ? "private-team.chat.outbox" : "private-team.outbox";
+        const send = data => owner.sink.shamefullySendNext({...missing, channelName, data});
+        const errors = selector.selectSendErrors(missing.channelName);
+        const received = [];
+        errors.addListener({});
+        send(1);
+
+        errors.addListener({
+            next: ({payload}) => {
+                received.push(payload.data);
+                if (payload.data !== 1) return;
+                send(2);
+                caller.sink.shamefullySendNext(missing);
+            }
+        });
+
+        assert.deepEqual(received, [1]);
+        assert.equal(owner.failures.length, 1);
+        assert.deepEqual(caller.failures, [{payload: missing, reason: "channel-not-found"}]);
+        t.mock.timers.tick(0);
+        assert.deepEqual(received, [1, 2]);
+        assert.deepEqual(owner.failures.map(({payload}) => payload.data), [1, 2]);
+    });
+}
+
 test("snapshots a nested invalid event before the sink input is reused", t => {
     const rejected = {...valid, eventName: "message"};
     const input = {...rejected};

@@ -12,7 +12,7 @@ import {
     SendFailure,
     SubscriptionState
 } from "./interfaces";
-import {isolatePusherSink, isolatePusherSource} from "./isolation";
+import {isolatePusherSink, isolatePusherSource, registerSendErrorReplayGuard} from "./isolation";
 import {ListenerCollection} from "./listenerCollection";
 import {
     isMember,
@@ -84,6 +84,7 @@ export class MainPusherSource implements PusherSource {
         private readonly disposeClient: () => void = () => disposePusherClient(pusher),
         private readonly authorization?: ChannelAuthorization
     ) {
+        registerSendErrorReplayGuard(this, stream => this.guardSendErrorReplay(stream));
         this.connectionState$ = this.observeConnection();
         const stopWatchingTransport = this.watchTransportClosures();
         CHANNEL_RESET_STATES.forEach(state => {
@@ -385,7 +386,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     public isolateSource(source: PusherSource, scope: string): PusherSource {
-        return isolatePusherSource(source, scope, this, stream => this.guardSendErrorReplay(stream));
+        return isolatePusherSource(source, scope);
     }
 
     public retainChannel(channelName: string): void {
