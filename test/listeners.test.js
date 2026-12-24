@@ -367,6 +367,37 @@ test("sending to a cancelled channel leaves it eligible for cleanup", async t =>
     assert.equal(pusher.channel(channelName), undefined);
 });
 
+for (const outcome of ["subscription error", "reset", "late acknowledgement"]) {
+    test(`a cancelled channel's ${outcome} preserves a same-name replacement`, async t => {
+        const pusher = new OfflinePusher("test", { cluster: "mt1" });
+        const source = new MainPusherSource(pusher);
+        t.after(() => source.dispose());
+        pusher.changeState("connected");
+
+        const listener = listen(source.select("room", "message"));
+        listener.stop();
+        await flushStops();
+        const abandoned = pusher.channels.remove("room");
+        assert.equal(abandoned.subscriptionCancelled, true);
+        const replacement = pusher.subscribe("room");
+
+        if (outcome === "reset") {
+            pusher.changeState("connecting");
+            pusher.changeState("connected");
+        } else if (outcome === "subscription error") {
+            abandoned.subscriptionPending = false;
+            abandoned.emit("pusher:subscription_error", { error: "Denied" });
+        } else {
+            abandoned.handleEvent({ event: "pusher_internal:subscription_succeeded", data: {} });
+        }
+
+        assert.equal(pusher.channel("room"), replacement);
+        assert.equal(replacement.subscriptionCancelled, false);
+        replacement.handleEvent({ event: "pusher_internal:subscription_succeeded", data: {} });
+        assert.equal(replacement.subscribed, true);
+    });
+}
+
 test("a listener resumed during connecting keeps its channel for resubscription", async () => {
     const pusher = new OfflinePusher("test", { cluster: "mt1" });
     let resumeOnConnecting;

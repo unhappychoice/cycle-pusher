@@ -1,18 +1,17 @@
 import {Channel} from "pusher-js";
+import type {AbandonedSubscriptions} from "./abandonedSubscriptions";
 
 const ACKNOWLEDGEMENT_TIMEOUT_MS = 10_000;
-export const SUBSCRIPTION_ERROR = "pusher:subscription_error";
 
 export class SubscriptionAcknowledgements {
     private watched = new WeakSet<Channel>();
     private timers = new Map<Channel, ReturnType<typeof setTimeout>>();
-    private expiredWhileCancelled = new WeakSet<Channel>();
     private recovered = new WeakSet<Channel>();
     private expired = new WeakMap<Channel, "pending" | "acknowledged">();
 
     constructor(
         private expire: (channel: Channel, reconnect: boolean) => void,
-        private onAcknowledged: (channel: Channel) => void,
+        private readonly abandoned: AbandonedSubscriptions,
         private onAttempt: (channel: Channel) => boolean
     ) {}
 
@@ -38,8 +37,7 @@ export class SubscriptionAcknowledgements {
             }
             this.stop(channel);
             this.recovered.delete(channel);
-            this.onAcknowledged(channel);
-            acknowledge(event);
+            if (this.abandoned.acknowledge(channel)) acknowledge(event);
         };
     }
 
@@ -54,14 +52,10 @@ export class SubscriptionAcknowledgements {
         channel.subscribed = true;
     }
 
-    public resume(channel: Channel): void {
-        if (this.expiredWhileCancelled.delete(channel) && channel.subscriptionPending) this.start(channel);
-    }
-
     public reset(): void {
         this.timers.forEach(timer => clearTimeout(timer));
         this.timers.clear();
-        this.expiredWhileCancelled = new WeakSet<Channel>();
+        this.abandoned.clearDeadlines();
         this.expired = new WeakMap();
     }
 
@@ -72,11 +66,8 @@ export class SubscriptionAcknowledgements {
             const {pusher} = channel;
             if (!channel.subscriptionPending || pusher.channel(channel.name) !== channel) return;
 
-            if (channel.subscriptionCancelled) {
-                // Keep the pending channel registered so Pusher can handle a late acknowledgement.
-                this.expiredWhileCancelled.add(channel);
-                return;
-            }
+            if (this.abandoned.deferIfCancelled(channel, () => this.start(channel))) return;
+
             const reconnect = !this.recovered.has(channel);
             if (reconnect) {
                 // The expired timer was already removed. Active timers identify the other attempts.
@@ -101,6 +92,5 @@ export class SubscriptionAcknowledgements {
     private stop(channel: Channel): void {
         clearTimeout(this.timers.get(channel));
         this.timers.delete(channel);
-        this.expiredWhileCancelled.delete(channel);
     }
 }
