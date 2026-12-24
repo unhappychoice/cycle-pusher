@@ -11,7 +11,7 @@ export class StateStream<T> extends MemoryStream<T> {
     private prepared = false;
     private pending: Set<VersionedState<T>> | undefined;
     private version = 0;
-    private readonly replayed = new WeakMap<InternalListener<T>, VersionedState<T>>();
+    private replayed = new WeakMap<InternalListener<T>, VersionedState<T>>();
 
     constructor(
         producer: InternalProducer<T>,
@@ -31,6 +31,11 @@ export class StateStream<T> extends MemoryStream<T> {
             this.replayed.set(listener, {state, version});
             this.notify(listener, state);
         }
+    }
+
+    public override _remove(listener: InternalListener<T>): void {
+        this.replayed.delete(listener);
+        super._remove(listener);
     }
 
     public override _n(state: T): void {
@@ -60,8 +65,7 @@ export class StateStream<T> extends MemoryStream<T> {
     }
 
     public override _stopNow(): void {
-        this.prepared = false;
-        this.latest = undefined;
+        this.resetReplay();
         super._stopNow();
     }
 
@@ -70,8 +74,7 @@ export class StateStream<T> extends MemoryStream<T> {
     }
 
     public override _x(): void {
-        this.prepared = false;
-        this.latest = undefined;
+        this.resetReplay();
         this.pending?.clear();
         super._x();
     }
@@ -81,6 +84,12 @@ export class StateStream<T> extends MemoryStream<T> {
         this.version++;
         this.latest = state;
         this.prepared = true;
+    }
+
+    private resetReplay(): void {
+        this.prepared = false;
+        this.latest = undefined;
+        this.replayed = new WeakMap();
     }
 
     private deliver(listener: InternalListener<T>, update: VersionedState<T>): void {
