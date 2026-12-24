@@ -1908,7 +1908,7 @@ function captureDebugLogs(t, destination) {
 }
 
 for (const destination of ["custom logger", "console"]) {
-    test(`successful presence subscriptions redact credentials in the ${destination}`, {timeout: 2000}, async t => {
+    test(`presence subscriptions redact credentials and incoming profiles in the ${destination}`, {timeout: 2000}, async t => {
         const auth = "test-key:subscription-signature-marker";
         const profile = "subscription-profile-marker";
         const channel = "presence-chat";
@@ -1933,7 +1933,10 @@ for (const destination of ["custom logger", "console"]) {
             event: "pusher:connection_established",
             data: {socket_id: "123.456", activity_timeout: 120},
         })});
-        source.select(channel, "message").addListener({next() {}});
+        const rosters = [];
+        const added = [];
+        source.selectMembers(channel).addListener({next: members => rosters.push(members)});
+        source.selectMemberAdded(channel).addListener({next: member => added.push(member)});
 
         assert.deepEqual(JSON.parse(await sentFrame), {
             event: "pusher:subscribe",
@@ -1942,6 +1945,21 @@ for (const destination of ["custom logger", "console"]) {
         assert.ok(logs.some(log =>
             log.includes("Event sent") && log.includes("pusher:subscribe") && log.includes(channel)
         ));
+        const alice = {id: "alice", info: {name: "roster-profile-marker"}};
+        const bob = {id: "bob", info: {name: "added-profile-marker"}};
+        const receive = (event, data) => webSocket.onmessage({data: JSON.stringify({event, channel, data})});
+        receive("pusher_internal:subscription_succeeded", JSON.stringify({
+            presence: {hash: {alice: alice.info}, count: 1},
+        }));
+        assert.deepEqual(rosters.at(-1), [alice]);
+        receive("pusher_internal:member_added", {user_id: bob.id, user_info: bob.info});
+
+        assert.deepEqual(rosters.at(-1), [alice, bob]);
+        assert.deepEqual(added, [bob]);
+        for (const event of ["pusher_internal:subscription_succeeded", "pusher_internal:member_added"]) {
+            assert.ok(logs.some(log => log.includes("Event recd") && log.includes(event) && log.includes(channel)));
+        }
+        assert.doesNotMatch(logs.join("\n"), /roster-profile-marker|added-profile-marker/);
         assert.ok(logs.every(log => !log.includes(auth) && !log.includes(profile)), JSON.stringify(logs));
         if (destination === "custom logger") assert.equal(consoleLog.mock.callCount(), 0);
     });
