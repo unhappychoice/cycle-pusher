@@ -70,13 +70,12 @@ export class SubscriptionAcknowledgements {
 
             const reconnect = !this.recovered.has(channel);
             if (reconnect) {
-                // The expired timer was already removed. Active timers identify the other attempts.
                 this.recovered.add(channel);
-                pusher.allChannels().forEach(pending => {
+                this.timers.forEach((_, pending) => {
                     if (
-                        this.timers.has(pending) &&
                         pending.subscriptionPending &&
-                        !pending.subscriptionCancelled
+                        !pending.subscriptionCancelled &&
+                        pusher.channel(pending.name) === pending
                     )
                         this.recovered.add(pending);
                 });

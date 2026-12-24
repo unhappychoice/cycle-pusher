@@ -206,6 +206,25 @@ test("disposing on reconnect aborts the runner started after the connecting noti
     assert.equal(connection.state, "disconnected");
 });
 
+test("acknowledgement timeout recovery skips the SDK channel registry", (t) => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const transport = completeHandshake(t, pusher.connection, "123.456");
+    Array.from({length: 1_000}, (_, i) => `healthy-${i}`).forEach(channel => {
+        pusher.subscribe(channel);
+        transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    });
+    source.select("pending", "message").addListener({next: assert.fail});
+    const allChannels = t.mock.method(pusher, "allChannels");
+
+    t.mock.timers.tick(10_000);
+    assert.equal(transport.close.mock.callCount(), 1);
+    assert.equal(allChannels.mock.callCount(), 0);
+});
+
 test("coalesces acknowledgement timeouts across channels and allows an explicit retry", (t) => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
