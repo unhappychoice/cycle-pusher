@@ -1,5 +1,6 @@
 import Pusher, {Channel, PresenceChannel} from "pusher-js";
 import Stream, {InternalProducer, Listener, MemoryStream, Subscription} from "xstream";
+import {AbandonedSubscriptions, SUBSCRIPTION_ERROR} from "./abandonedSubscriptions";
 import type {ChannelAuthorization} from "./authorization";
 import {ChannelResetStream, ConnectionStateStream} from "./connectionStreams";
 import {
@@ -27,7 +28,7 @@ import {
 } from "./members";
 import {disposePusherClient} from "./network";
 import {PendingSends, SendQueue} from "./pendingSends";
-import {SUBSCRIPTION_ERROR, SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
+import {SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
 import {SubscriptionStateStream} from "./subscriptionStateStream";
 
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
@@ -35,7 +36,6 @@ const CHANNEL_RESET_STATES: ConnectionState[] = ["connecting", "disconnected"];
 const SEND_BATCH_SIZE = 100;
 const SUBSCRIPTION_WAIT_MS = 20_000;
 const MAX_DEFERRED_SEND_ERRORS = 1000;
-const MAX_CANCELLED_CHANNELS = 32;
 
 type SendNotification = SendError | Extract<SendFailure, {reason: "invalid-event-name"}>;
 
@@ -57,8 +57,7 @@ export class MainPusherSource implements PusherSource {
     private channelState: ChannelState = {
         receivers: new Map(),
         memberStreams: new Map(),
-        outboundChannels: new Set(),
-        cancelledChannels: new Map()
+        outboundChannels: new Set()
     };
     private readonly channelResets$ = new ChannelResetStream({
         _start: listener => {
@@ -67,9 +66,10 @@ export class MainPusherSource implements PusherSource {
         _stop: () => {}
     });
     private disposed = false;
+    private readonly abandoned = new AbandonedSubscriptions(this.pusher);
     private acknowledgements = new SubscriptionAcknowledgements(
         (channel, reconnect) => this.recoverSubscription(channel, reconnect),
-        channel => this.channelState.cancelledChannels.get(channel)?.(),
+        this.abandoned,
         channel => {
             this.updateSubscriptionState(channel.name, {status: "joining"});
             return (
@@ -91,7 +91,7 @@ export class MainPusherSource implements PusherSource {
                 stopWatchingTransport();
                 this.acknowledgements.reset();
                 this.clearSubscriptionTimers();
-                this.removeCancelledChannels();
+                this.abandoned.reset();
                 this.resetSubscriptionStates();
                 [...this.channelState.memberStreams.values()].forEach(roster => this.publishRoster(roster));
                 this.channelResets$.shamefullySendNext(undefined);
@@ -130,7 +130,7 @@ export class MainPusherSource implements PusherSource {
         this.acknowledgements.reset();
         this.clearSubscriptionTimers();
         this.pending.detachAll();
-        const {receivers, memberStreams, outboundChannels, cancelledChannels} = this.channelState;
+        const {receivers, memberStreams, outboundChannels} = this.channelState;
         const listeners = new Set<Listener<any>>();
         memberStreams.forEach(roster =>
             roster.listeners.snapshot().forEach(listener => listeners.add(listener))
@@ -146,7 +146,7 @@ export class MainPusherSource implements PusherSource {
         receivers.clear();
         memberStreams.clear();
         outboundChannels.clear();
-        cancelledChannels.forEach(cleanup => cleanup());
+        this.abandoned.dispose();
         this.sendErrors.forEach(({selectors}) =>
             selectors.snapshot().forEach(listener => listeners.add(listener))
         );
@@ -1026,18 +1026,14 @@ export class MainPusherSource implements PusherSource {
     }
 
     private getReceiver(channelName: string, registeredChannel?: Channel): ChannelReceivers {
-        const {receivers, cancelledChannels} = this.channelState;
+        const {receivers} = this.channelState;
         const existing = receivers.get(channelName);
         if (existing) return existing;
 
         const channel = registeredChannel ?? this.pusher.channels.add(channelName, this.pusher);
         if (channelName.startsWith("presence-")) protectMemberRoster(channel as PresenceChannel);
         this.acknowledgements.watch(channel);
-        if (channel.subscriptionCancelled) {
-            channel.reinstateSubscription();
-            cancelledChannels.get(channel)?.();
-            this.acknowledgements.resume(channel);
-        }
+        this.abandoned.reinstate(channel);
         const receiver: ChannelReceivers = {
             channel,
             events: new Map(),
@@ -1167,7 +1163,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     private unsubscribeIfUnused(channelName: string, receiverChannel?: Channel): void {
-        const {receivers, outboundChannels, cancelledChannels} = this.channelState;
+        const {receivers, outboundChannels} = this.channelState;
         if (receivers.has(channelName) || outboundChannels.has(channelName)) return;
 
         const channel = receiverChannel ?? this.pusher.channel(channelName);
@@ -1177,48 +1173,9 @@ export class MainPusherSource implements PusherSource {
         if (channel?.subscriptionPending) {
             // Pusher can remove the channel immediately if no subscribe frame was sent.
             if (this.authorization?.cancelInitial(channel)) channel.subscriptionPending = false;
-            else this.watchCancelledChannel(channel);
+            else return this.abandoned.cancel(channel);
         }
         this.pusher.unsubscribe(channelName);
-        if (
-            cancelledChannels.size >= MAX_CANCELLED_CHANNELS &&
-            this.pusher.connection.state === "connected"
-        ) {
-            // Acknowledgements carry only a channel name. Rotate once for the whole batch.
-            this.pusher.disconnect();
-            if (!this.disposed) this.pusher.connect();
-        }
-    }
-
-    private watchCancelledChannel(channel: Channel): void {
-        const {cancelledChannels} = this.channelState;
-        if (cancelledChannels.has(channel)) return;
-
-        const event = SUBSCRIPTION_ERROR;
-        const cleanup = () => {
-            channel.unbind(event, onError);
-            cancelledChannels.delete(channel);
-        };
-        const onError = () => {
-            if (cancelledChannels.get(channel) !== cleanup) return;
-            cleanup();
-            if (channel.subscriptionCancelled && this.pusher.channel(channel.name) === channel) {
-                this.pusher.unsubscribe(channel.name);
-            }
-        };
-        cancelledChannels.set(channel, cleanup);
-        channel.bind(event, onError);
-    }
-
-    private removeCancelledChannels(): void {
-        // Pusher resets pending subscriptions before these connection callbacks run.
-        const {cancelledChannels} = this.channelState;
-        cancelledChannels.forEach((cleanup, channel) => {
-            cleanup();
-            if (channel.subscriptionCancelled && this.pusher.channel(channel.name) === channel) {
-                this.pusher.unsubscribe(channel.name);
-            }
-        });
     }
 }
 
@@ -1226,7 +1183,6 @@ interface ChannelState {
     receivers: Map<string, ChannelReceivers>;
     memberStreams: Map<string, MemberStream>;
     outboundChannels: Set<string>;
-    cancelledChannels: Map<Channel, () => void>;
 }
 
 interface SendErrorStream {
