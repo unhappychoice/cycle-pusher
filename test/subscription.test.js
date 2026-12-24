@@ -724,7 +724,7 @@ function mockTeardownTimers(t) {
         mockTimeout(callback, timeout, ...args));
 }
 
-test("expired presence subscriptions suppress membership changes until a fresh subscription succeeds", t => {
+test("expired presence subscriptions suppress membership changes and messages until a fresh subscription succeeds", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
     const auth = {auth: "test", channel_data: JSON.stringify({user_id: "alice"})};
@@ -756,28 +756,37 @@ test("expired presence subscriptions suppress membership changes until a fresh s
         return values;
     });
 
-    const sendMembership = transport => {
+    const messages = [];
+    const messagesWithMetadata = [];
+    source.select(channel, "message").addListener({next: data => messages.push(data)});
+    source.selectWithMetadata(channel, "message").addListener({next: event => messagesWithMetadata.push(event)});
+
+    const sendEvents = transport => {
         const send = (event, data) => transport.emit("message", {channel, event: `pusher_internal:${event}`, data});
         send("subscription_succeeded", {presence: {hash: {alice: "Alice"}, count: 1}});
         send("member_added", {user_id: "bob", user_info: "Bob"});
         send("member_removed", {user_id: "bob"});
+        transport.emit("message", {channel, event: "message", data: "hello", user_id: "alice"});
     };
     t.mock.timers.tick(10_000);
     const retry = completeHandshake(t, connection, "789.012");
     t.mock.timers.tick(10_000);
     rosters.length = 0;
-    sendMembership(retry);
+    sendEvents(retry);
     assert.equal(states.at(-1), "failed");
+    assert.deepEqual([messages, messagesWithMetadata], [[], []]);
     assert.deepEqual(rosters, []);
     assert.deepEqual(changes, [[], [], [], [], [], []]);
 
     source.select(channel, "message").addListener({});
     rosters.length = 0;
-    sendMembership(completeHandshake(t, connection, "345.678"));
+    sendEvents(completeHandshake(t, connection, "345.678"));
     const alice = {id: "alice", info: "Alice"};
     const bob = {id: "bob", info: "Bob"};
     const event = {data: bob, metadata: {}};
     assert.equal(states.at(-1), "ready");
+    assert.deepEqual(messages, ["hello"]);
+    assert.deepEqual(messagesWithMetadata, [{data: "hello", metadata: {user_id: "alice"}}]);
     assert.deepEqual(rosters, [[alice], [alice, bob], [alice]]);
     assert.deepEqual(changes, [[bob], [bob], [bob], [bob], [event], [event]]);
 });
