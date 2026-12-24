@@ -2279,7 +2279,9 @@ test("deferred teardown leaves a replacement SDK channel's refresh active", (t) 
     assert.deepEqual(messages, ["new"]);
 });
 
-for (const [firstCount, outcome] of [[64, "deliver"], [45, "deliver"], [64, "close"], [64, "dispose"]]) {
+for (const [firstCount, outcome] of [
+    [64, "deliver"], [45, "deliver"], [64, "close"], [64, "dispose"], [45, "replace on last retry"],
+]) {
     test(`synchronous key rotation after ${firstCount} retries: ${outcome}`, async (t) => {
         t.mock.method(Pusher.prototype, "connect", () => {});
         const nacl = require("tweetnacl");
@@ -2299,7 +2301,13 @@ for (const [firstCount, outcome] of [[64, "deliver"], [45, "deliver"], [64, "clo
         const pusher = Pusher.instances.at(-1);
         const transport = completeHandshake(t, pusher.connection, "123.456");
         const messages = [];
-        source.select(channel, "message").addListener({next: message => messages.push(message)});
+        source.select(channel, "message").addListener({next: message => {
+            messages.push(message);
+            if (outcome === "replace on last retry" && messages.length === firstCount) {
+                pusher.unsubscribe(channel);
+                pusher.channels.add(channel, pusher);
+            }
+        }});
         requests[0](null, response(Buffer.alloc(32)));
         transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
 
@@ -2310,12 +2318,13 @@ for (const [firstCount, outcome] of [[64, "deliver"], [45, "deliver"], [64, "clo
         assert.deepEqual(messages, payloads.slice(0, 32));
         payloads.slice(firstCount).forEach(emit(nextKey));
         await delay(0);
-        assert.deepEqual(messages, payloads.slice(0, 64));
+        const expected = payloads.slice(0, outcome === "replace on last retry" ? firstCount : 64);
+        assert.deepEqual(messages, expected);
 
         if (outcome === "close") transport.emit("closed");
         if (outcome === "dispose") source.dispose();
         await delay(0);
-        assert.deepEqual(messages, outcome === "deliver" ? payloads : payloads.slice(0, 64));
+        assert.deepEqual(messages, outcome === "deliver" ? payloads : expected);
         assert.equal(requests.length, outcome === "deliver" ? 3 : 2);
     });
 }
