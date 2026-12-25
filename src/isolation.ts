@@ -9,6 +9,7 @@ import {
     SubscriptionState
 } from "./interfaces";
 import {scopeChannelName, scopePayload, validateBaseChannelName} from "./scope";
+import {selectorStream} from "./selectorStream";
 
 export const isolatePusherSink = (sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput> =>
     sink.filter(payload => payload != null).map(scopePayload(scope));
@@ -67,7 +68,7 @@ class ScopedPusherSource implements PusherSource {
             error.payload.channelName = channelName;
             return error;
         });
-        return guard ? guard(errors) : errors;
+        return guard ? guard(selectorStream(errors)) : errors;
     }
 
     public selectMembers(channelName: string): Stream<Member[]> {

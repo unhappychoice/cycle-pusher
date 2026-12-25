@@ -28,6 +28,7 @@ import {
 } from "./members";
 import {disposePusherClient} from "./network";
 import {PendingSends, SendQueue} from "./pendingSends";
+import {selectorStream} from "./selectorStream";
 import {SendFailureScheduler} from "./sendFailureScheduler";
 import {SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
 import {SubscriptionStateStream} from "./subscriptionStateStream";
@@ -202,8 +203,8 @@ export class MainPusherSource implements PusherSource {
         const events$ = this.selectEvents(channelName, [eventName]);
         const snapshot = this.eventSnapshotter(channelName, eventName);
         if (!snapshot) return events$;
-        const valid$ = isMemberEvent(eventName) ? events$.filter(isMember) : events$;
-        return valid$.map(snapshot);
+        const valid$ = isMemberEvent(eventName) ? selectorStream(events$.filter(isMember)) : events$;
+        return selectorStream(valid$.map(snapshot));
     }
 
     public selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata> {
@@ -212,7 +213,9 @@ export class MainPusherSource implements PusherSource {
         // Pusher looks up event-specific callbacks after global callbacks have run.
         // Keep authorization errors on one dispatch path, including reentrant listeners.
         if (eventName === SUBSCRIPTION_ERROR || channelName.startsWith("private-encrypted-")) {
-            return this.selectEvents(channelName, [eventName]).map(data => this.metadataEvent(data));
+            return selectorStream(
+                this.selectEvents(channelName, [eventName]).map(data => this.metadataEvent(data))
+            );
         }
 
         const snapshot = this.eventSnapshotter(channelName, eventName);
@@ -233,10 +236,12 @@ export class MainPusherSource implements PusherSource {
             });
         });
         if (!snapshot) return events$;
-        return events$.map(event => {
-            event.data = snapshot(event.data);
-            return event;
-        });
+        return selectorStream(
+            events$.map(event => {
+                event.data = snapshot(event.data);
+                return event;
+            })
+        );
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
@@ -1012,7 +1017,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     private hasErrorListener<T>(listeners?: EventListeners<T>): boolean {
-        // xstream defers producer teardown, and metadata selectors also have a downstream map.
+        // xstream defers producer teardown after the last sink unsubscribes.
         return (listeners?.snapshot() ?? []).some(
             listener => listener instanceof Stream && !listener._hasNoSinks(listener, [])
         );
