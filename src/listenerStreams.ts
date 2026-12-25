@@ -8,7 +8,7 @@ export class ConnectionStateStream extends StateStream<ConnectionState> {
         super(producer, "Pusher connection state listener threw");
     }
 
-    public prepareReset(state: ConnectionState): void {
+    public prepareTransition(state: ConnectionState): void {
         this.prepareState(state);
     }
 }

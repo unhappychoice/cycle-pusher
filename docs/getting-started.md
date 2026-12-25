@@ -41,11 +41,17 @@ from the exact origin printed by the development server, including the port.
 
 1. Open the URL printed by the development server in two tabs with access
    to `private-channel1`.
-2. Wait for **Send message** to become enabled in both tabs, then click it
-   in one tab.
-3. Check the other tab for `{"key":"value"}`.
+2. Wait for both tabs to show `Subscription: ready`. This enables **Send message**.
+3. Click **Send message** in one tab. The other tab displays `{"key":"value"}`.
 
 The example calls `sources.pusher.select("private-channel1", "client-event1")`
-and displays the received data on the page. If the button stays disabled, check
-the browser's authorization request and look for the subscription to
-`private-channel1` in the **Debug Console** for the same Pusher Channels app.
+and displays the received data on the page.
+
+If **Send message** stays disabled, check the subscription status in that tab.
+
+- `Subscription: joining` means the tab is waiting for channel confirmation,
+  even if it already shows `Connection: connected`. Look for the subscription
+  to `private-channel1` in the **Debug Console** for the same Pusher Channels app.
+- `Subscription: failed` means the subscription attempt failed. Inspect the
+  authorization request in the browser's Network panel and follow the
+  [subscription troubleshooting steps](./troubleshooting.md#a-private-or-presence-channel-fails-to-subscribe).
