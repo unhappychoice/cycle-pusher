@@ -4,6 +4,9 @@
   "categories": {
     "correctness": "error"
   },
+  "rules": {
+    "typescript/ban-ts-comment": "error"
+  },
   "options": {
     "denyWarnings": true
   },
