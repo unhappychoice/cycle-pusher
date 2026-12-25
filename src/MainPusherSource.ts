@@ -44,6 +44,7 @@ export class MainPusherSource implements PusherSource {
     private connectionState$: MemoryStream<ConnectionState>;
     private readonly pending = new PendingSends();
     private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    private retainAfterTrigger = new Map<string, boolean>();
     private draining = new Set<string>();
     private deferredDrains = new SendQueue<string>();
     private remainingSends = SEND_BATCH_SIZE;
@@ -382,6 +383,7 @@ export class MainPusherSource implements PusherSource {
 
     public releaseOutboundChannel(channelName: string): void {
         this.pending.release(channelName);
+        if (this.retainAfterTrigger.has(channelName)) this.retainAfterTrigger.set(channelName, false);
         if (this.channelState.outboundChannels.delete(channelName)) {
             if (this.channelState.receivers.has(channelName)) this.releaseReceiveChannel(channelName);
             else this.unsubscribeIfUnused(channelName);
@@ -428,15 +430,18 @@ export class MainPusherSource implements PusherSource {
     }
 
     private trigger(channel: Channel, payload: PayloadInput, retain = true): SendError | undefined {
-        let accepted: boolean;
+        const {channelName} = payload;
+        this.retainAfterTrigger.set(channelName, retain);
         try {
-            accepted = channel.trigger(payload.eventName, payload.data);
+            const accepted = channel.trigger(payload.eventName, payload.data);
+            if (accepted === false) return {payload, reason: "trigger-rejected"};
+            if (this.retainAfterTrigger.get(channelName) && !this.disposed) this.retainChannel(channelName);
+            return undefined;
         } catch (cause) {
             return {payload, reason: "trigger-error", cause};
+        } finally {
+            this.retainAfterTrigger.delete(channelName);
         }
-        if (accepted === false) return {payload, reason: "trigger-rejected"};
-        if (retain && !this.disposed) this.retainChannel(payload.channelName);
-        return undefined;
     }
 
     private deliverFailure(error: SendNotification): void {
@@ -561,8 +566,8 @@ export class MainPusherSource implements PusherSource {
         } finally {
             if (this.pending.get(channelName) === queued && !queued.length) {
                 this.pending.detach(channelName);
-                this.releaseReceiveChannel(channelName);
             }
+            if (!this.pending.has(channelName)) this.releaseReceiveChannel(channelName);
             this.continueDrain(channel, channelName);
         }
     }
@@ -1095,6 +1100,7 @@ export class MainPusherSource implements PusherSource {
         const receiver = receivers.get(channelName);
         if (
             !receiver ||
+            this.retainAfterTrigger.has(channelName) ||
             receiver.events.size ||
             receiver.metadataEvents.size ||
             receiver.subscriptionListeners.size
