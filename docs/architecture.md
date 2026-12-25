@@ -17,6 +17,8 @@ This guide describes the source in this repository.
   event name, missing-channel, and trigger failures.
   Queued sends keep the channel registered until they are processed. An accepted
   send retains the channel until `releaseOutboundChannel` is called.
+  [`PendingSends.release`](../src/pendingSends.ts) records how many sends are
+  already queued for that channel so they can drain without renewing the hold.
 - **Channel registration.** The first listener on a stream from `select`,
   `selectWithMetadata`, `selectMembers`, `selectMemberAdded`, `selectMemberRemoved`,
   or `selectSubscriptionState` registers the channel and starts its Pusher
