@@ -297,13 +297,13 @@ test("reclaims each slot before triggering and keeps the rest of a partial drain
         fail(context);
         context.socket.changeState("connecting");
         fail(context);
-        assert.equal(source.deferredSendErrors.length, 1000);
-        const timer = source.sendErrorFlushTimer;
+        assert.equal(source.failures.queue.length, 1000);
+        const timer = source.failures.timer;
         assert.notEqual(timer, undefined);
         const cancel = t.mock.method(globalThis, "clearTimeout");
         source.dispose();
         assert.ok(cancel.mock.calls.some(({arguments: [handle]}) => handle === timer));
-        assert.equal(source.deferredSendErrors.length, 0);
+        assert.equal(source.failures.queue.length, 0);
         t.mock.timers.runAll();
         assert.equal(errors.length, 100);
     });
@@ -327,7 +327,7 @@ test("shares deferred capacity and FIFO order with failures raised by a listener
     first.forEach(id => send(id + pendingCapacity));
     socket.changeState("unavailable");
     assert.equal(errors.length, 100);
-    assert.equal(source.deferredSendErrors.length, 1000);
+    assert.equal(source.failures.queue.length, 1000);
 
     t.mock.timers.runAll();
     assert.deepEqual(errors.map(error => error.payload.data), [

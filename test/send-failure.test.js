@@ -84,7 +84,7 @@ test("nested invalid events leave deferred capacity for send errors without a fa
 
     sink.shamefullySendNext(missing);
     assert.equal(errors.length, 1);
-    assert.equal(source.deferredSendErrors.length, 1);
+    assert.equal(source.failures.queue.length, 1);
     t.mock.timers.tick(0);
     assert.deepEqual(errors, [missing, nested].map(payload => ({payload, reason: "channel-not-registered"})));
 });
@@ -653,13 +653,13 @@ test("bounds the deferred send-error backlog during sustained reentrant failures
             const available = capacity - retained.length;
             retained.push(...[id, id + 1].slice(0, available));
         });
-        assert.equal(source.deferredSendErrors.length, retained.length);
+        assert.equal(source.failures.queue.length, retained.length);
     }
-    assert.equal(source.deferredSendErrors.length, capacity);
+    assert.equal(source.failures.queue.length, capacity);
     assert.deepEqual(failures.map(failure => failure.payload.data.id), delivered);
 
     source.dispose();
-    assert.equal(source.deferredSendErrors.length, 0);
+    assert.equal(source.failures.queue.length, 0);
 });
 
 test("cancels the scheduled send-error flush and releases deferred errors on disposal", t => {
@@ -671,14 +671,14 @@ test("cancels the scheduled send-error flush and releases deferred errors on dis
     const cancel = t.mock.method(globalThis, "clearTimeout");
 
     sink.shamefullySendNext(missing);
-    const timer = source.sendErrorFlushTimer;
+    const timer = source.failures.timer;
     assert.notEqual(timer, undefined);
-    assert.equal(source.deferredSendErrors.length, 1);
+    assert.equal(source.failures.queue.length, 1);
 
     source.dispose();
     assert.ok(cancel.mock.calls.some(({arguments: [handle]}) => handle === timer));
-    assert.equal(source.sendErrorFlushTimer, undefined);
-    assert.equal(source.deferredSendErrors.length, 0);
+    assert.equal(source.failures.timer, undefined);
+    assert.equal(source.failures.queue.length, 0);
     t.mock.timers.runAll();
     assert.deepEqual(failures, [{payload: missing, reason: "channel-not-found"}]);
 });
