@@ -1303,32 +1303,33 @@ for (const event of ["dispose", "connecting", "disconnected", "closed"]) {
     });
 }
 
-test("disposal during AJAX setup aborts the returned request", (t) => {
-    const requests = mockAuthorizationRequests(t);
-    t.mock.method(Pusher.prototype, "connect", () => {});
-    const source = makePusherDriver("test-key", {
-        cluster: "test",
-        channelAuthorization: {
-            transport: "ajax",
-            paramsProvider: () => {
-                source.dispose();
-                return {};
-            },
-        },
-    })(Stream.empty());
-    const pusher = Pusher.instances.at(-1);
-    pusher.connection.state = "connected";
-    attachMockTransport(pusher.connection);
-    pusher.connection.socket_id = "123.456";
-    const callback = t.mock.fn();
+for (const provider of ["paramsProvider", "headersProvider"]) {
+    test(`disposal in AJAX channel authorization ${provider} cancels the request`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const requests = mockAuthorizationRequests(t);
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const dispose = t.mock.fn(() => {
+            source.dispose();
+            return {};
+        });
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            channelAuthorization: {transport: "ajax", [provider]: dispose},
+        })(Stream.empty());
+        const pusher = Pusher.instances.at(-1);
+        completeHandshake(t, pusher.connection, "123.456");
+        const callback = t.mock.fn();
 
-    pusher.config.channelAuthorizer({channelName: "private-chat", socketId: "123.456"}, callback);
+        pusher.config.channelAuthorizer({channelName: "private-chat", socketId: "123.456"}, callback);
 
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].abort.mock.callCount(), 1);
-    finishAuthorization(requests[0], {auth: "test-key:obsolete"});
-    assert.equal(callback.mock.callCount(), 0);
-});
+        assert.equal(dispose.mock.callCount(), 1);
+        assert.equal(requests.length, provider === "paramsProvider" ? 0 : 1);
+        if (requests.length) finishAuthorization(requests[0], {auth: "test-key:obsolete"});
+        t.mock.timers.tick(10_000);
+        if (requests.length) assert.equal(requests[0].abort.mock.callCount(), 1);
+        assert.equal(callback.mock.callCount(), 0);
+    });
+}
 
 function mockAuthorizationRequests(t) {
     const requests = [];
@@ -1746,7 +1747,8 @@ test("disposal while resolving AJAX sign-in parameters prevents the request from
 });
 
 test("disposal during AJAX sign-in setup aborts the request once it is available", t => {
-    const {source, pusher, requests} = setupAjaxSignin(t, {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {source, pusher, requests, sendEvent} = setupAjaxSignin(t, {
         headersProvider: () => {
             source.dispose();
             return {};
@@ -1755,6 +1757,10 @@ test("disposal during AJAX sign-in setup aborts the request once it is available
     const errors = t.mock.fn();
     pusher.user.bind("pusher:signin_error", errors);
     pusher.signin();
+    assert.equal(requests.length, 1);
+    finishAuthorization(requests[0], {auth: "obsolete", user_data: JSON.stringify({id: "alice"})});
+    t.mock.timers.tick(10_000);
+    assert.equal(sendEvent.mock.callCount(), 0);
     assert.equal(requests[0].abort.mock.callCount(), 1);
     assert.equal(errors.mock.callCount(), 0);
 });
