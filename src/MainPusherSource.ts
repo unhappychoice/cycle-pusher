@@ -34,6 +34,7 @@ import {SubscriptionStateStream} from "./subscriptionStateStream";
 
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
 const CHANNEL_RESET_STATES: ConnectionState[] = ["connecting", "disconnected"];
+const NAMED_CONNECTION_STATES: ConnectionState[] = [...CHANNEL_RESET_STATES, "connected"];
 const SEND_BATCH_SIZE = 100;
 const SUBSCRIPTION_WAIT_MS = 20_000;
 
@@ -658,21 +659,21 @@ export class MainPusherSource implements PusherSource {
         const states = new ConnectionStateStream({
             _start: listener => {
                 if (this.disposed) return listener._c();
-                // Accept standalone named events until the first state_change.
-                let pendingReset: ConnectionState | "unobserved" | undefined = "unobserved";
+                // Accept standalone reset events until the first state_change.
+                let pendingState: ConnectionState | "unobserved" | undefined = "unobserved";
                 unbind = [
                     this.bindConnection("state_change", ({current}: {current: ConnectionState}) => {
-                        pendingReset = CHANNEL_RESET_STATES.indexOf(current) !== -1 ? current : undefined;
-                        if (pendingReset) states.prepareReset(current);
+                        pendingState = NAMED_CONNECTION_STATES.indexOf(current) !== -1 ? current : undefined;
+                        if (pendingState) states.prepareTransition(current);
                         else listener._n(current);
                     }),
-                    // The SDK and driver reset channels in earlier handlers for these events.
-                    ...CHANNEL_RESET_STATES.map(state =>
+                    // Publish after earlier handlers reset channels or run Pusher's subscribeAll().
+                    ...NAMED_CONNECTION_STATES.map(state =>
                         this.bindConnection(state, () => {
-                            // Consume the latest transition before a listener can trigger another reset.
-                            if (pendingReset !== "unobserved") {
-                                if (pendingReset !== state) return;
-                                pendingReset = undefined;
+                            // A listener added during subscribeAll() already received the connected snapshot.
+                            if (state === "connected" || pendingState !== "unobserved") {
+                                if (pendingState !== state) return;
+                                pendingState = undefined;
                             }
                             listener._n(state);
                         })

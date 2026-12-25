@@ -427,7 +427,11 @@ test("reports queued and later sends when a retained channel fails reauthorizati
     const errors = [];
     const cause = new Error("Reauthorization denied");
     const authorize = t.mock.method(socket.config, "channelAuthorizer", (_, callback) => callback(cause, null));
-    source.selectSendErrors(channelName).addListener({next: error => errors.push(error)});
+    const snapshots = [];
+    source.selectSendErrors(channelName).addListener({next: error => {
+        errors.push(error);
+        source.connectionState().take(1).addListener({next: state => snapshots.push(state)});
+    }});
 
     sink.shamefullySendNext(valid);
     subscription.unsubscribe();
@@ -443,18 +447,19 @@ test("reports queued and later sends when a retained channel fails reauthorizati
     });
     socket.connection.state = "connected";
     socket.connection.emit("state_change", {previous: "connecting", current: "connected"});
+    // Queue a send before Pusher reauthorizes the channel and the connected listener sends again.
+    sink.shamefullySendNext(valid);
     assert.deepEqual(errors, []);
     socket.connection.emit("connected");
     assert.equal(authorize.mock.callCount(), 1);
     assert.equal(channel.subscriptionPending, false);
-    assert.deepEqual(errors, [{
+    assert.equal(errors.length, 2);
+    assert.deepEqual(errors[0], {
         payload: valid,
         reason: "subscription-error",
         cause: {type: "AuthError", error: cause.message}
-    }]);
-    sink.shamefullySendNext(valid);
-
-    assert.equal(errors.length, 2);
+    });
+    assert.deepEqual(snapshots, ["connected", "connected"]);
     assert.deepEqual(errors[1], errors[0]);
     assert.deepEqual(sent.filter(([event]) => event === valid.eventName), [
         [valid.eventName, valid.data, channelName]

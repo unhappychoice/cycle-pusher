@@ -8,6 +8,75 @@ const Stream = require("xstream").default;
 const {makePusherDriver} = require("../dist");
 const {MainPusherSource} = require("../dist/MainPusherSource");
 
+test("authorizes once from a connected listener and retries on a fresh selector", (t) => {
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    let attempts = 0;
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {
+            customHandler: (_, callback) => {
+                if (++attempts === 1) return callback(new Error("denied"), null);
+                callback(null, {auth: "test-signature"});
+            },
+        },
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const {connection} = Pusher.instances.at(-1);
+    const errors = [];
+    const channel = "private-test";
+    source.connectionState().addListener({next: state => {
+        if (state === "connected") {
+            source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error.error)});
+        }
+    }});
+
+    const transport = completeHandshake(t, connection, "123.456");
+    assert.equal(attempts, 1);
+    assert.deepEqual(errors, ["denied"]);
+
+    const messages = [];
+    source.select(channel, "message").addListener({next: message => messages.push(message)});
+    assert.equal(attempts, 2);
+    assert.equal(transport.send_event.mock.callCount(), 1);
+    transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    transport.emit("message", {channel, event: "message", data: "hello"});
+    assert.deepEqual(messages, ["hello"]);
+    assert.deepEqual(errors, ["denied"]);
+});
+
+for (const scenario of ["idle", "active", "disconnect"]) {
+    test(`connection state during synchronous authorization failure: ${scenario}`, t => {
+        t.mock.method(Pusher.prototype, "connect", function () {
+            this.connection.updateState("connecting");
+        });
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            channelAuthorization: {customHandler: (_, callback) => callback(new Error("denied"), null)},
+        })(Stream.empty());
+        t.after(() => source.dispose());
+        const socket = Pusher.instances.at(-1);
+        const states = source.connectionState();
+        const existing = [];
+        const during = [];
+        const once = [];
+        if (scenario !== "idle") states.addListener({next: state => existing.push(state)});
+        source.select("private-test", "pusher:subscription_error").addListener({next: () => {
+            states.addListener({next: state => during.push(state)});
+            states.take(1).addListener({next: state => once.push(state)});
+            if (scenario === "disconnect") socket.disconnect();
+        }});
+
+        completeHandshake(t, socket.connection, "123.456");
+        const after = [];
+        states.take(1).addListener({next: state => after.push(state)});
+        const finalState = scenario === "disconnect" ? "disconnected" : "connected";
+        assert.deepEqual(existing, scenario === "idle" ? [] : ["connecting", finalState]);
+        assert.deepEqual(during, scenario === "disconnect" ? ["connected", "disconnected"] : ["connected"]);
+        assert.deepEqual(once, ["connected"]);
+        assert.deepEqual(after, [finalState]);
+    });
+}
+
 test("subscribes after a connection-state listener throws during the handshake", (t) => {
     t.mock.method(Pusher.prototype, "connect", function () {
         this.connection.updateState("connecting");
