@@ -103,6 +103,27 @@ test("disposal empties the retained source's SDK channel registry", async t => {
     assert.deepEqual(pusher.allChannels(), []);
 });
 
+test("a throwing error handler does not interrupt other member selectors", t => {
+    const pusher = createPusher();
+    const source = new MainPusherSource(pusher);
+    const failure = new Error("Member snapshot failed");
+    const handlerFailure = new Error("Error handler failed");
+    const report = t.mock.method(console, "error", () => {});
+    const errors = [];
+    source.selectMemberAdded("presence-room").addListener({ error: () => { throw handlerFailure; } });
+    source.selectMemberAdded("presence-room").addListener({ error: error => errors.push(error) });
+
+    pusher.channel("presence-room").emit("pusher:member_added", {
+        id: "bob",
+        get info() { throw failure; }
+    });
+
+    assert.deepEqual(errors, [failure]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", handlerFailure]
+    ]);
+});
+
 test("the presence roster updates after an earlier member-added selector throws", t => {
     const pusher = createPusher();
     const source = new MainPusherSource(pusher);

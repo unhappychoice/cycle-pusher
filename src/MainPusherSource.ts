@@ -1,5 +1,5 @@
 import Pusher, {Channel, PresenceChannel} from "pusher-js";
-import Stream, {InternalProducer, Listener, MemoryStream, Subscription} from "xstream";
+import {InternalProducer, Listener, MemoryStream, Stream, Subscription} from "xstream";
 import {AbandonedSubscriptions, SUBSCRIPTION_ERROR} from "./abandonedSubscriptions";
 import type {ChannelAuthorization} from "./authorization";
 import {
@@ -29,6 +29,7 @@ import {
 import {disposePusherClient} from "./network";
 import {PendingSends, SendQueue} from "./pendingSends";
 import {SendFailureScheduler} from "./sendFailureScheduler";
+import {StateStream} from "./stateStream";
 import {SubscriptionAcknowledgements} from "./subscriptionAcknowledgements";
 import {SubscriptionStateStream} from "./subscriptionStateStream";
 
@@ -323,7 +324,7 @@ export class MainPusherSource implements PusherSource {
 
         if (this.disposed) return Stream.empty();
         let detach: (() => void) | undefined;
-        return Stream.createWithMemory<Member[]>({
+        const stream = Stream.createWithMemory<Member[]>({
             start: listener => {
                 if (this.disposed) return listener.complete();
                 const roster = this.channelMembers(channelName);
@@ -361,6 +362,7 @@ export class MainPusherSource implements PusherSource {
                 remove?.();
             }
         });
+        return new StateStream(stream._prod, "Pusher receive selector threw");
     }
 
     public selectMemberAdded(channelName: string): Stream<Member> {
@@ -458,7 +460,12 @@ export class MainPusherSource implements PusherSource {
         if (failure && !this.disposed) this.onSendFailure?.(failure);
     }
 
-    private guardSendErrorReplay(stream: Stream<SendError>): Stream<SendError> {
+    private guardSendErrorReplay(errors: Stream<SendError>): Stream<SendError> {
+        // Isolation maps the selector to a fresh stream that also needs interruptible delivery.
+        const stream: Stream<SendError> =
+            errors instanceof MemoryStream
+                ? new StateStream(errors._prod, "Pusher send error listener threw")
+                : errors;
         // MemoryStream replays directly to additional listeners without starting the producer.
         const add = stream._add.bind(stream);
         stream._add = listener => this.failures.guard(() => add(listener));
@@ -474,11 +481,7 @@ export class MainPusherSource implements PusherSource {
 
     private notifySendError(listener: Listener<SendError>, error: SendError): void {
         if (this.disposed) return;
-        try {
-            listener.next({...error, payload: {...error.payload}});
-        } catch (cause) {
-            console.error("Pusher send error listener threw", cause);
-        }
+        listener.next({...error, payload: {...error.payload}});
     }
 
     private channelSendErrors(channelName: string): SendErrorStream {
@@ -923,15 +926,11 @@ export class MainPusherSource implements PusherSource {
     ): void {
         for (const listener of snapshot) {
             if (this.disposed || isCurrent?.() === false) return;
-            this.notifyReceive(listener, notify);
-        }
-    }
-
-    private notifyReceive<T>(listener: Listener<T>, notify: (listener: Listener<T>) => void): void {
-        try {
-            notify(listener);
-        } catch (error) {
-            console.error("Pusher receive selector threw", error);
+            try {
+                notify(listener);
+            } catch (error) {
+                console.error("Pusher receive selector threw", error);
+            }
         }
     }
 
@@ -991,7 +990,7 @@ export class MainPusherSource implements PusherSource {
             listener.error(error);
             return;
         }
-        this.notifyReceive(listener, target => target.next(snapshot));
+        listener.next(snapshot);
     }
 
     private getReceiver(channelName: string, registeredChannel?: Channel): ChannelReceivers {
