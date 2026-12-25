@@ -476,6 +476,50 @@ test("disposal during dispatch completes every active selector and stops deliver
     assert.equal(FakePusher.instances.includes(socket), false);
 });
 
+function assertDisposalStopsDelivery(source, stream, emit) {
+    const notifications = [];
+    stream.addListener({
+        next: () => {
+            notifications.push("first next");
+            source.dispose();
+        },
+        complete: () => notifications.push("first complete"),
+    });
+    stream.addListener({
+        next: () => notifications.push("second next"),
+        complete: () => notifications.push("second complete"),
+    });
+
+    emit();
+
+    assert.deepEqual(notifications, ["first next", "first complete", "second complete"]);
+}
+
+for (const scope of ["root", "isolated"]) {
+    test(`disposal stops delivery to later observers of a shared ${scope} send error stream`, () => {
+        const sink = Stream.create();
+        const source = makePusherDriver("test-key", {cluster: "test"})(sink);
+        const selector = scope === "root" ? source : source.isolateSource(source, "team");
+        const errors = selector.selectSendErrors(payload.channelName);
+        const channelName = scope === "root" ? payload.channelName : "private-team.room";
+
+        assertDisposalStopsDelivery(source, errors, () => sink.shamefullySendNext({...payload, channelName}));
+    });
+}
+
+test("disposal stops delivery to later observers of a shared presence roster", () => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    const socket = FakePusher.instances.at(-1);
+    const members = source.selectMembers("presence-room");
+
+    assertDisposalStopsDelivery(source, members, () => {
+        const room = socket.channel("presence-room");
+        room.subscribed = true;
+        room.members = {members: {alice: {}}};
+        room.emit("pusher:subscription_succeeded", room.members);
+    });
+});
+
 test("source disposal unbinds and completes metadata selectors", () => {
     const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
     const socket = FakePusher.instances.at(-1);
