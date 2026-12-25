@@ -20,12 +20,45 @@ const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
 // A 32-byte secretbox key is encoded as 43 Base64 characters and one pad character.
 const ENCRYPTED_CHANNEL_SECRET = /^[A-Za-z0-9+/]{43}=$/;
 
-const installUserAuthentication = (socket: Pusher, options: Options, pending: PendingRequests): void => {
-    const authentication = {
+export const resolveAuthorization = (configuration: Options) => {
+    const {options, transportOptions} = resolveChannelAuthorization(configuration);
+    const userAuthentication = {
         endpoint: "/pusher/user-auth",
         transport: "ajax" as const,
-        ...options.userAuthentication
+        ...configuration.userAuthentication
     };
+    return {
+        options: Object.create(options, {
+            userAuthentication: {value: userAuthentication, enumerable: true}
+        }) as Options,
+        userAuthentication,
+        transportOptions
+    };
+};
+
+type ResolvedAuthorization = ReturnType<typeof resolveAuthorization>;
+
+const createAuthorizationRequest = () => {
+    let request: AuthorizationRequest | undefined;
+    let cancelled = false;
+    return {
+        start(send: () => AuthorizationRequest | undefined) {
+            if (cancelled) return;
+            request = send();
+            if (cancelled) request?.abort();
+        },
+        abort() {
+            cancelled = true;
+            request?.abort();
+        }
+    };
+};
+
+const installUserAuthentication = (
+    socket: Pusher,
+    authentication: ResolvedAuthorization["userAuthentication"],
+    pending: PendingRequests
+): void => {
     const jsonp = authentication.transport === "jsonp";
     if (!jsonp && authentication.transport !== "ajax") return;
     if ("customHandler" in authentication && authentication.customHandler != null) return;
@@ -36,8 +69,7 @@ const installUserAuthentication = (socket: Pusher, options: Options, pending: Pe
         cancelPending?.();
         const transport = connection.connection;
         const {socketId} = params;
-        let request: AuthorizationRequest | undefined;
-        let cancelled = false;
+        const request = createAuthorizationRequest();
         const isCurrent = () =>
             transport && connection.connection === transport && connection.socket_id === socketId;
         const release = () => {
@@ -47,9 +79,8 @@ const installUserAuthentication = (socket: Pusher, options: Options, pending: Pe
         };
         const cancel = () => {
             if (cancelPending !== cancel) return;
-            cancelled = true;
             release();
-            request?.abort();
+            request.abort();
         };
         const timer = setTimeout(() => {
             if (cancelPending !== cancel) return;
@@ -76,11 +107,11 @@ const installUserAuthentication = (socket: Pusher, options: Options, pending: Pe
                 ? composeAuthorizationQuery(authentication, params)
                 : encodeQuery([["socket_id", socketId], ...customParamEntries(authentication)]);
             if (query instanceof Error) return onResult(query, null);
-            if (cancelled) return;
-            request = jsonp
-                ? authorizeJsonp(authentication, query, onResult, "User authentication")
-                : requestAjax(authentication, query, "user-authentication", onResult);
-            if (cancelled) request?.abort();
+            request.start(() =>
+                jsonp
+                    ? authorizeJsonp(authentication, query, onResult, "User authentication")
+                    : requestAjax(authentication, query, "user-authentication", onResult)
+            );
         } catch (error) {
             if (cancelPending !== cancel) throw error;
             onResult(new Error(`${jsonp ? "JSONP" : "AJAX"} user authentication setup failed`), null);
@@ -88,7 +119,7 @@ const installUserAuthentication = (socket: Pusher, options: Options, pending: Pe
     };
 };
 
-export const resolveChannelAuthorization = (options: Options) => {
+const resolveChannelAuthorization = (options: Options) => {
     if ("channelAuthorization" in options) {
         const channelAuthorization = {
             endpoint: "/pusher/auth",
@@ -125,14 +156,13 @@ export type ChannelAuthorization = {
 
 export const installAuthorization = (
     socket: Pusher,
-    options: Options,
-    transportOptions?: TransportOptions
+    {userAuthentication, transportOptions}: ResolvedAuthorization
 ): ChannelAuthorization => {
     const initial = new WeakMap<Channel, () => void>();
     const {channelAuthorizer} = socket.config;
     const signInWaiters = new WeakMap<Promise<unknown>, SignInWaiters>();
     const pending = new Map<AuthorizationTransport, PendingAuthorizations>();
-    installUserAuthentication(socket, options, pending);
+    installUserAuthentication(socket, userAuthentication, pending);
     const reset = () =>
         Array.from(pending.values(), ({cancellations}) => [...cancellations]).forEach(cancellations =>
             cancellations.forEach(cancel => cancel())
@@ -195,9 +225,8 @@ export const installAuthorization = (
         deliver: AuthorizationCallback,
         track: TrackRequest
     ) => {
-        let abortRequested = false;
+        const request = createAuthorizationRequest();
         let responseReceived = false;
-        let request: AuthorizationRequest | undefined;
         let removeSignInWaiter: (() => void) | undefined;
         let settled = false;
         const settle = () => {
@@ -209,9 +238,7 @@ export const installAuthorization = (
             return true;
         };
         const abort = () => {
-            if (responseReceived) return;
-            abortRequested = true;
-            request?.abort();
+            if (!responseReceived) request.abort();
         };
         const cancel = () => {
             if (settle()) abort();
@@ -256,8 +283,7 @@ export const installAuthorization = (
                 const query = composeAuthorizationQuery(transportOptions, params);
                 if (query instanceof Error) return onResult(query, null);
                 const authorize = transportOptions.transport === "jsonp" ? authorizeJsonp : authorizeAjax;
-                request = authorize(transportOptions, query, onResult);
-                if (abortRequested) request?.abort();
+                request.start(() => authorize(transportOptions, query, onResult));
             } else {
                 channelAuthorizer(params, onResult);
             }

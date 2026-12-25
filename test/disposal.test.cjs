@@ -240,6 +240,7 @@ for (const [name, select] of [
     ["select", source => source.select("room", "message")],
     ["selectWithMetadata", source => source.selectWithMetadata("room", "message")],
     ["presence selectWithMetadata", source => source.selectWithMetadata("presence-room", "pusher:subscription_succeeded")],
+    ["subscription error selectWithMetadata", source => source.selectWithMetadata("private-room", "pusher:subscription_error")],
     ["encrypted selectWithMetadata", source => source.selectWithMetadata("private-encrypted-room", "message")],
     ["presence snapshot", source => source.select("presence-room", "pusher:subscription_succeeded")],
     ["selectMemberAdded", source => source.selectMemberAdded("presence-room")],
