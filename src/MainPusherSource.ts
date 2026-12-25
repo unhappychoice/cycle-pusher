@@ -85,18 +85,7 @@ export class MainPusherSource implements PusherSource {
         private readonly authorization?: ChannelAuthorization
     ) {
         this.connectionState$ = this.observeConnection();
-        const stopWatchingTransport = this.watchTransportClosures();
-        CHANNEL_RESET_STATES.forEach(state => {
-            this.bindConnection(state, () => {
-                stopWatchingTransport();
-                this.acknowledgements.reset();
-                this.clearSubscriptionTimers();
-                this.abandoned.reset();
-                this.resetSubscriptionStates();
-                [...this.channelState.memberStreams.values()].forEach(roster => this.publishRoster(roster));
-                this.channelResets$.shamefullySendNext(undefined);
-            });
-        });
+        this.bindChannelResets();
         this.bindConnection("connected", () => {
             this.pending.forEachChannel(channelName => this.waitForSubscription(channelName));
         });
@@ -756,11 +745,22 @@ export class MainPusherSource implements PusherSource {
         events.clear();
     }
 
-    private watchTransportClosures(): () => void {
+    private bindChannelResets(): void {
         let unbindTransport: (() => void) | undefined;
         const stopWatchingTransport = () => {
             unbindTransport?.();
             unbindTransport = undefined;
+        };
+        const resetChannels = (cause: "transport-closed" | "sdk-reset") => {
+            stopWatchingTransport();
+            this.acknowledgements.reset();
+            this.clearSubscriptionTimers();
+            if (cause === "sdk-reset") this.abandoned.reset();
+            this.resetSubscriptionStates();
+            if (cause === "sdk-reset") {
+                [...this.channelState.memberStreams.values()].forEach(roster => this.publishRoster(roster));
+            }
+            this.channelResets$.shamefullySendNext(undefined);
         };
         const watchTransport = () => {
             stopWatchingTransport();
@@ -768,19 +768,15 @@ export class MainPusherSource implements PusherSource {
             if (!transport) return;
             unbindTransport = this.bindConnection(
                 "closed",
-                () => {
-                    stopWatchingTransport();
-                    this.acknowledgements.reset();
-                    this.clearSubscriptionTimers();
-                    this.resetSubscriptionStates();
-                    this.channelResets$.shamefullySendNext(undefined);
-                },
+                () => resetChannels("transport-closed"),
                 transport
             );
         };
         this.bindConnection("connected", watchTransport);
         watchTransport();
-        return stopWatchingTransport;
+        CHANNEL_RESET_STATES.forEach(state => {
+            this.bindConnection(state, () => resetChannels("sdk-reset"));
+        });
     }
 
     private channelMembers(channelName: string): MemberStream {
