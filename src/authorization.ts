@@ -38,6 +38,22 @@ export const resolveAuthorization = (configuration: Options) => {
 
 type ResolvedAuthorization = ReturnType<typeof resolveAuthorization>;
 
+const createAuthorizationRequest = () => {
+    let request: AuthorizationRequest | undefined;
+    let cancelled = false;
+    return {
+        start(send: () => AuthorizationRequest | undefined) {
+            if (cancelled) return;
+            request = send();
+            if (cancelled) request?.abort();
+        },
+        abort() {
+            cancelled = true;
+            request?.abort();
+        }
+    };
+};
+
 const installUserAuthentication = (
     socket: Pusher,
     authentication: ResolvedAuthorization["userAuthentication"],
@@ -53,8 +69,7 @@ const installUserAuthentication = (
         cancelPending?.();
         const transport = connection.connection;
         const {socketId} = params;
-        let request: AuthorizationRequest | undefined;
-        let cancelled = false;
+        const request = createAuthorizationRequest();
         const isCurrent = () =>
             transport && connection.connection === transport && connection.socket_id === socketId;
         const release = () => {
@@ -64,9 +79,8 @@ const installUserAuthentication = (
         };
         const cancel = () => {
             if (cancelPending !== cancel) return;
-            cancelled = true;
             release();
-            request?.abort();
+            request.abort();
         };
         const timer = setTimeout(() => {
             if (cancelPending !== cancel) return;
@@ -93,11 +107,11 @@ const installUserAuthentication = (
                 ? composeAuthorizationQuery(authentication, params)
                 : encodeQuery([["socket_id", socketId], ...customParamEntries(authentication)]);
             if (query instanceof Error) return onResult(query, null);
-            if (cancelled) return;
-            request = jsonp
-                ? authorizeJsonp(authentication, query, onResult, "User authentication")
-                : requestAjax(authentication, query, "user-authentication", onResult);
-            if (cancelled) request?.abort();
+            request.start(() =>
+                jsonp
+                    ? authorizeJsonp(authentication, query, onResult, "User authentication")
+                    : requestAjax(authentication, query, "user-authentication", onResult)
+            );
         } catch (error) {
             if (cancelPending !== cancel) throw error;
             onResult(new Error(`${jsonp ? "JSONP" : "AJAX"} user authentication setup failed`), null);
@@ -211,9 +225,8 @@ export const installAuthorization = (
         deliver: AuthorizationCallback,
         track: TrackRequest
     ) => {
-        let abortRequested = false;
+        const request = createAuthorizationRequest();
         let responseReceived = false;
-        let request: AuthorizationRequest | undefined;
         let removeSignInWaiter: (() => void) | undefined;
         let settled = false;
         const settle = () => {
@@ -225,9 +238,7 @@ export const installAuthorization = (
             return true;
         };
         const abort = () => {
-            if (responseReceived) return;
-            abortRequested = true;
-            request?.abort();
+            if (!responseReceived) request.abort();
         };
         const cancel = () => {
             if (settle()) abort();
@@ -272,8 +283,7 @@ export const installAuthorization = (
                 const query = composeAuthorizationQuery(transportOptions, params);
                 if (query instanceof Error) return onResult(query, null);
                 const authorize = transportOptions.transport === "jsonp" ? authorizeJsonp : authorizeAjax;
-                request = authorize(transportOptions, query, onResult);
-                if (abortRequested) request?.abort();
+                request.start(() => authorize(transportOptions, query, onResult));
             } else {
                 channelAuthorizer(params, onResult);
             }

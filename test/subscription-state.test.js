@@ -262,7 +262,7 @@ test("synchronous retries release processed states before delivery finishes", t 
     assert.equal(retained, 0);
 });
 
-test("a successful retry releases replay records for earlier authorization failures", t => {
+test("replay records for authorization failures are released on removal or retry", t => {
     const authorize = t.mock.fn((_, callback) => callback(new Error("Denied"), null));
     const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
     const name = "private-room";
@@ -277,10 +277,19 @@ test("a successful retry releases replay records for earlier authorization failu
         assert.deepEqual(listener.current, {status: "failed", cause: {type: "AuthError", error}});
         return listener;
     };
+    const detach = error => {
+        const listener = listen(error);
+        stream.removeListener(listener);
+        delete listener.current;
+        assert.equal(stream.replayed.has(listener), false);
+        return listener;
+    };
     const first = listen("Denied");
+    const detachedFirst = detach("Denied");
     authorize.mock.mockImplementation((_, callback) => callback(new Error("Expired"), null));
     source.select(name, "message").addListener({});
     const second = listen("Expired");
+    const detachedSecond = detach("Expired");
 
     authorize.mock.mockImplementation((_, callback) => callback(null, {auth: "test:signature"}));
     source.select(name, "message").addListener({});
@@ -288,6 +297,10 @@ test("a successful retry releases replay records for earlier authorization failu
 
     for (const listener of [first, second]) {
         assert.deepEqual(listener.current, ready);
+        assert.equal(stream.replayed.has(listener), false);
+    }
+    for (const listener of [detachedFirst, detachedSecond]) {
+        assert.equal(listener.current, undefined);
         assert.equal(stream.replayed.has(listener), false);
     }
 });
@@ -417,6 +430,18 @@ test("a throwing debug listener does not interrupt subscription state delivery o
     assert.equal(listener.complete.mock.callCount(), 1);
 });
 
+test("disposal releases replay records for active listeners", t => {
+    const {source} = setup(t);
+    const stream = source.selectSubscriptionState("room");
+    stream.addListener({});
+    const late = {};
+    stream.addListener(late);
+    assert.equal(stream.replayed.has(late), true);
+
+    source.dispose();
+    assert.equal(stream.replayed.has(late), false);
+});
+
 test("disposal completes later listeners on a shared state stream when a callback throws", t => {
     const {source} = setup(t);
     const stream = source.selectSubscriptionState("room");
@@ -485,6 +510,27 @@ test("a listener added during a reentrant reset receives the current state", t =
     assert.deepEqual(atReturn, [joining]);
     assert.deepEqual(late, [joining]);
     assert.deepEqual(existing.values, [joining, ready, joining]);
+});
+
+test("unsubscribing during a queued reset does not repeat the replayed state", t => {
+    const {pusher, source} = setup(t);
+    pusher.connection.updateState("connected", {socket_id: "123.456"});
+    const stream = source.selectSubscriptionState("room");
+    let late;
+    stream.addListener({
+        next: state => {
+            if (state.status === "ready") {
+                pusher.connection.updateState("connecting");
+                late = observe(stream);
+            } else {
+                late?.subscription.unsubscribe();
+            }
+        }
+    });
+
+    confirm(pusher, "room");
+
+    assert.deepEqual(late.values, [joining]);
 });
 
 test("an observer throwing after a reset does not interrupt queued state delivery", t => {

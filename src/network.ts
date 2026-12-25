@@ -64,6 +64,25 @@ const logger = parent.Runtime ? parent : Pusher;
 const sentEventPrefix = 'Pusher :  : ["Event sent",';
 const receivedEventPrefix = 'Pusher :  : ["Event recd",';
 
+const sensitiveEvents = [
+    "pusher:signin_success",
+    "pusher_internal:subscription_succeeded",
+    "pusher_internal:member_added"
+];
+
+const redactReceivedEvent = (message: string): string => {
+    if (!sensitiveEvents.some(event => message.startsWith(`${receivedEventPrefix}{"event":"${event}",`)))
+        return message;
+
+    // Only edit the SDK's serialized diagnostic, leaving the dispatched event intact.
+    const frame = JSON.parse(message.slice(receivedEventPrefix.length, -1));
+    if (frame.event === "pusher:signin_success")
+        return `${receivedEventPrefix}${JSON.stringify({event: frame.event, data: {}})}]`;
+    delete frame.data?.presence?.hash;
+    delete frame.data?.user_info;
+    return `${receivedEventPrefix}${JSON.stringify(frame)}]`;
+};
+
 const redactIncomingLogs = (socket: Pusher): void => {
     const transport = socket.connection.connection?.transport;
     if (!transport) return;
@@ -73,10 +92,14 @@ const redactIncomingLogs = (socket: Pusher): void => {
         if (args[0] !== "message" || (!logger.log && !logger.logToConsole)) return dispatch();
         const frame = args[1].data;
         // A JSON string can also spell the event name with Unicode escapes.
-        if (typeof frame === "string" && !frame.includes("pusher:signin_success") && !frame.includes("\\u"))
+        if (
+            typeof frame === "string" &&
+            !sensitiveEvents.some(event => frame.includes(event)) &&
+            !frame.includes("\\u")
+        )
             return dispatch();
         // The SDK logs the decoded event before any connection or user callbacks run.
-        return withEventLog(receivedEventPrefix, {event: "pusher:signin_success", data: {}}, dispatch);
+        return withEventLog(redactReceivedEvent, dispatch);
     };
 };
 
@@ -87,11 +110,17 @@ const redactOutgoingLogs = (socket: Pusher): void => {
         const send = () => sendEvent.apply(socket, args);
         if (event !== "pusher:subscribe" && event !== "pusher:signin") return send();
         const redacted = {event, data: event === "pusher:subscribe" ? {channel: data.channel} : {}, channel};
-        return withEventLog(sentEventPrefix, redacted, send);
+        return withEventLog(
+            message =>
+                message.startsWith(`${sentEventPrefix}{"event":"${event}",`)
+                    ? `${sentEventPrefix}${JSON.stringify(redacted)}]`
+                    : message,
+            send
+        );
     };
 };
 
-const withEventLog = <T>(prefix: string, redacted: {event: string; data: object}, run: () => T): T => {
+const withEventLog = <T>(sanitize: (message: string) => string, run: () => T): T => {
     const {log} = logger;
     if (!log && !logger.logToConsole) return run();
 
@@ -104,8 +133,7 @@ const withEventLog = <T>(prefix: string, redacted: {event: string; data: object}
     };
     const redact = (message: string) => {
         logger.log = log;
-        const matches = message.startsWith(`${prefix}{"event":"${redacted.event}",`);
-        forward(matches ? `${prefix}${JSON.stringify(redacted)}]` : message);
+        forward(sanitize(message));
     };
     logger.log = redact;
     try {
