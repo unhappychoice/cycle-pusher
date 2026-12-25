@@ -87,7 +87,7 @@ channel and every other active channel already awaiting acknowledgement.
 Channels still awaiting authorization retain their retry. A successful
 acknowledgement restores the retry for that channel.
 
-If a channel times out after using its retry, the driver keeps the connection
+If an active channel times out after using its retry, the driver keeps the connection
 open and ignores any late acknowledgement for that attempt. This can happen
 on the channel's first reported timeout if another channel triggered the
 reconnect. To retry on a fresh connection, start listening to a new receive
@@ -121,6 +121,30 @@ To isolate a component, use `@cycle/isolate` with a string scope. The driver's
 `isolateSource(source, scope)` and `isolateSink(sink, scope)` hooks both apply
 the [same channel namespace](../README.md#isolation).
 
+### Leaving a channel before acknowledgement
+
+When the last receive listener leaves and no [outbound send](#sending-client-events)
+keeps the channel active, cleanup depends on whether Pusher has sent `pusher:subscribe`.
+
+- **During authorization**, the driver cancels the pending authorization and
+  removes the channel immediately. No subscribe frame has been sent, so the
+  channel does not count toward the reconnect limit.
+- **After sending the subscribe frame**, the driver marks the subscription as
+  cancelled but keeps it registered. If the 10-second deadline expires while
+  cancelled, the driver emits no `pusher:subscription_error` and keeps the socket
+  open. If an acknowledgement arrives while still cancelled, Pusher sends
+  `pusher:unsubscribe` and removes the channel, even after the deadline.
+
+Listening again while the request is still pending resumes it without sending
+another subscribe frame. The original deadline applies unless it expired while
+cancelled. In that case, the driver starts a new 10-second deadline on resumption.
+
+As soon as **32 cancelled channels** are awaiting acknowledgement on the same
+socket, the driver reconnects once to clear them, regardless of their deadlines.
+This interrupts other subscriptions on that socket until Pusher resubscribes.
+Resumed channels and channels removed after a late acknowledgement no longer
+count toward the limit.
+
 ## Sending client events
 
 Return a stream of `{channelName, eventName, data}` payloads on the driver's
@@ -133,11 +157,15 @@ The driver queues payloads until the connection and channel subscription are
 ready. Use a `client-` event name on an authorized private or presence channel
 with Client Events enabled.
 
-An accepted send keeps the channel subscribed after its last receive listener
-stops. Call `releaseOutboundChannel(channelName)` when leaving a room to clear
-that hold. The driver releases the subscription once no receive listeners or
-queued sends remain. On an isolated source, pass the same local channel name
-you use with `select`. A later accepted send can retain the channel again.
+An accepted send keeps the channel subscribed after its last listener stops.
+Call `releaseOutboundChannel(channelName)` when leaving a room to clear that hold.
+On an isolated source, pass the same local channel name you use with `select`.
+
+For example, if you queue an event while the channel is joining and then call
+`releaseOutboundChannel`, the driver still attempts the send when the subscription
+succeeds. It then unsubscribes if no receive or subscription state listeners
+and no queued sends remain. If you queue another event after release, that
+event renews the hold only if Pusher accepts the send.
 
 Sends to registered public channels are rejected before queueing and emit a
 `public-channel` error through `selectSendErrors(channelName)`.
