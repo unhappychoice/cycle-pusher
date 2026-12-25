@@ -340,13 +340,13 @@ and continues processing later payloads.
 
 ### Release outbound channels
 
-In the source build, queued sends keep the channel registered until they are
-processed. An accepted send keeps the subscription available after the last
-receive selector stops. Call
-`sources.pusher.releaseOutboundChannel(channelName)` when leaving a room.
-The channel unsubscribes once the last receive or subscription state listener stops and outbound
-retention has been released. Active selectors continue receiving events, and
-a later accepted send on a still-registered channel renews outbound retention.
+In the source build, an accepted send keeps the channel subscribed after the
+last listener stops. Call `sources.pusher.releaseOutboundChannel(channelName)`
+when leaving a room to clear that hold. Events already in the queue can still
+be sent, but they no longer keep the channel subscribed after sending.
+The driver unsubscribes once the queue is empty and the last receive and
+subscription state listeners have stopped, unless a send submitted after
+release renews the hold.
 On an isolated source, pass the same local channel name you use with `select`.
 
 ### Presence channels

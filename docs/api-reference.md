@@ -133,11 +133,15 @@ The driver queues payloads until the connection and channel subscription are
 ready. Use a `client-` event name on an authorized private or presence channel
 with Client Events enabled.
 
-An accepted send keeps the channel subscribed after its last receive listener
-stops. Call `releaseOutboundChannel(channelName)` when leaving a room to clear
-that hold. The driver releases the subscription once no receive listeners or
-queued sends remain. On an isolated source, pass the same local channel name
-you use with `select`. A later accepted send can retain the channel again.
+An accepted send keeps the channel subscribed after its last listener stops.
+Call `releaseOutboundChannel(channelName)` when leaving a room to clear that hold.
+On an isolated source, pass the same local channel name you use with `select`.
+
+For example, if you queue an event while the channel is joining and then call
+`releaseOutboundChannel`, the driver still attempts the send when the subscription
+succeeds. It then unsubscribes if no receive or subscription state listeners
+and no queued sends remain. If you queue another event after release, that
+event renews the hold only if Pusher accepts the send.
 
 Sends to registered public channels are rejected before queueing and emit a
 `public-channel` error through `selectSendErrors(channelName)`.
