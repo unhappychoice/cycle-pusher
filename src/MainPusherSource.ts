@@ -925,7 +925,7 @@ export class MainPusherSource implements PusherSource {
                 // Acknowledgements identify only the channel, so an explicit retry needs a fresh socket.
                 this.pusher.disconnect();
                 if (!this.disposed) this.pusher.connect();
-            } else {
+            } else if (!receiver.channel.subscriptionPending || receiver.channel.subscriptionCancelled) {
                 this.pusher.subscribe(channelName);
             }
             return true;
