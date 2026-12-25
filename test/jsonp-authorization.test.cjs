@@ -36,6 +36,29 @@ before(t => {
     ({makePusherDriver} = require("../dist"));
 });
 
+for (const flow of ["channel authorization", "sign-in"]) {
+    test(`disposal while resolving JSONP ${flow} parameters prevents script creation`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        const paramsProvider = t.mock.fn(() => {
+            source.dispose();
+            return {};
+        });
+        const {source} = flow === "sign-in" ? signinClient(t, {paramsProvider}) : connect(t, false, {paramsProvider});
+        const create = t.mock.method(document, "createElement");
+        const {config} = Pusher.instances.at(-1);
+        const callback = t.mock.fn();
+
+        if (flow === "sign-in") config.userAuthenticator({socketId}, callback);
+        else config.channelAuthorizer({channelName: channel, socketId}, callback);
+        t.mock.timers.tick(10_000);
+
+        assert.equal(paramsProvider.mock.callCount(), 1);
+        assert.equal(create.mock.callCount(), 0);
+        assert.deepEqual(Object.keys(window.Pusher.auth_callbacks), []);
+        assert.equal(callback.mock.callCount(), 0);
+    });
+}
+
 for (const option of ["params", "paramsProvider"]) {
     for (const key of ["socket_id", "channel_name", "callback"]) {
         test(`browser JSONP rejects reserved ${option} key ${key} before inserting a script`, t => {

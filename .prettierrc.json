@@ -6,6 +6,13 @@
   "arrowParens": "avoid",
   "overrides": [
     {
+      "files": ".github/workflows/*.{yml,yaml}",
+      "options": {
+        "tabWidth": 2,
+        "singleQuote": true
+      }
+    },
+    {
       "files": "*.json",
       "options": {
         "tabWidth": 2
