@@ -355,6 +355,26 @@ test("exposes sender IDs from scoped presence events alongside payload-only sele
     assert.equal(channels.has("presence-room1.chat"), false);
 });
 
+test("a shared metadata stream delivers the sender after an earlier observer throws", t => {
+    const {source, channels} = makeSource();
+    const events$ = source.selectWithMetadata("presence-chat", "client-typing");
+    const failure = new Error("Metadata listener failed");
+    const report = t.mock.method(console, "error", () => {});
+    const first = events$.subscribe({next: () => { throw failure; }});
+    const second = observe(events$);
+    t.after(() => {
+        first.unsubscribe();
+        second.subscription.unsubscribe();
+    });
+
+    channels.get("presence-chat").emit("client-typing", false, {user_id: 0});
+
+    assert.deepEqual(second.values, [{data: false, metadata: {user_id: "0"}}]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", failure]
+    ]);
+});
+
 test("dispatches raw data and creates only the delivered metadata pair per event", t => {
     const {source, channels} = makeSource();
     const events = observe(source.selectWithMetadata("private-room", "client-update"));

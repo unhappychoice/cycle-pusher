@@ -103,6 +103,27 @@ test("disposal empties the retained source's SDK channel registry", async t => {
     assert.deepEqual(pusher.allChannels(), []);
 });
 
+test("a throwing error handler does not interrupt other member selectors", t => {
+    const pusher = createPusher();
+    const source = new MainPusherSource(pusher);
+    const failure = new Error("Member snapshot failed");
+    const handlerFailure = new Error("Error handler failed");
+    const report = t.mock.method(console, "error", () => {});
+    const errors = [];
+    source.selectMemberAdded("presence-room").addListener({ error: () => { throw handlerFailure; } });
+    source.selectMemberAdded("presence-room").addListener({ error: error => errors.push(error) });
+
+    pusher.channel("presence-room").emit("pusher:member_added", {
+        id: "bob",
+        get info() { throw failure; }
+    });
+
+    assert.deepEqual(errors, [failure]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", handlerFailure]
+    ]);
+});
+
 test("the presence roster updates after an earlier member-added selector throws", t => {
     const pusher = createPusher();
     const source = new MainPusherSource(pusher);
@@ -184,6 +205,40 @@ test("ordinary event selectors receive the payload in registration order after a
 
     assert.deepEqual(deliveries, [["first", payload], ["second", payload]]);
     assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", failure]
+    ]);
+});
+
+test("a throwing observer does not interrupt delivery on a shared event stream", t => {
+    const pusher = createPusher();
+    const source = new MainPusherSource(pusher);
+    const messages$ = source.select("room", "message");
+    const failure = new Error("Message listener failed");
+    const report = t.mock.method(console, "error", () => {});
+    const deliveries = [];
+    const first = messages$.subscribe({
+        next: data => {
+            deliveries.push(["first", data]);
+            throw failure;
+        }
+    });
+    const second = messages$.subscribe({ next: data => deliveries.push(["second", data]) });
+    t.after(() => {
+        first.unsubscribe();
+        second.unsubscribe();
+    });
+
+    const channel = pusher.channel("room");
+    assert.equal(channel.callbacks.size, 1);
+    channel.emit("message", "hello");
+    channel.emit("message", "again");
+
+    assert.deepEqual(deliveries, [
+        ["first", "hello"], ["second", "hello"],
+        ["first", "again"], ["second", "again"]
+    ]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", failure],
         ["Pusher receive selector threw", failure]
     ]);
 });

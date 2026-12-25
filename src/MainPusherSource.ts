@@ -2,7 +2,6 @@ import Pusher, {Channel, PresenceChannel} from "pusher-js";
 import {InternalProducer, Listener, MemoryStream, Stream, Subscription} from "xstream";
 import {AbandonedSubscriptions, SUBSCRIPTION_ERROR} from "./abandonedSubscriptions";
 import type {ChannelAuthorization} from "./authorization";
-import {ChannelResetStream, ConnectionStateStream} from "./connectionStreams";
 import {
     ConnectionState,
     EventWithMetadata,
@@ -15,6 +14,7 @@ import {
 } from "./interfaces";
 import {isolatePusherSink, isolatePusherSource, registerSendErrorReplayGuard} from "./isolation";
 import {ListenerCollection} from "./listenerCollection";
+import {ConnectionStateStream, IsolatedStream, receiveStream} from "./listenerStreams";
 import {
     isMember,
     isMemberEvent,
@@ -61,7 +61,7 @@ export class MainPusherSource implements PusherSource {
         memberStreams: new Map(),
         outboundChannels: new Set()
     };
-    private readonly channelResets$ = new ChannelResetStream({
+    private readonly channelResets$ = new IsolatedStream<void>({
         _start: listener => {
             if (this.disposed) listener._c();
         },
@@ -202,9 +202,9 @@ export class MainPusherSource implements PusherSource {
         this.requireChannelName(channelName);
         const events$ = this.selectEvents(channelName, [eventName]);
         const snapshot = this.eventSnapshotter(channelName, eventName);
-        if (!snapshot) return events$;
+        if (!snapshot) return receiveStream(events$);
         const valid$ = isMemberEvent(eventName) ? events$.filter(isMember) : events$;
-        return valid$.map(snapshot);
+        return receiveStream(valid$.map(snapshot));
     }
 
     public selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata> {
@@ -213,7 +213,9 @@ export class MainPusherSource implements PusherSource {
         // Pusher looks up event-specific callbacks after global callbacks have run.
         // Keep authorization errors on one dispatch path, including reentrant listeners.
         if (eventName === SUBSCRIPTION_ERROR || channelName.startsWith("private-encrypted-")) {
-            return this.selectEvents(channelName, [eventName]).map(data => this.metadataEvent(data));
+            return receiveStream(
+                this.selectEvents(channelName, [eventName]).map(data => this.metadataEvent(data))
+            );
         }
 
         const snapshot = this.eventSnapshotter(channelName, eventName);
@@ -233,11 +235,13 @@ export class MainPusherSource implements PusherSource {
                 return () => channel.unbind(eventName, callback);
             });
         });
-        if (!snapshot) return events$;
-        return events$.map(event => {
-            event.data = snapshot(event.data);
-            return event;
-        });
+        if (!snapshot) return receiveStream(events$);
+        return receiveStream(
+            events$.map(event => {
+                event.data = snapshot(event.data);
+                return event;
+            })
+        );
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
@@ -1011,7 +1015,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     private hasErrorListener<T>(listeners?: EventListeners<T>): boolean {
-        // xstream defers producer teardown, and metadata selectors also have a downstream map.
+        // xstream defers producer teardown, so check for live downstream observers.
         return (listeners?.snapshot() ?? []).some(
             listener => listener instanceof Stream && !listener._hasNoSinks(listener, [])
         );

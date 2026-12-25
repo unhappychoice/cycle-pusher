@@ -13,15 +13,22 @@ export class ConnectionStateStream extends StateStream<ConnectionState> {
     }
 }
 
-export class ChannelResetStream extends Stream<void> {
-    private readonly dispatch = new ListenerDispatch<void>();
+export class IsolatedStream<T> extends Stream<T> {
+    private readonly dispatch = new ListenerDispatch<T>();
 
-    public override _n(): void {
+    constructor(
+        producer: InternalProducer<T>,
+        private readonly onError?: (error: unknown) => void
+    ) {
+        super(producer);
+    }
+
+    public override _n(value: T): void {
         this.dispatch.send(this._ils, this._d && this._dl, listener => {
             try {
-                listener._n(undefined);
-            } catch {
-                // Keep reset observer failures out of Pusher's connection dispatch.
+                listener._n(value);
+            } catch (error) {
+                this.onError?.(error);
             }
         });
     }
@@ -34,6 +41,11 @@ export class ChannelResetStream extends Stream<void> {
         this.dispatch.invalidate();
         super._x();
     }
+}
+
+export function receiveStream<T>(stream: Stream<T>): Stream<T> {
+    // Reuse the fresh selector's final producer so isolation adds no subscription or deferred stop.
+    return new IsolatedStream(stream._prod, error => console.error("Pusher receive selector threw", error));
 }
 
 class ListenerDispatch<T> {

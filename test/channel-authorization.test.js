@@ -189,6 +189,25 @@ test('an existing error listener receives the original failure before a retry fr
     assert.deepEqual(retried, ['Denied 3']);
 });
 
+test('shared metadata observers receive authorization retries after an earlier observer throws', t => {
+    const { source } = failingAuthorization(t);
+    const errors$ = source.selectWithMetadata('private-room', 'pusher:subscription_error');
+    const failure = new Error('Metadata listener failed');
+    const report = t.mock.method(console, 'error', () => {});
+    const received = [];
+    errors$.addListener({ next: ({ data }) => {
+        if (data.error === 'Denied 2') throw failure;
+    } });
+    errors$.addListener({ next: ({ data }) => received.push(data.error) });
+
+    source.select('private-room', 'message').addListener({ next: assert.fail });
+
+    assert.deepEqual(received, ['Denied 2']);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ['Pusher receive selector threw', failure]
+    ]);
+});
+
 test('a synchronous retry from a metadata listener preserves failure order for payload listeners', t => {
     const { source, attempts } = failingAuthorization(t);
     const channel = 'private-room';
