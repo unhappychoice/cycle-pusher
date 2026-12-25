@@ -754,3 +754,75 @@ test("a rejected send queued after release does not renew retention", async t =>
     ]);
     assert.equal(socket.channel(channel.name), undefined);
 });
+
+function recordSerializedFrames(t, socket) {
+    const frames = [];
+    t.mock.method(socket, "send_event", (...args) => {
+        frames.push(JSON.parse(JSON.stringify(args)));
+        return true;
+    });
+    return frames;
+}
+
+for (const delivery of ["immediate", "queued"]) {
+    test(`release during ${delivery} serialization unsubscribes after the client event`, async t => {
+        const {sink, source, subscription, channel} = setupDriver(t.mock);
+        t.after(() => source.dispose());
+        const socket = Pusher.instances.at(-1);
+        socket.config.channelAuthorizer = (_, callback) => callback(null, {auth: "test"});
+        sink.shamefullySendNext(valid);
+        subscription.unsubscribe();
+        await delay(0);
+        assert.equal(socket.channel(channel.name), channel);
+
+        const frames = recordSerializedFrames(t, socket);
+        if (delivery === "queued") {
+            channel.subscribed = false;
+            channel.subscriptionPending = true;
+        }
+        const data = {toJSON() {
+            source.releaseOutboundChannel(channel.name);
+            return valid.data;
+        }};
+        sink.shamefullySendNext({...valid, data});
+        if (delivery === "queued") {
+            assert.deepEqual(frames, []);
+            channel.handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+        }
+
+        assert.deepEqual(frames, [
+            [valid.eventName, valid.data, channel.name],
+            ["pusher:unsubscribe", {channel: channel.name}]
+        ]);
+        assert.equal(socket.channel(channel.name), undefined);
+        assert.equal(source.channelState.outboundChannels.has(channel.name), false);
+
+        const next = source.select(channel.name, valid.eventName).subscribe({});
+        socket.channel(channel.name).handleEvent({event: "pusher_internal:subscription_succeeded", data: {}});
+        next.unsubscribe();
+        await delay(0);
+        assert.equal(socket.channel(channel.name), undefined);
+    });
+}
+
+test("a send made after release during serialization renews retention", async t => {
+    const {sink, source, subscription, channel} = setupDriver(t.mock);
+    t.after(() => source.dispose());
+    const socket = Pusher.instances.at(-1);
+    const frames = recordSerializedFrames(t, socket);
+    const data = {toJSON() {
+        source.releaseOutboundChannel(channel.name);
+        sink.shamefullySendNext(valid);
+        return {};
+    }};
+    sink.shamefullySendNext({...valid, data});
+    assert.equal(source.channelState.outboundChannels.has(channel.name), false);
+    subscription.unsubscribe();
+    await delay(0);
+    assert.deepEqual(frames, [
+        [valid.eventName, {}, channel.name],
+        [valid.eventName, valid.data, channel.name]
+    ]);
+    assert.equal(source.channelState.outboundChannels.has(channel.name), true);
+    assert.equal(socket.channel(channel.name), channel);
+});
