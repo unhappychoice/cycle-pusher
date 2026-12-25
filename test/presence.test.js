@@ -469,18 +469,19 @@ test("a presence selector replays its latest roster to a later listener", () => 
             channel: () => channel,
         });
         const members$ = source.selectMembers("presence-room");
-        const resets = observe(source.selectChannelResets());
+        const rostersAtReset = [];
         const subscription = observe(source.selectSubscriptionState("presence-room"));
         const first = [];
         const second = [];
 
         members$.addListener({next: roster => first.push(roster)});
+        source.selectChannelResets().addListener({next: () => rostersAtReset.push(first.at(-1))});
         assert.deepEqual(first, [[alice]]);
 
         const transport = connection.connection;
         connection.connection = null;
         transport.emit("closed");
-        assert.deepEqual(resets.values, [undefined]);
+        assert.deepEqual(rostersAtReset, [[alice]]);
         assert.deepEqual(subscription.values, [{status: "ready"}, {status: "joining"}]);
         assert.deepEqual(first, [[alice]]);
         const independent = observe(source.selectMembers("presence-room"));
@@ -501,6 +502,7 @@ test("a presence selector replays its latest roster to a later listener", () => 
         connection.state = state;
         connection.emit("state_change", {previous: "connected", current: state});
         connection.emit(state);
+        assert.deepEqual(rostersAtReset, [[alice], []]);
         assert.deepEqual(states, ["connected", state]);
         assert.deepEqual(rosterAtTransition, [[alice], []]);
         assert.deepEqual(first, [[alice], []]);

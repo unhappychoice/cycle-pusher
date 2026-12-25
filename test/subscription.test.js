@@ -495,6 +495,42 @@ test("queues sends during reconnect after authorization failed on the closed tra
     assert.equal(errors.length, 1);
 });
 
+for (const event of ["closed", "connecting", "disconnected"]) {
+    test(`${event} cancels both deadlines and invalidates readiness before notifying reset observers`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            channelAuthorization: {customHandler: (_, callback) => callback(null, {auth: "test"})},
+        })(Stream.never());
+        t.after(() => source.dispose());
+        const {connection} = Pusher.instances.at(-1);
+        const transport = completeHandshake(t, connection, "123.456");
+        const states = [];
+        source.selectSubscriptionState("chat").addListener({next: state => states.push(state.status)});
+        transport.emit("message", {channel: "chat", event: "pusher_internal:subscription_succeeded", data: {}});
+        assert.equal(states.at(-1), "ready");
+
+        const scheduled = t.mock.method(globalThis, "setTimeout");
+        const cancelled = t.mock.method(globalThis, "clearTimeout");
+        source.select("private-pending", "message").addListener({});
+        source.send({channelName: "private-pending", eventName: "client-message", data: "queued"});
+        const deadlines = [10_000, 20_000].map(ms =>
+            scheduled.mock.calls.findLast(call => call.arguments[1] === ms).result
+        );
+        const isCancelled = timer => cancelled.mock.calls.some(call => call.arguments[0] === timer);
+        assert.deepEqual(deadlines.map(isCancelled), [false, false]);
+        const resets = [];
+        source.selectChannelResets().addListener({
+            next: () => resets.push({status: states.at(-1), cancelled: deadlines.map(isCancelled)}),
+        });
+
+        if (event === "closed") transport.emit(event);
+        else connection.updateState(event);
+        assert.deepEqual(resets, [{status: "joining", cancelled: [true, true]}]);
+    });
+}
+
 test("transport closure cancels the pending acknowledgement deadline before reconnecting", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
