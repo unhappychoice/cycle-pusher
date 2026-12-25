@@ -1456,6 +1456,9 @@ for (const destination of ["custom logger", "console"]) {
         const frame = {event: "pusher:signin_success", data: {user_data: '{"name":"signin-profile-marker"'}};
         webSocket.onmessage({data: JSON.stringify(frame).slice(0, -1)});
         receive(frame);
+        for (const profile of [["signin-profile-marker"], "signin-profile-marker"]) {
+            receive({event: frame.event, data: {user_data: JSON.stringify(profile)}});
+        }
         receive({channel: "chat", event: "notice", data: "after"});
 
         assert.deepEqual(messages, ["after"]);
@@ -1464,6 +1467,9 @@ for (const destination of ["custom logger", "console"]) {
         const errors = destination === "console" ? output(error) : logs;
         assert.ok(warnings.some(message => message.includes("MessageParseError")));
         assert.ok(errors.some(message => message.includes("Failed parsing user data after signin")));
+        const missingId = "user_data doesn't contain an id";
+        assert.equal(errors.filter(message => message.includes(missingId)).length, 2);
+        assert.ok(output(consoleLog).every(message => !message.includes(missingId)));
         assert.doesNotMatch([...logs, ...output(consoleLog), ...output(warn), ...output(error)].join("\n"),
             /signin-profile-marker/);
     });

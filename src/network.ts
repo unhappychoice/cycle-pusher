@@ -65,7 +65,10 @@ const sentEventPrefix = 'Pusher :  : ["Event sent",';
 const receivedEventPrefix = 'Pusher :  : ["Event recd",';
 
 const parseErrorPrefix = 'Pusher :  : [{"type":"MessageParseError"';
-const userDataErrorPrefix = 'Pusher :  : ["Failed parsing user data after signin: ';
+const userDataErrorPrefixes = [
+    'Pusher :  : ["Failed parsing user data after signin: ',
+    `Pusher :  : ["user_data doesn't contain an id. user_data: `
+];
 
 const isSigninFrame = (frame: string): boolean =>
     frame.includes("pusher:signin_success") ||
@@ -104,10 +107,10 @@ const withEventLog = <T>(prefix: string, redacted: {event: string; data: object}
     const {log} = logger;
     if (!log && !logger.logToConsole) return run();
 
-    const forward = (message: string) => {
+    const forward = (message: string, level: "log" | "warn" | "error" = "log") => {
         if (log) return log.call(logger, message);
-        if (message.startsWith(parseErrorPrefix) && console.warn) return console.warn(message);
-        if (message.startsWith(userDataErrorPrefix) && console.error) return console.error(message);
+        if (level === "error" && console.error) return console.error(message);
+        if (level !== "log" && console.warn) return console.warn(message);
         return console.log(message);
     };
     const redact = (message: string) => {
@@ -120,9 +123,9 @@ const withEventLog = <T>(prefix: string, redacted: {event: string; data: object}
             if (incoming && logger.log === log) logger.log = redact;
             return;
         }
-        if (incoming && message.startsWith(parseErrorPrefix)) return forward(`${parseErrorPrefix}}]`);
-        if (incoming && message.startsWith(userDataErrorPrefix))
-            return forward(`${userDataErrorPrefix}[redacted]"]`);
+        if (incoming && message.startsWith(parseErrorPrefix)) return forward(`${parseErrorPrefix}}]`, "warn");
+        const errorPrefix = incoming && userDataErrorPrefixes.find(value => message.startsWith(value));
+        if (errorPrefix) return forward(`${errorPrefix}[redacted]"]`, "error");
         forward(message);
     };
     logger.log = redact;
