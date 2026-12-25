@@ -5,9 +5,22 @@ For npm `2.0.9`, see the [published package notes](../README.md#usage-with-npm-2
 
 ## A private or presence channel fails to subscribe
 
-Listen to `sources.pusher.select(channelName, "pusher:subscription_error")` to
-inspect authorization failures. Check the `channelAuthorization` settings and
-make sure the endpoint authorizes the actual channel name. If the component is
+If the subscription has already failed, keep the existing listener active and
+inspect the [subscription state](./api-reference.md#subscription-state) first.
+Listening to a new `pusher:subscription_error` selector can retry authorization
+before you see the original failure. A state listener receives the current
+`failed` snapshot without retrying.
+
+```typescript
+sources.pusher.selectSubscriptionState(channelName).addListener({
+    next: state => {
+        if (state.status === "failed") console.error(state.cause);
+    }
+});
+```
+
+Check the `channelAuthorization` settings and make sure the endpoint
+authorizes the actual channel name. If the component is
 isolated, that name includes its scope. For example, `private-chat` in scope
 `room` is authorized as `private-room.chat`.
 
@@ -38,10 +51,7 @@ authorization runs.
 
 To catch the automatic failure as it happens, call
 `sources.pusher.select(channelName, "pusher:subscription_error").addListener({ next: handleError })`
-before Pusher connects. If the failure has already occurred, keep the message
-listener active and listen to `sources.pusher.selectSubscriptionState(channelName)`
-before starting another event selector. A snapshot with `status: "failed"`
-gives you the original error in `cause` without retrying authorization.
+before Pusher connects.
 
 After inspecting the error and fixing the authorization problem, call
 `sources.pusher.select(channelName, messageEventName)` to create a fresh message
