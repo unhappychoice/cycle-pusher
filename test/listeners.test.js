@@ -458,6 +458,46 @@ test("channel creation errors reach the listener only when it starts", t => {
     assert.equal(pusher.channel("#room"), undefined);
 });
 
+test("selectors share a presence subscription during authorization and acknowledgement", t => {
+    const authorize = t.mock.fn();
+    const pusher = new OfflinePusher("test", {
+        cluster: "mt1",
+        channelAuthorization: {customHandler: authorize}
+    });
+    const source = new MainPusherSource(pusher);
+    t.after(() => source.dispose());
+    pusher.changeState("connected");
+    const subscribe = t.mock.method(pusher, "subscribe");
+    const room = "presence-room";
+    const startSelectors = () => ({
+        payloads: listen(source.select(room, "client-message")).values,
+        events: listen(source.selectWithMetadata(room, "client-message")).values,
+        rosters: listen(source.selectMembers(room)).values
+    });
+
+    const first = listen(source.select(room, "client-message"));
+    const authorizing = startSelectors();
+    assert.equal(subscribe.mock.callCount(), 1);
+    assert.equal(pusher.sent.length, 0);
+    authorize.mock.calls[0].arguments[1](null, {auth: "test", channel_data: JSON.stringify({user_id: "ada"})});
+    assert.equal(pusher.sent.length, 1);
+    const awaitingAck = startSelectors();
+    assert.equal(subscribe.mock.callCount(), 1);
+
+    const channel = pusher.channel(room);
+    channel.handleEvent({
+        event: "pusher_internal:subscription_succeeded",
+        data: {presence: {hash: {ada: "Ada"}, count: 1}}
+    });
+    channel.handleEvent({event: "client-message", data: "Hello", user_id: "ada"});
+    assert.deepEqual(first.values, ["Hello"]);
+    [authorizing, awaitingAck].forEach(({payloads, events, rosters}) => {
+        assert.deepEqual(payloads, ["Hello"]);
+        assert.deepEqual(events, [{data: "Hello", metadata: {user_id: "ada"}}]);
+        assert.deepEqual(rosters, [[{id: "ada", info: "Ada"}]]);
+    });
+});
+
 test("a new selector retries after authorization throws synchronously", () => {
     const failure = new Error("Authorization failed");
     let attempts = 0;
