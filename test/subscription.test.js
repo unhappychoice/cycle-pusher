@@ -906,6 +906,59 @@ test("expired presence subscriptions suppress membership changes until a fresh s
     assert.deepEqual(changes, [[bob], [bob], [bob], [bob], [event], [event]]);
 });
 
+test("expired encrypted subscriptions ignore key refreshes until a fresh subscription succeeds", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const nacl = require("tweetnacl");
+    const channel = "private-encrypted-room";
+    const initialKey = Buffer.alloc(32);
+    const replacementKey = Buffer.alloc(32, 1);
+    let key = initialKey;
+    const authorize = t.mock.fn((_, callback) => callback(null, {auth: "test", shared_secret: key.toString("base64")}));
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        nacl,
+        channelAuthorization: {customHandler: authorize},
+    })(Stream.never());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const {connection} = pusher;
+    t.mock.method(pusher, "connect", () => connection.updateState("connecting"));
+    completeHandshake(t, connection, "123.456");
+
+    const states = [];
+    const messages = [];
+    const errors = t.mock.fn();
+    source.selectSubscriptionState(channel).addListener({next: ({status}) => states.push(status)});
+    source.select(channel, "pusher:subscription_error").addListener({next: errors});
+    source.select(channel, "message").addListener({next: message => messages.push(message)});
+    t.mock.timers.tick(10_000);
+    const retry = completeHandshake(t, connection, "789.012");
+    t.mock.timers.tick(10_000);
+    assert.equal(states.at(-1), "failed");
+    const expiredStates = [...states];
+
+    const acknowledgement = {channel, event: "pusher_internal:subscription_succeeded", data: {}};
+    retry.emit("message", acknowledgement);
+    key = replacementKey;
+    emitEncryptedMessage(retry, nacl, channel, replacementKey, "late");
+    t.mock.timers.tick(10_000);
+    assert.equal(authorize.mock.callCount(), 2);
+    assert.deepEqual(states, expiredStates);
+    assert.equal(errors.mock.callCount(), 2);
+    assert.deepEqual(messages, []);
+
+    key = initialKey;
+    source.select(channel, "another-event").addListener({});
+    const fresh = completeHandshake(t, connection, "345.678");
+    fresh.emit("message", acknowledgement);
+    key = replacementKey;
+    emitEncryptedMessage(fresh, nacl, channel, replacementKey, "fresh");
+    assert.equal(authorize.mock.callCount(), 4);
+    assert.equal(states.at(-1), "ready");
+    assert.deepEqual(messages, ["fresh"]);
+});
+
 for (const order of ["before", "after"]) {
     test(`cleans up an expired retry acknowledged ${order} listener removal`, (t) => {
         mockTeardownTimers(t);
