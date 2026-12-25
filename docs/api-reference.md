@@ -87,7 +87,7 @@ channel and every other active channel already awaiting acknowledgement.
 Channels still awaiting authorization retain their retry. A successful
 acknowledgement restores the retry for that channel.
 
-If a channel times out after using its retry, the driver keeps the connection
+If an active channel times out after using its retry, the driver keeps the connection
 open and ignores any late acknowledgement for that attempt. This can happen
 on the channel's first reported timeout if another channel triggered the
 reconnect. To retry on a fresh connection, start listening to a new receive
@@ -120,6 +120,30 @@ only while the status is `ready`. An empty roster while `ready` is synchronized.
 To isolate a component, use `@cycle/isolate` with a string scope. The driver's
 `isolateSource(source, scope)` and `isolateSink(sink, scope)` hooks both apply
 the [same channel namespace](../README.md#isolation).
+
+### Leaving a channel before acknowledgement
+
+When the last receive listener leaves and no [outbound send](#sending-client-events)
+keeps the channel active, cleanup depends on whether Pusher has sent `pusher:subscribe`.
+
+- **During authorization**, the driver cancels the pending authorization and
+  removes the channel immediately. No subscribe frame has been sent, so the
+  channel does not count toward the reconnect limit.
+- **After sending the subscribe frame**, the driver marks the subscription as
+  cancelled but keeps it registered. If the 10-second deadline expires while
+  cancelled, the driver emits no `pusher:subscription_error` and keeps the socket
+  open. If an acknowledgement arrives while still cancelled, Pusher sends
+  `pusher:unsubscribe` and removes the channel, even after the deadline.
+
+Listening again while the request is still pending resumes it without sending
+another subscribe frame. The original deadline applies unless it expired while
+cancelled. In that case, the driver starts a new 10-second deadline on resumption.
+
+As soon as **32 cancelled channels** are awaiting acknowledgement on the same
+socket, the driver reconnects once to clear them, regardless of their deadlines.
+This interrupts other subscriptions on that socket until Pusher resubscribes.
+Resumed channels and channels removed after a late acknowledgement no longer
+count toward the limit.
 
 ## Sending client events
 

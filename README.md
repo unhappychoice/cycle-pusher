@@ -406,9 +406,10 @@ Calling `select` alone only creates the stream. See the
 [authorization troubleshooting and retry steps](./docs/troubleshooting.md#a-private-or-presence-channel-fails-to-subscribe).
 
 Once Pusher sends the subscription request, the server has 10 seconds to
-acknowledge it. Each acknowledgement timeout emits `pusher:subscription_error`
-with type `SubscriptionError`. If the channel still has an automatic retry
-available, the driver reconnects and Pusher resubscribes to registered channels.
+acknowledge it. If the subscription is still active when the deadline expires,
+the driver emits `pusher:subscription_error` with type `SubscriptionError`.
+If the channel still has an automatic retry available, the driver reconnects
+and Pusher resubscribes to registered channels.
 This uses the one automatic retry for **every active channel already waiting
 for acknowledgement**. Channels still awaiting authorization keep their retry.
 
@@ -419,6 +420,10 @@ reported timeout. To retry, start listening to a new
 [receive selector](./docs/api-reference.md#receiving-events) for B. This opens
 a fresh connection. A successful acknowledgement restores the channel's
 automatic retry.
+
+If the subscription is [still cancelled at the deadline](./docs/api-reference.md#leaving-a-channel-before-acknowledgement),
+the timeout itself emits no error and leaves the socket open. The driver
+reconnects the shared socket if 32 cancelled channels are awaiting acknowledgement.
 
 ### Sender IDs on presence client events
 
