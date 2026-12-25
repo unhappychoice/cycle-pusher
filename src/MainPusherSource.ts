@@ -207,37 +207,29 @@ export class MainPusherSource implements PusherSource {
     public selectWithMetadata(channelName: string, eventName: string): Stream<EventWithMetadata> {
         if (this.disposed) return Stream.empty();
         this.requireChannelName(channelName);
-        if (channelName.startsWith("private-encrypted-")) {
-            // Pusher's event-specific callbacks omit falsy decrypted data.
+        // Pusher looks up event-specific callbacks after global callbacks have run.
+        // Keep authorization errors on one dispatch path, including reentrant listeners.
+        if (eventName === SUBSCRIPTION_ERROR || channelName.startsWith("private-encrypted-")) {
             return this.selectEvents(channelName, [eventName]).map(data => this.metadataEvent(data));
         }
 
         const snapshot = this.eventSnapshotter(channelName, eventName);
-        const events$ = this.listenToChannel<EventWithMetadata>(
-            channelName,
-            (receiver, listener) => {
-                const {channel, metadataEvents} = receiver;
-                return this.addListener(metadataEvents, eventName, listener, listeners => {
-                    const callback = (data: any, metadata?: {user_id?: string | number}) => {
-                        if (
-                            isMemberEvent(eventName) &&
-                            (this.acknowledgements.isExpired(channel) || !isMember(data))
-                        )
-                            return;
-                        const userId = metadata?.user_id;
-                        this.dispatchMetadata(
-                            listeners,
-                            data,
-                            userId === undefined ? undefined : String(userId)
-                        );
-                    };
-                    channel.bind(eventName, callback);
-                    return () => channel.unbind(eventName, callback);
-                });
-            },
-            true,
-            eventName === SUBSCRIPTION_ERROR ? data => this.metadataEvent(data) : undefined
-        );
+        const events$ = this.listenToChannel<EventWithMetadata>(channelName, (receiver, listener) => {
+            const {channel, metadataEvents} = receiver;
+            return this.addListener(metadataEvents, eventName, listener, listeners => {
+                const callback = (data: any, metadata?: {user_id?: string | number}) => {
+                    if (
+                        isMemberEvent(eventName) &&
+                        (this.acknowledgements.isExpired(channel) || !isMember(data))
+                    )
+                        return;
+                    const userId = metadata?.user_id;
+                    this.dispatchMetadata(listeners, data, userId === undefined ? undefined : String(userId));
+                };
+                channel.bind(eventName, callback);
+                return () => channel.unbind(eventName, callback);
+            });
+        });
         if (!snapshot) return events$;
         return events$.map(event => {
             event.data = snapshot(event.data);
@@ -603,10 +595,28 @@ export class MainPusherSource implements PusherSource {
         }
     }
 
-    private failSubscription(channelName: string, cause: unknown): void {
-        this.failQueuedSubscription(channelName, cause, () =>
-            this.updateSubscriptionState(channelName, {status: "failed", cause})
-        );
+    private failSubscription(channelName: string, cause: unknown, receiver?: ChannelReceivers): void {
+        this.failQueuedSubscription(channelName, cause, () => {
+            const notifyFailed = this.commitSubscriptionState(channelName, {status: "failed", cause});
+            const listeners = receiver?.events.get(SUBSCRIPTION_ERROR);
+            if (!receiver || !listeners) return notifyFailed?.();
+            const snapshot = listeners.snapshot();
+            this.enqueueAuthorizationFailure(receiver, () => {
+                this.dispatch(listeners, cause, undefined, snapshot);
+                notifyFailed?.();
+            });
+        });
+    }
+
+    private enqueueAuthorizationFailure(receiver: ChannelReceivers, notify: () => void): void {
+        const queue = receiver.authorizationFailures;
+        if (queue.push(notify) > 1) return;
+        try {
+            // A listener can synchronously append another failure while this one is being delivered.
+            for (const publish of queue) publish();
+        } finally {
+            queue.length = 0;
+        }
     }
 
     private failQueuedSubscription(channelName: string, cause: unknown, notify?: () => void): void {
@@ -645,8 +655,6 @@ export class MainPusherSource implements PusherSource {
         try {
             const listeners = receiver?.events.get(SUBSCRIPTION_ERROR);
             if (listeners) this.dispatch(listeners, error);
-            const metadataListeners = receiver?.metadataEvents.get(SUBSCRIPTION_ERROR);
-            if (metadataListeners) this.dispatchMetadata(metadataListeners, error);
         } finally {
             if (reconnect && !this.disposed) this.pusher.connect();
         }
@@ -810,7 +818,7 @@ export class MainPusherSource implements PusherSource {
                 return () => remove.forEach(detach => detach());
             },
             subscribeOnStart,
-            eventNames.indexOf(SUBSCRIPTION_ERROR) !== -1 ? data => data : undefined
+            eventNames.indexOf(SUBSCRIPTION_ERROR) !== -1
         );
     }
 
@@ -818,7 +826,7 @@ export class MainPusherSource implements PusherSource {
         channelName: string,
         attach: (receiver: ChannelReceivers, listener: Listener<T>) => () => void,
         subscribeOnStart = true,
-        mapSubscriptionError?: (data: any) => T
+        receivesSubscriptionError = false
     ): Stream<T> {
         let detach: (() => void) | undefined;
         return Stream.create({
@@ -833,11 +841,11 @@ export class MainPusherSource implements PusherSource {
                 }
                 this.bindGlobal(channelName, receiver);
                 detach = attach(receiver, listener);
-                if (mapSubscriptionError && receiver.pendingError) {
+                if (receivesSubscriptionError && receiver.pendingError) {
                     // Deliver the buffered result once before allowing another attempt.
                     const {data} = receiver.pendingError;
                     receiver.pendingError = undefined;
-                    listener.next(mapSubscriptionError(data));
+                    listener.next(data);
                 } else if (subscribeOnStart) {
                     this.subscribe(channelName, listener);
                 }
@@ -986,6 +994,7 @@ export class MainPusherSource implements PusherSource {
         const receiver: ChannelReceivers = {
             channel,
             events: new Map(),
+            authorizationFailures: [],
             metadataEvents: new Map(),
             subscriptionState: Object.freeze({status: channel.subscribed ? "ready" : "joining"}),
             subscriptionListeners: new ListenerCollection()
@@ -1005,24 +1014,17 @@ export class MainPusherSource implements PusherSource {
         if (receiver.unbindGlobal) return;
         receiver.unbindOutbound?.();
         receiver.unbindOutbound = undefined;
-        const {channel, events, metadataEvents} = receiver;
+        const {channel, events} = receiver;
         const callback = (eventName: string, data: any) => {
             if (isMemberEvent(eventName) && this.acknowledgements.isExpired(channel)) return;
-            if (eventName === SUBSCRIPTION_ERROR) this.failSubscription(channelName, data);
-
             const listeners = events.get(eventName);
-            if (
-                eventName === SUBSCRIPTION_ERROR &&
-                receiver.subscribing &&
-                !this.hasErrorListener(listeners) &&
-                !this.hasErrorListener(metadataEvents.get(eventName))
-            ) {
-                receiver.pendingError = {data};
+            if (eventName === SUBSCRIPTION_ERROR) {
+                receiver.pendingError =
+                    receiver.subscribing && !this.hasErrorListener(listeners) ? {data} : undefined;
+                this.failSubscription(channelName, data, receiver);
                 return;
             }
-            if (eventName === SUBSCRIPTION_ERROR || eventName === SUBSCRIPTION_SUCCEEDED) {
-                receiver.pendingError = undefined;
-            }
+            if (eventName === SUBSCRIPTION_SUCCEEDED) receiver.pendingError = undefined;
             if (eventName === SUBSCRIPTION_SUCCEEDED || isMemberEvent(eventName)) {
                 const roster = this.channelState.memberStreams.get(channelName);
                 if (roster) roster.entries = undefined;
@@ -1150,6 +1152,7 @@ interface MemberStream {
 interface ChannelReceivers {
     channel: Channel;
     events: ChannelListeners;
+    authorizationFailures: Array<() => void>;
     metadataEvents: ChannelListeners<EventWithMetadata>;
     subscriptionState: SubscriptionState;
     subscriptionListeners: ListenerCollection<SubscriptionState>;
