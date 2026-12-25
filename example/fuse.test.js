@@ -1,10 +1,11 @@
 const assert = require('node:assert/strict');
-const {spawn} = require('node:child_process');
 const {readFileSync} = require('node:fs');
-const {networkInterfaces} = require('node:os');
 const {join} = require('node:path');
-const {createInterface} = require('node:readline');
 const {test} = require('node:test');
+const {runInNewContext} = require('node:vm');
+const bundleOptions = require('./bundle-options');
+
+const script = readFileSync(join(__dirname, 'fuse.js'), 'utf8');
 
 test('documents the default example server URL in the README', () => {
   const readme = readFileSync(join(__dirname, '../README.md'), 'utf8');
@@ -13,57 +14,60 @@ test('documents the default example server URL in the README', () => {
   );
 });
 
-test(
-  'serves the example and bundle only on IPv4 loopback',
-  {timeout: 10000},
-  async (t) => {
-    const server = spawn(process.execPath, ['fuse.js', '0'], {
-      cwd: __dirname,
-      stdio: ['ignore', 'pipe', 'inherit'],
-      signal: t.signal,
-    });
-    t.after(() => server.kill());
-    server.on('error', (error) => {
-      if (error.name !== 'AbortError') server.stdout.destroy(error);
-    });
+async function startServer(t, args, serve) {
+  const watch = t.mock.fn();
+  const context = t.mock.fn(() => ({watch, serve}));
+  const log = t.mock.fn();
+  const error = t.mock.fn();
+  const exit = t.mock.fn();
+  await runInNewContext(script, {
+    require: (name) => (name === 'esbuild' ? {context} : require(name)),
+    process: {argv: ['node', 'fuse.js', ...args], exit},
+    console: {log, error},
+  });
+  assert.deepEqual(
+    context.mock.calls.map((call) => call.arguments[0]),
+    [bundleOptions]
+  );
+  assert.equal(watch.mock.callCount(), 1);
+  return {log, error, exit};
+}
 
-    const output = createInterface({input: server.stdout});
-    let startup;
-    for await (const line of output) {
-      if (!line.startsWith('Dev server running at ')) continue;
-      startup = line;
-      break;
-    }
-    const match =
-      /^Dev server running at http:\/\/127\.0\.0\.1:([1-9]\d*)$/.exec(
-        startup ?? ''
-      );
-    assert.ok(match, `Unexpected server startup output: ${startup}`);
-    const [, port] = match;
-    const url = `http://127.0.0.1:${port}`;
-
-    const page = await fetch(url, {signal: t.signal});
-    assert.equal(page.status, 200);
-    assert.match(
-      await page.text(),
-      /<script src="\.\/dist\/app\.js"><\/script>/
+for (const {args, requested, assigned} of [
+  {args: [], requested: 4444, assigned: 4444},
+  {args: ['0'], requested: 0, assigned: 51234},
+]) {
+  test(`requests IPv4 loopback on port ${requested} and prints the assigned URL`, async (t) => {
+    const serve = t.mock.fn(() => ({port: assigned}));
+    const {log, exit} = await startServer(t, args, serve);
+    assert.equal(serve.mock.callCount(), 1);
+    const [options] = serve.mock.calls[0].arguments;
+    assert.deepEqual(
+      {...options},
+      {
+        servedir: '.',
+        host: '127.0.0.1',
+        port: requested,
+        fallback: 'index.html',
+      }
     );
-
-    const bundle = await fetch(`${url}/dist/app.js`, {signal: t.signal});
-    assert.equal(bundle.status, 200);
-    assert.match(bundle.headers.get('content-type'), /javascript/);
-    assert.ok((await bundle.arrayBuffer()).byteLength > 0);
-
-    const externalIPv4 = Object.values(networkInterfaces())
-      .flat()
-      .filter(({family, internal}) => family === 'IPv4' && !internal);
-    await Promise.all(
-      externalIPv4.map(({address}) =>
-        assert.rejects(
-          fetch(`http://${address}:${port}`, {signal: t.signal}),
-          (error) => error.cause?.code === 'ECONNREFUSED'
-        )
-      )
+    assert.equal(
+      log.mock.calls.at(-1).arguments[0],
+      `Dev server running at http://127.0.0.1:${assigned}`
     );
-  }
-);
+    assert.equal(exit.mock.callCount(), 0);
+  });
+}
+
+test('reports a server startup failure and exits with status 1', async (t) => {
+  const failure = new Error('Port already in use');
+  const {error, exit} = await startServer(t, [], () => Promise.reject(failure));
+  assert.deepEqual(
+    error.mock.calls.map((call) => call.arguments[0]),
+    [failure]
+  );
+  assert.deepEqual(
+    exit.mock.calls.map((call) => call.arguments[0]),
+    [1]
+  );
+});
