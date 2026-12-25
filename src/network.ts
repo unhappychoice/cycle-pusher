@@ -64,6 +64,16 @@ const logger = parent.Runtime ? parent : Pusher;
 const sentEventPrefix = 'Pusher :  : ["Event sent",';
 const receivedEventPrefix = 'Pusher :  : ["Event recd",';
 
+const parseErrorPrefix = 'Pusher :  : [{"type":"MessageParseError"';
+const userDataErrorPrefix = 'Pusher :  : ["Failed parsing user data after signin: ';
+
+const isSigninFrame = (frame: string): boolean =>
+    frame.includes("pusher:signin_success") ||
+    (frame.includes("\\u") &&
+        frame
+            .replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))
+            .includes("pusher:signin_success"));
+
 const redactIncomingLogs = (socket: Pusher): void => {
     const transport = socket.connection.connection?.transport;
     if (!transport) return;
@@ -73,8 +83,7 @@ const redactIncomingLogs = (socket: Pusher): void => {
         if (args[0] !== "message" || (!logger.log && !logger.logToConsole)) return dispatch();
         const frame = args[1].data;
         // A JSON string can also spell the event name with Unicode escapes.
-        if (typeof frame === "string" && !frame.includes("pusher:signin_success") && !frame.includes("\\u"))
-            return dispatch();
+        if (typeof frame === "string" && !isSigninFrame(frame)) return dispatch();
         // The SDK logs the decoded event before any connection or user callbacks run.
         return withEventLog(receivedEventPrefix, {event: "pusher:signin_success", data: {}}, dispatch);
     };
@@ -97,15 +106,24 @@ const withEventLog = <T>(prefix: string, redacted: {event: string; data: object}
 
     const forward = (message: string) => {
         if (log) return log.call(logger, message);
-        // Pusher.log overrides the SDK's console warning handler for malformed frames.
-        if (message.startsWith('Pusher :  : [{"type":"MessageParseError"') && console.warn)
-            return console.warn(message);
+        if (message.startsWith(parseErrorPrefix) && console.warn) return console.warn(message);
+        if (message.startsWith(userDataErrorPrefix) && console.error) return console.error(message);
         return console.log(message);
     };
     const redact = (message: string) => {
         logger.log = log;
         const matches = message.startsWith(`${prefix}{"event":"${redacted.event}",`);
-        forward(matches ? `${prefix}${JSON.stringify(redacted)}]` : message);
+        const incoming = prefix === receivedEventPrefix;
+        if (matches) {
+            forward(`${prefix}${JSON.stringify(redacted)}]`);
+            // The SDK parses user_data synchronously after logging the received sign-in event.
+            if (incoming && logger.log === log) logger.log = redact;
+            return;
+        }
+        if (incoming && message.startsWith(parseErrorPrefix)) return forward(`${parseErrorPrefix}}]`);
+        if (incoming && message.startsWith(userDataErrorPrefix))
+            return forward(`${userDataErrorPrefix}[redacted]"]`);
+        forward(message);
     };
     logger.log = redact;
     try {
