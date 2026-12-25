@@ -340,13 +340,13 @@ and continues processing later payloads.
 
 ### Release outbound channels
 
-In the source build, queued sends keep the channel registered until they are
-processed. An accepted send keeps the subscription available after the last
-receive selector stops. Call
-`sources.pusher.releaseOutboundChannel(channelName)` when leaving a room.
-The channel unsubscribes once the last receive or subscription state listener stops and outbound
-retention has been released. Active selectors continue receiving events, and
-a later accepted send on a still-registered channel renews outbound retention.
+In the source build, an accepted send keeps the channel subscribed after the
+last listener stops. Call `sources.pusher.releaseOutboundChannel(channelName)`
+when leaving a room to clear that hold. Events already in the queue can still
+be sent, but they no longer keep the channel subscribed after sending.
+The driver unsubscribes once the queue is empty and the last receive and
+subscription state listeners have stopped, unless a send submitted after
+release renews the hold.
 On an isolated source, pass the same local channel name you use with `select`.
 
 ### Presence channels
@@ -408,9 +408,10 @@ Calling `select` alone only creates the stream. See the
 [authorization troubleshooting and retry steps](./docs/troubleshooting.md#a-private-or-presence-channel-fails-to-subscribe).
 
 Once Pusher sends the subscription request, the server has 10 seconds to
-acknowledge it. Each acknowledgement timeout emits `pusher:subscription_error`
-with type `SubscriptionError`. If the channel still has an automatic retry
-available, the driver reconnects and Pusher resubscribes to registered channels.
+acknowledge it. If the subscription is still active when the deadline expires,
+the driver emits `pusher:subscription_error` with type `SubscriptionError`.
+If the channel still has an automatic retry available, the driver reconnects
+and Pusher resubscribes to registered channels.
 This uses the one automatic retry for **every active channel already waiting
 for acknowledgement**. Channels still awaiting authorization keep their retry.
 
@@ -421,6 +422,10 @@ reported timeout. To retry, start listening to a new
 [receive selector](./docs/api-reference.md#receiving-events) for B. This opens
 a fresh connection. A successful acknowledgement restores the channel's
 automatic retry.
+
+If the subscription is [still cancelled at the deadline](./docs/api-reference.md#leaving-a-channel-before-acknowledgement),
+the timeout itself emits no error and leaves the socket open. The driver
+reconnects the shared socket if 32 cancelled channels are awaiting acknowledgement.
 
 ### Sender IDs on presence client events
 
