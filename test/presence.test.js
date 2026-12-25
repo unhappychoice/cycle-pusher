@@ -722,6 +722,35 @@ test("resubscription during a reset supersedes the empty roster for later select
     assert.deepEqual(second.values, [[{id: "alice", info: "Alice"}], [{id: "bob", info: "Bob"}]]);
 });
 
+["success", "roster"].forEach(first => {
+    test(`resubscription success replays the ready roster with ${first} registered first`, t => {
+        const {source, channel, send} = presence(t);
+        t.after(() => source.dispose());
+        const members$ = source.selectMembers(room);
+        const snapshots = [];
+        const watchSuccess = () => source.select(room, SUBSCRIPTION_SUCCEEDED).addListener({
+            next: () => {
+                const state = observe(source.selectSubscriptionState(room).take(1)).values;
+                const roster = observe(members$.take(1)).values;
+                snapshots.push({state, roster});
+            }
+        });
+        if (first === "success") watchSuccess();
+        observe(members$);
+        if (first === "roster") watchSuccess();
+
+        send("subscription_succeeded", {presence: {hash: {alice: "Alice"}, count: 1}});
+        channel.disconnect();
+        source.pusher.connection.emit("connecting");
+        send("subscription_succeeded", {presence: {hash: {bob: "Bob"}, count: 1}});
+
+        assert.deepEqual(snapshots, [
+            {state: [{status: "ready"}], roster: [[{id: "alice", info: "Alice"}]]},
+            {state: [{status: "ready"}], roster: [[{id: "bob", info: "Bob"}]]}
+        ]);
+    });
+});
+
 test("presence readiness follows the updated roster after resubscription", t => {
     const {source, channel, send} = presence(t);
     t.after(() => source.dispose());

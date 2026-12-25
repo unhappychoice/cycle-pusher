@@ -751,16 +751,18 @@ export class MainPusherSource implements PusherSource {
         const existing = memberStreams.get(channelName);
         if (existing) return existing;
 
-        const changes$ = this.selectEvents(
-            channelName,
-            [SUBSCRIPTION_SUCCEEDED, MEMBER_ADDED, MEMBER_REMOVED],
-            false
-        )
+        const changes$ = this.selectEvents(channelName, [MEMBER_ADDED, MEMBER_REMOVED], false);
+        const stream = changes$
             .map(() => this.pusher.channel(channelName) as PresenceChannel)
             .filter(channel => channel.subscribed)
             .map(channel => roster.entries ?? readMemberEntries(channel.members));
 
-        const roster: MemberStream = {stream: changes$, listeners: new ListenerCollection(), revision: 0};
+        const roster: MemberStream = {
+            stream,
+            refresh: () => changes$.shamefullySendNext(undefined),
+            listeners: new ListenerCollection(),
+            revision: 0
+        };
         memberStreams.set(channelName, roster);
         return roster;
     }
@@ -1034,14 +1036,14 @@ export class MainPusherSource implements PusherSource {
             if (eventName === SUBSCRIPTION_SUCCEEDED || isMemberEvent(eventName)) {
                 const roster = this.channelState.memberStreams.get(channelName);
                 if (roster) roster.entries = undefined;
-            }
-            if (eventName === SUBSCRIPTION_SUCCEEDED && channel.subscribed) {
-                this.completeSubscription(
-                    channelName,
-                    channel,
-                    listeners && (() => this.dispatch(listeners, data))
-                );
-                return;
+                if (eventName === SUBSCRIPTION_SUCCEEDED && channel.subscribed) {
+                    const snapshot = listeners?.snapshot();
+                    this.completeSubscription(channelName, channel, () => {
+                        roster?.refresh();
+                        if (listeners) this.dispatch(listeners, data, undefined, snapshot);
+                    });
+                    return;
+                }
             }
             if (listeners) this.dispatch(listeners, data);
         };
@@ -1149,6 +1151,7 @@ interface SendErrorStream {
 }
 
 interface MemberStream {
+    refresh: () => void;
     listeners: ListenerCollection<Member[]>;
     stream: Stream<Member[]>;
     subscription?: Subscription;
