@@ -223,11 +223,8 @@ export class MainPusherSource implements PusherSource {
             const {channel, metadataEvents} = receiver;
             return this.addListener(metadataEvents, eventName, listener, listeners => {
                 const callback = (data: any, metadata?: {user_id?: string | number}) => {
-                    if (
-                        isMemberEvent(eventName) &&
-                        (this.acknowledgements.isExpired(channel) || !isMember(data))
-                    )
-                        return;
+                    if (this.isExpiredEvent(channel, eventName)) return;
+                    if (isMemberEvent(eventName) && !isMember(data)) return;
                     const userId = metadata?.user_id;
                     this.dispatchMetadata(listeners, data, userId === undefined ? undefined : String(userId));
                 };
@@ -1024,13 +1021,17 @@ export class MainPusherSource implements PusherSource {
         );
     }
 
+    private isExpiredEvent(channel: Channel, eventName: string): boolean {
+        return eventName !== SUBSCRIPTION_ERROR && this.acknowledgements.isExpired(channel);
+    }
+
     private bindGlobal(channelName: string, receiver: ChannelReceivers): void {
         if (receiver.unbindGlobal) return;
         receiver.unbindOutbound?.();
         receiver.unbindOutbound = undefined;
         const {channel, events} = receiver;
         const callback = (eventName: string, data: any) => {
-            if (isMemberEvent(eventName) && this.acknowledgements.isExpired(channel)) return;
+            if (this.isExpiredEvent(channel, eventName)) return;
             const listeners = events.get(eventName);
             if (eventName === SUBSCRIPTION_ERROR) {
                 receiver.pendingError =
