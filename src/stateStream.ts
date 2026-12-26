@@ -72,7 +72,7 @@ export class StateStream<T> extends MemoryStream<T> {
     }
 
     public override _c(): void {
-        completeStream(this, this._ils, this._d && this._dl);
+        completeStream(this, this._ils, this._d && this._dl, this._stopID);
     }
 
     public override _x(): void {
