@@ -623,12 +623,15 @@ export class MainPusherSource implements PusherSource {
 
     private enqueueAuthorizationFailure(receiver: ChannelReceivers, notify: () => void): void {
         const queue = receiver.authorizationFailures;
-        if (queue.push(notify) > 1) return;
+        if (queue.add(notify).size > 1) return;
         try {
-            // A listener can synchronously append another failure while this one is being delivered.
-            for (const publish of queue) publish();
+            for (const publish of queue) {
+                // Keep the current notification queued so synchronous retries join this loop.
+                publish();
+                queue.delete(publish);
+            }
         } finally {
-            queue.length = 0;
+            queue.clear();
         }
     }
 
@@ -1005,7 +1008,7 @@ export class MainPusherSource implements PusherSource {
         const receiver: ChannelReceivers = {
             channel,
             events: new Map(),
-            authorizationFailures: [],
+            authorizationFailures: new Set(),
             metadataEvents: new Map(),
             subscriptionState: Object.freeze({status: channel.subscribed ? "ready" : "joining"}),
             subscriptionListeners: new ListenerCollection()
@@ -1165,7 +1168,7 @@ interface MemberStream {
 interface ChannelReceivers {
     channel: Channel;
     events: ChannelListeners;
-    authorizationFailures: Array<() => void>;
+    authorizationFailures: Set<() => void>;
     metadataEvents: ChannelListeners<EventWithMetadata>;
     subscriptionState: SubscriptionState;
     subscriptionListeners: ListenerCollection<SubscriptionState>;
