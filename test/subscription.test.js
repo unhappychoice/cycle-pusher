@@ -1602,6 +1602,37 @@ for (const destination of ["custom logger", "console"]) {
         assert.equal(logs.filter(log => log.includes("Event recd") && log.includes("notice")).length, frames.length);
     });
 
+    test(`malformed sign-in diagnostics redact profiles in the ${destination}`, t => {
+        const {logs, consoleLog} = captureDebugLogs(t, destination);
+        const warn = t.mock.method(console, "warn", () => {});
+        const error = t.mock.method(console, "error", () => {});
+        const {source, webSocket} = openDebugSocket(t);
+        const messages = [];
+        source.select("chat", "notice").addListener({next: data => messages.push(data)});
+        const receive = frame => webSocket.onmessage({data: JSON.stringify(frame)});
+        receive({channel: "chat", event: "pusher_internal:subscription_succeeded", data: {}});
+
+        const frame = {event: "pusher:signin_success", data: {user_data: '{"name":"signin-profile-marker"'}};
+        webSocket.onmessage({data: JSON.stringify(frame).slice(0, -1)});
+        receive(frame);
+        for (const profile of [["signin-profile-marker"], "signin-profile-marker"]) {
+            receive({event: frame.event, data: {user_data: JSON.stringify(profile)}});
+        }
+        receive({channel: "chat", event: "notice", data: "after"});
+
+        assert.deepEqual(messages, ["after"]);
+        const output = mock => mock.mock.calls.flatMap(call => call.arguments);
+        const warnings = destination === "console" ? output(warn) : logs;
+        const errors = destination === "console" ? output(error) : logs;
+        assert.ok(warnings.some(message => message.includes("MessageParseError")));
+        assert.ok(errors.some(message => message.includes("Failed parsing user data after signin")));
+        const missingId = "user_data doesn't contain an id";
+        assert.equal(errors.filter(message => message.includes(missingId)).length, 2);
+        assert.ok(output(consoleLog).every(message => !message.includes(missingId)));
+        assert.doesNotMatch([...logs, ...output(consoleLog), ...output(warn), ...output(error)].join("\n"),
+            /signin-profile-marker/);
+    });
+
     test(`successful AJAX sign-in redacts sent and received credentials in the ${destination}`, {timeout: 2000},
         t => checkSigninLogs(t, "pusher:signin_success"));
     test(`escaped sign-in events redact profiles in the ${destination}`, {timeout: 2000},
@@ -1629,10 +1660,11 @@ for (const destination of ["custom logger", "console"]) {
         assert.deepEqual(pusher.user.user_data, {id: "alice", name: profile});
 
         const warn = t.mock.method(console, "warn", () => {});
-        webSocket.onmessage({data: "malformed-frame"});
+        webSocket.onmessage({data: "malformed-frame\\u0061"});
         webSocket.onmessage({data: '{"event":"pusher:signin_success",'});
         const warnings = destination === "console" ? warn.mock.calls.map(call => call.arguments[0]) : logs;
         assert.equal(warnings.filter(message => message.includes("MessageParseError")).length, 2);
+        assert.ok(warnings.some(message => message.includes("malformed-frame")));
         webSocket.onmessage({data: JSON.stringify({event: "notice", data: "unrelated-message"})});
         assert.ok(logs.some(log => log.includes("Event sent") && log.includes("pusher:signin")));
         assert.ok(logs.some(log => log.includes("Event recd") && log.includes("pusher:signin_success")));

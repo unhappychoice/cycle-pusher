@@ -64,6 +64,12 @@ const logger = parent.Runtime ? parent : Pusher;
 const sentEventPrefix = 'Pusher :  : ["Event sent",';
 const receivedEventPrefix = 'Pusher :  : ["Event recd",';
 
+const parseErrorPrefix = 'Pusher :  : [{"type":"MessageParseError"';
+const userDataErrorPrefixes = [
+    'Pusher :  : ["Failed parsing user data after signin: ',
+    `Pusher :  : ["user_data doesn't contain an id. user_data: `
+];
+
 const sensitiveEvents = [
     "pusher:signin_success",
     "pusher_internal:subscription_succeeded",
@@ -83,6 +89,16 @@ const redactReceivedEvent = (message: string): string => {
     return `${receivedEventPrefix}${JSON.stringify(frame)}]`;
 };
 
+const containsSensitiveEvent = (frame: string): boolean =>
+    sensitiveEvents.some(event => frame.includes(event));
+
+const isSensitiveFrame = (frame: string): boolean =>
+    containsSensitiveEvent(frame) ||
+    (frame.includes("\\u") &&
+        containsSensitiveEvent(
+            frame.replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))
+        ));
+
 const redactIncomingLogs = (socket: Pusher): void => {
     const transport = socket.connection.connection?.transport;
     if (!transport) return;
@@ -92,12 +108,7 @@ const redactIncomingLogs = (socket: Pusher): void => {
         if (args[0] !== "message" || (!logger.log && !logger.logToConsole)) return dispatch();
         const frame = args[1].data;
         // A JSON string can also spell the event name with Unicode escapes.
-        if (
-            typeof frame === "string" &&
-            !sensitiveEvents.some(event => frame.includes(event)) &&
-            !frame.includes("\\u")
-        )
-            return dispatch();
+        if (typeof frame === "string" && !isSensitiveFrame(frame)) return dispatch();
         // The SDK logs the decoded event before any connection or user callbacks run.
         return withEventLog(redactReceivedEvent, dispatch);
     };
@@ -124,16 +135,27 @@ const withEventLog = <T>(sanitize: (message: string) => string, run: () => T): T
     const {log} = logger;
     if (!log && !logger.logToConsole) return run();
 
-    const forward = (message: string) => {
+    const forward = (message: string, level: "log" | "warn" | "error" = "log") => {
         if (log) return log.call(logger, message);
-        // Pusher.log overrides the SDK's console warning handler for malformed frames.
-        if (message.startsWith('Pusher :  : [{"type":"MessageParseError"') && console.warn)
-            return console.warn(message);
+        if (level === "error" && console.error) return console.error(message);
+        if (level !== "log" && console.warn) return console.warn(message);
         return console.log(message);
     };
     const redact = (message: string) => {
         logger.log = log;
+        const incoming = sanitize === redactReceivedEvent;
+        if (incoming && message.startsWith(parseErrorPrefix)) return forward(`${parseErrorPrefix}}]`, "warn");
+        const errorPrefix = incoming && userDataErrorPrefixes.find(value => message.startsWith(value));
+        if (errorPrefix) return forward(`${errorPrefix}[redacted]"]`, "error");
+
         forward(sanitize(message));
+        // The SDK parses user_data synchronously after logging the received sign-in event.
+        if (
+            incoming &&
+            message.startsWith(`${receivedEventPrefix}{"event":"pusher:signin_success",`) &&
+            logger.log === log
+        )
+            logger.log = redact;
     };
     logger.log = redact;
     try {
