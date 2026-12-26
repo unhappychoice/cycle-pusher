@@ -1,6 +1,6 @@
 import {InternalListener, InternalProducer, Stream} from "xstream";
 import {completeStream} from "./completeStream";
-import {ConnectionState} from "./interfaces";
+import {ConnectionState, SendError} from "./interfaces";
 import {StateStream} from "./stateStream";
 
 export class ConnectionStateStream extends StateStream<ConnectionState> {
@@ -10,6 +10,17 @@ export class ConnectionStateStream extends StateStream<ConnectionState> {
 
     public prepareTransition(state: ConnectionState): void {
         this.prepareState(state);
+    }
+}
+
+export class SendErrorSelector extends StateStream<SendError> {
+    public localChannelName?: string;
+
+    public prepareError(error: SendError): SendError {
+        const channelName = this.localChannelName ?? error.payload.channelName;
+        const snapshot = {...error, payload: {...error.payload, channelName}};
+        this.prepareState(snapshot);
+        return snapshot;
     }
 }
 
