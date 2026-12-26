@@ -81,7 +81,7 @@ export class StateStream<T> extends MemoryStream<T> {
         super._x();
     }
 
-    protected prepareState(state: T): void {
+    public prepareState(state: T): void {
         // Reserve this transition's version for listeners joining before dispatch.
         this.version++;
         this.latest = state;

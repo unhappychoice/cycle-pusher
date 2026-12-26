@@ -722,6 +722,42 @@ test("resubscription during a reset supersedes the empty roster for later select
     assert.deepEqual(second.values, [[{id: "alice", info: "Alice"}], [{id: "bob", info: "Bob"}]]);
 });
 
+["membership", "roster"].forEach(first => {
+    test(`joins and leaves replay the updated roster with ${first} registered first`, t => {
+        const {source, send} = presence(t);
+        t.after(() => source.dispose());
+        const members$ = source.selectMembers(room);
+        const snapshots = [];
+        let joinedDuringCallback;
+        const capture = () => {
+            joinedDuringCallback ??= observe(members$);
+            const existing = observe(members$.take(1)).values[0];
+            const fresh = observe(source.selectMembers(room).take(1)).values[0];
+            snapshots.push({existing, fresh});
+        };
+        const watchMembership = () => {
+            source.selectMemberAdded(room).addListener({next: capture});
+            source.selectMemberRemoved(room).addListener({next: capture});
+        };
+        if (first === "membership") watchMembership();
+        const active = observe(members$);
+        if (first === "roster") watchMembership();
+
+        const alice = {id: "alice", info: "Alice"};
+        const bob = {id: "bob", info: "Bob"};
+        send("subscription_succeeded", {presence: {hash: {alice: alice.info}, count: 1}});
+        send("member_added", {user_id: bob.id, user_info: bob.info});
+        send("member_removed", {user_id: alice.id});
+
+        assert.deepEqual(snapshots, [
+            {existing: [alice, bob], fresh: [alice, bob]},
+            {existing: [bob], fresh: [bob]}
+        ]);
+        assert.deepEqual(active.values, [[alice], [alice, bob], [bob]]);
+        assert.deepEqual(joinedDuringCallback.values, [[alice, bob], [bob]]);
+    });
+});
+
 ["success", "roster"].forEach(first => {
     test(`resubscription success replays the ready roster with ${first} registered first`, t => {
         const {source, channel, send} = presence(t);
