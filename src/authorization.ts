@@ -103,9 +103,7 @@ const installUserAuthentication = (
             callback(null, data);
         };
         try {
-            const query = jsonp
-                ? composeAuthorizationQuery(authentication, params)
-                : encodeQuery([["socket_id", socketId], ...customParamEntries(authentication)]);
+            const query = composeAuthorizationQuery(authentication, {socketId});
             if (query instanceof Error) return onResult(query, null);
             request.start(() =>
                 jsonp
@@ -424,10 +422,13 @@ const isValidPresenceChannelData = (channelData: string): boolean => {
     }
 };
 
-const reservedAuthorizationParams = ["socket_id", "channel_name"];
+const reservedAuthorizationParams = {
+    "Channel authorization": ["socket_id", "channel_name"],
+    "User authentication": ["socket_id"]
+};
 const reservedJsonpParams = {
-    "Channel authorization": [...reservedAuthorizationParams, "callback"],
-    "User authentication": ["socket_id", "callback"]
+    "Channel authorization": [...reservedAuthorizationParams["Channel authorization"], "callback"],
+    "User authentication": [...reservedAuthorizationParams["User authentication"], "callback"]
 };
 type AuthKind = keyof typeof reservedJsonpParams;
 
@@ -438,7 +439,7 @@ const composeAuthorizationQuery = (
     const customEntries = customParamEntries(options);
     const kind = params.channelName === undefined ? "User authentication" : "Channel authorization";
     const reservedParams =
-        options.transport === "jsonp" ? reservedJsonpParams[kind] : reservedAuthorizationParams;
+        options.transport === "jsonp" ? reservedJsonpParams[kind] : reservedAuthorizationParams[kind];
     const reservedEntry = customEntries.find(([key]) => reservedParams.indexOf(key) !== -1);
     if (reservedEntry) return new Error(`Reserved ${kind.toLowerCase()} parameter: ${reservedEntry[0]}`);
     const queryParams: [string, string | undefined][] = [["socket_id", params.socketId]];

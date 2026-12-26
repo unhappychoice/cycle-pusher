@@ -1492,6 +1492,38 @@ test("AJAX sign-in setup failure settles sign-in and leaves public subscriptions
     assert.deepEqual(messages.mock.calls.map(call => call.arguments), [["hello"]]);
 });
 
+for (const option of ["params", "paramsProvider"]) {
+    test(`AJAX sign-in rejects socket_id in ${option} before creating an XHR`, t => {
+        const params = {socket_id: "secret"};
+        const {pusher, requests, sendEvent} = setupAjaxSignin(t, {
+            [option]: option === "params" ? params : () => params,
+        });
+        const errors = t.mock.fn();
+        pusher.user.bind("pusher:signin_error", errors);
+        pusher.signin();
+
+        assert.deepEqual(errors.mock.calls.map(call => call.arguments), [
+            [{type: "AuthError", error: "Reserved user authentication parameter: socket_id"}],
+        ]);
+        assert.deepEqual(requests, []);
+        assert.equal(sendEvent.mock.callCount(), 0);
+    });
+}
+
+test("AJAX sign-in sends ordinary parameters from one provider call", t => {
+    const paramsProvider = t.mock.fn(() => ({dynamic: "a&b"}));
+    const {pusher, requests} = setupAjaxSignin(t, {
+        params: {callback: "allowed", channel_name: "a b"},
+        paramsProvider,
+    });
+    pusher.signin();
+
+    assert.equal(paramsProvider.mock.callCount(), 1);
+    assert.deepEqual(requests[0].send.mock.calls[0].arguments, [
+        "socket_id=123.456&callback=allowed&channel_name=a%20b&dynamic=a%26b",
+    ]);
+});
+
 test("each driver instance reads user authentication once and keeps its selected handler", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const requests = mockAuthorizationRequests(t);

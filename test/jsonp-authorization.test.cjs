@@ -247,6 +247,44 @@ function assertAuthError(errors, error) {
 const signinData = {auth: "signin", user_data: JSON.stringify({id: "alice"})};
 const token = "synthetic-signin-token";
 
+for (const option of ["params", "paramsProvider"]) {
+    for (const key of ["socket_id", "callback"]) {
+        test(`browser JSONP sign-in rejects ${key} in ${option} before inserting a script`, t => {
+            const insert = t.mock.method(head, "insertBefore", assert.fail);
+            const params = {[key]: "secret"};
+            const {pusher, errors, sendEvent} = signinClient(t, {
+                [option]: option === "params" ? params : () => params,
+            });
+            pusher.signin();
+
+            assertAuthError(errors, `Reserved user authentication parameter: ${key}`);
+            assert.equal(insert.mock.callCount(), 0);
+            assert.equal(sendEvent.mock.callCount(), 0);
+            assert.deepEqual(Object.keys(window.Pusher.auth_callbacks), []);
+        });
+    }
+}
+
+test("browser JSONP sign-in sends ordinary parameters from one provider call", t => {
+    const paramsProvider = t.mock.fn(() => ({dynamic: "a+b"}));
+    const {pusher, sendEvent} = signinClient(t, {
+        endpoint: "/test/user-auth", params: {channel_name: "a b"}, paramsProvider,
+    });
+    pusher.signin();
+
+    const [script] = scripts;
+    const url = new URL(script.src, "https://example.test");
+    assert.equal(url.pathname, "/test/user-auth");
+    assert.deepEqual(url.searchParams.getAll("socket_id"), [socketId]);
+    assert.equal(url.searchParams.get("channel_name"), "a b");
+    assert.equal(url.searchParams.get("dynamic"), "a+b");
+    assert.equal(paramsProvider.mock.callCount(), 1);
+    const [, id] = /^Pusher\.auth_callbacks\['(\d+)'\]$/.exec(url.searchParams.get("callback"));
+    window.Pusher.auth_callbacks[id](signinData);
+    assertClean({script, id});
+    assert.deepEqual(sendEvent.mock.calls[0].arguments, ["pusher:signin", signinData]);
+});
+
 test("JSONP sign-in rejects a reserved endpoint callback before inserting a script", t => {
     const insert = t.mock.method(head, "insertBefore", assert.fail);
     const {pusher, errors, sendEvent} = signinClient(t, {endpoint: "/user-auth?call%62ack=stale"});
