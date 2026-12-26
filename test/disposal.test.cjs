@@ -507,6 +507,14 @@ for (const scope of ["root", "isolated"]) {
     });
 }
 
+test("disposal stops delivery to later observers of a shared event stream", () => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    const socket = FakePusher.instances.at(-1);
+    const messages = source.select("room", "message");
+
+    assertDisposalStopsDelivery(source, messages, () => socket.channel("room").emit("message", "in flight"));
+});
+
 test("disposal stops delivery to later observers of a shared presence roster", () => {
     const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
     const socket = FakePusher.instances.at(-1);
