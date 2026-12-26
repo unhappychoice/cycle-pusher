@@ -401,6 +401,55 @@ test("coalesces acknowledgement timeouts across channels and allows an explicit 
     assert.equal(connect.mock.callCount(), 2);
 });
 
+for (const outcome of ["success", "failure"]) {
+    test(`error selectors started on the second acknowledgement timeout observe only retry ${outcome}`, t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const channel = "private-chat";
+        const event = "pusher:subscription_error";
+        const customHandler = ({socketId}, callback) => {
+            if (socketId === "345.678" && outcome === "failure") return callback(new Error("denied"), null);
+            callback(null, {auth: socketId});
+        };
+        const source = makePusherDriver("test-key", {
+            cluster: "test", channelAuthorization: {customHandler},
+        })(Stream.empty());
+        t.after(() => source.dispose());
+        const pusher = Pusher.instances.at(-1);
+        const {connection} = pusher;
+        t.mock.method(pusher, "connect", () => connection.updateState("connecting"));
+        completeHandshake(t, connection, "123.456");
+        const errors = [];
+        const retryErrors = [];
+        const metadataErrors = [];
+        source.select(channel, event).addListener({next: error => errors.push(error)});
+        source.selectSubscriptionState(channel).filter(state => state.status === "failed").drop(1).take(1)
+            .addListener({next: () => {
+                source.selectWithMetadata(channel, event).take(1).addListener({next: error => metadataErrors.push(error)});
+                source.select(channel, event).take(1).addListener({next: error => retryErrors.push(error)});
+            }});
+
+        t.mock.timers.tick(10_000);
+        completeHandshake(t, connection, "789.012");
+        t.mock.timers.tick(10_000);
+        const timeout = {type: "SubscriptionError", error: "Channel subscription acknowledgement timed out"};
+        assert.deepEqual(errors, [timeout, timeout]);
+        assert.equal(connection.state, "connecting");
+        assert.deepEqual(metadataErrors, []);
+        assert.deepEqual(retryErrors, []);
+
+        const replacement = completeHandshake(t, connection, "345.678");
+        if (outcome === "success") {
+            replacement.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+            assert.equal(pusher.channel(channel).subscribed, true);
+        }
+        const expected = outcome === "success" ? [] : [{type: "AuthError", error: "denied"}];
+        assert.deepEqual(errors, [timeout, timeout, ...expected]);
+        assert.deepEqual(retryErrors, expected);
+        assert.deepEqual(metadataErrors, expected.map(data => ({data, metadata: {}})));
+    });
+}
+
 test("preserves acknowledgement recovery for a channel still authorizing during a reconnect", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
@@ -478,6 +527,7 @@ test("keeps a replacement send queued when a timeout observer retries the subscr
     const errors = [];
     const metadataErrors = [];
     const sendErrors = [];
+    const retryErrors = [];
 
     completeHandshake(t, connection, "123.456");
     source.select(channelName, subscriptionError).addListener({next: error => errors.push(error)});
@@ -486,7 +536,7 @@ test("keeps a replacement send queued when a timeout observer retries the subscr
     source.selectSendErrors(channelName).addListener({next: error => {
         sendErrors.push(error);
         if (error.payload.data !== original.data) return;
-        source.select(channelName, "message").addListener({});
+        source.select(channelName, subscriptionError).take(1).addListener({next: error => retryErrors.push(error)});
         source.send(replacement);
     }});
     t.mock.timers.tick(10_000);
@@ -514,6 +564,7 @@ test("keeps a replacement send queued when a timeout observer retries the subscr
         replacement.eventName, replacement.data, channelName,
     ]);
     assert.equal(fresh.send_event.mock.callCount(), 2);
+    assert.deepEqual(retryErrors, []);
     assert.deepEqual(sendErrors, [{payload: original, reason: "subscription-error", cause: timeout}]);
     assert.deepEqual(errors, [timeout]);
     assert.deepEqual(metadataErrors, [{data: timeout, metadata: {}}]);

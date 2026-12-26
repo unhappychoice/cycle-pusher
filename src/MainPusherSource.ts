@@ -662,12 +662,13 @@ export class MainPusherSource implements PusherSource {
             type: "SubscriptionError",
             error: "Channel subscription acknowledgement timed out"
         };
+        const listeners = receiver?.events.get(SUBSCRIPTION_ERROR);
+        const snapshot = listeners?.snapshot();
         this.failSubscription(channel.name, error);
         if (this.disposed) return;
         if (reconnect) this.pusher.disconnect();
         try {
-            const listeners = receiver?.events.get(SUBSCRIPTION_ERROR);
-            if (listeners) this.dispatch(listeners, error);
+            if (listeners) this.dispatch(listeners, error, undefined, snapshot);
         } finally {
             if (reconnect && !this.disposed) this.pusher.connect();
         }
