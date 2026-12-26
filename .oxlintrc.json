@@ -5,6 +5,7 @@
     "correctness": "error"
   },
   "rules": {
+    "eqeqeq": ["error", "always", {"null": "ignore"}],
     "typescript/ban-ts-comment": "error"
   },
   "options": {
