@@ -2991,6 +2991,30 @@ test("the first listener receives a synchronous authorization failure", (t) => {
     assert.deepEqual(errors, [{type: "AuthError", error: "Authorization denied"}]);
 });
 
+test("synchronous retries release processed authorization failures before delivery finishes", t => {
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const customHandler = (_, callback) => callback(new Error("Denied"), null);
+    const pusher = new Pusher("test-key", {cluster: "test", channelAuthorization: {customHandler}});
+    pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
+    const source = new MainPusherSource(pusher);
+    t.after(() => source.dispose());
+    const channel = "private-chat";
+    const retries = 1000;
+    let failures = 0;
+    let retained;
+
+    source.select(channel, "pusher:subscription_error").addListener({
+        next: () => {
+            if (++failures <= retries) source.select(channel, "message").addListener({});
+            else retained = [...source.channelState.receivers.get(channel).authorizationFailures].length;
+        },
+    });
+
+    assert.equal(failures, retries + 1);
+    assert.equal(retained, 1);
+});
+
 for (const [selector, wrapError] of [
     ["select", data => data],
     ["selectWithMetadata", data => ({data, metadata: {}})],
