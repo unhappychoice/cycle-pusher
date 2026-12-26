@@ -28,8 +28,8 @@ For built-in AJAX and JSONP channel authorization, supply extra request paramete
 through `channelAuthorization.params` or `channelAuthorization.paramsProvider`.
 The driver supplies `socket_id` and `channel_name` for both transports and
 `callback` for JSONP. These keys are reserved in both `params` and `paramsProvider`.
-For JSONP, the driver also checks the query string in `channelAuthorization.endpoint`
-after decoding parameter names.
+For both transports, the driver also checks decoded query parameter names in
+`channelAuthorization.endpoint` or the legacy `authEndpoint`.
 
 If a reserved key is present, the driver emits `pusher:subscription_error` with
 type `AuthError` and the message `Reserved channel authorization parameter: <key>`

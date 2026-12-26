@@ -107,36 +107,41 @@ test("subscribes after a connection-state listener throws during the handshake",
 });
 
 test("AJAX rejects reserved authorization parameters before creating an XHR", async (t) => {
-    for (const option of ["params", "paramsProvider"]) {
-        for (const key of ["socket_id", "channel_name"]) {
-            await t.test(`${option}: ${key}`, (t) => {
-                const requests = mockAuthorizationRequests(t);
-                t.mock.method(Pusher.prototype, "connect", () => {});
-                const params = {[key]: "custom value"};
-                const source = makePusherDriver("test-key", {
-                    cluster: "test",
-                    channelAuthorization: {transport: "ajax", [option]: option === "params" ? params : () => params},
-                })(Stream.never());
-                t.after(() => source.dispose());
-                const {connection} = Pusher.instances.at(-1);
-                connection.state = "connected";
-                attachMockTransport(connection);
-                connection.socket_id = "1.2";
-                const errors = [];
-                source.select("private-room", "pusher:subscription_error")
-                    .addListener({next: error => errors.push(error)});
+    for (const key of ["socket_id", "channel_name"]) {
+        const params = {[key]: "custom value"};
+        await t.test(`params: ${key}`, t => assertReservedAjaxParam(t, key, {channelAuthorization: {params}}));
+        await t.test(`paramsProvider: ${key}`, t =>
+            assertReservedAjaxParam(t, key, {channelAuthorization: {paramsProvider: () => params}}));
 
-                assert.deepEqual(requests, []);
-                assert.deepEqual(errors, [{type: "AuthError", error: `Reserved channel authorization parameter: ${key}`}]);
-            });
+        for (const name of [key, key.replace("_", "%5F")]) {
+            const endpoint = `/pusher/auth?tenant=blue&${name}=secret#fragment`;
+            await t.test(`channelAuthorization.endpoint: ${name}`, t =>
+                assertReservedAjaxParam(t, key, {channelAuthorization: {endpoint, transport: "ajax"}}));
+            await t.test(`authEndpoint: ${name}`, t => assertReservedAjaxParam(t, key, {authEndpoint: endpoint}));
         }
     }
 });
 
+function assertReservedAjaxParam(t, key, options) {
+    const requests = mockAuthorizationRequests(t);
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {cluster: "test", ...options})(Stream.never());
+    t.after(() => source.dispose());
+    const {connection} = Pusher.instances.at(-1);
+    connection.state = "connected";
+    attachMockTransport(connection);
+    connection.socket_id = "1.2";
+    const errors = [];
+    source.select("private-room", "pusher:subscription_error")
+        .addListener({next: error => errors.push(error)});
+    assert.deepEqual(requests, []);
+    assert.deepEqual(errors, [{type: "AuthError", error: `Reserved channel authorization parameter: ${key}`}]);
+}
+
 test("a class-based AJAX authorization aborts at the deadline and can be retried", (t) => {
     const channel = "private-chat";
     const socketId = "123.456";
-    const endpoint = "/test/channel-auth";
+    const endpoint = "/test/channel-auth?tenant=a%20b&callback=allowed#section?socket_id=ignored";
     t.mock.timers.enable({apis: ["setTimeout"]});
     const requests = mockAuthorizationRequests(t);
     t.mock.method(Pusher.prototype, "connect", () => {});
@@ -2034,7 +2039,7 @@ test("automatic subscriptions continue after an authorizer throws an unstringifi
 test("legacy AJAX authorization forwards the endpoint, parameters, and headers", (t) => {
     const channel = "private-chat";
     const socketId = "123.456";
-    const endpoint = "/legacy/pusher/auth";
+    const endpoint = "/legacy/pusher/auth?tenant=blue#section&channel_name=ignored";
     const xhr = {open: t.mock.fn(), setRequestHeader: t.mock.fn(), send: t.mock.fn()};
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.Runtime, "createXHR", () => xhr);
