@@ -13,8 +13,8 @@ import {
     SubscriptionState
 } from "./interfaces";
 import {isolatePusherSink, isolatePusherSource, registerSendErrorReplayGuard} from "./isolation";
-import {ListenerCollection} from "./listenerCollection";
-import {ConnectionStateStream, IsolatedStream, receiveStream} from "./listenerStreams";
+import {ListenerCollection, SnapshotSet} from "./listenerCollection";
+import {ConnectionStateStream, IsolatedStream, receiveStream, SendErrorSelector} from "./listenerStreams";
 import {
     isMember,
     isMemberEvent,
@@ -138,7 +138,7 @@ export class MainPusherSource implements PusherSource {
         outboundChannels.clear();
         this.abandoned.dispose();
         this.sendErrors.forEach(({selectors}) =>
-            selectors.snapshot().forEach(listener => listeners.add(listener))
+            selectors.snapshot().forEach(({listener}) => listeners.add(listener))
         );
         this.sendErrors.clear();
         this.disposeClient();
@@ -251,12 +251,13 @@ export class MainPusherSource implements PusherSource {
             start: listener => {
                 if (this.disposed) return listener.complete();
                 const errors = this.channelSendErrors(channelName);
-                errors.selectors.add(listener);
+                const entry = {listener, selector};
+                errors.selectors.add(entry);
                 detach = () => {
-                    errors.selectors.delete(listener);
+                    errors.selectors.delete(entry);
                     if (errors.selectors.size === 0) this.sendErrors.delete(channelName);
                 };
-                if (errors.latest) this.notifySendError(listener, errors.latest);
+                if (errors.latest) listener.next(selector.prepareError(errors.latest));
             },
             stop: () => {
                 const remove = detach;
@@ -264,7 +265,8 @@ export class MainPusherSource implements PusherSource {
                 remove?.();
             }
         });
-        return this.guardSendErrorReplay(stream);
+        const selector = new SendErrorSelector(stream._prod);
+        return this.guardSendErrorReplay(selector);
     }
 
     public send(input: PayloadInput): void {
@@ -461,10 +463,10 @@ export class MainPusherSource implements PusherSource {
     }
 
     private guardSendErrorReplay(errors: Stream<SendError>): Stream<SendError> {
-        // Isolation maps the selector to a fresh stream that also needs interruptible delivery.
+        // A mapped selector from a wrapped source also needs interruptible delivery.
         const stream: Stream<SendError> =
-            errors instanceof MemoryStream
-                ? new StateStream(errors._prod, "Pusher send error listener threw")
+            errors instanceof MemoryStream && !(errors instanceof SendErrorSelector)
+                ? new SendErrorSelector(errors._prod)
                 : errors;
         // MemoryStream replays directly to additional listeners without starting the producer.
         const add = stream._add.bind(stream);
@@ -476,19 +478,19 @@ export class MainPusherSource implements PusherSource {
         const errors = this.sendErrors.get(error.payload.channelName);
         if (!errors) return;
         errors.latest = error;
-        errors.selectors.snapshot().forEach(listener => this.notifySendError(listener, error));
-    }
-
-    private notifySendError(listener: Listener<SendError>, error: SendError): void {
-        if (this.disposed) return;
-        listener.next({...error, payload: {...error.payload}});
+        const selectors = errors.selectors.snapshot();
+        // A listener can subscribe to any other selector from the first callback.
+        const snapshots = selectors.map(({selector}) => selector.prepareError(error));
+        selectors.forEach(({listener}, index) => {
+            if (!this.disposed) listener.next(snapshots[index]!);
+        });
     }
 
     private channelSendErrors(channelName: string): SendErrorStream {
         const existing = this.sendErrors.get(channelName);
         if (existing) return existing;
-        const errors = {
-            selectors: new ListenerCollection<SendError>()
+        const errors: SendErrorStream = {
+            selectors: new SnapshotSet()
         };
         this.sendErrors.set(channelName, errors);
         return errors;
@@ -1150,7 +1152,7 @@ interface ChannelState {
 
 interface SendErrorStream {
     latest?: SendError;
-    selectors: ListenerCollection<SendError>;
+    selectors: SnapshotSet<{listener: Listener<SendError>; selector: SendErrorSelector}>;
 }
 
 interface MemberStream {

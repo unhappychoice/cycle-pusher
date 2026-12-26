@@ -1,20 +1,20 @@
 import type {Listener} from "xstream";
 
-export class ListenerCollection<T> {
-    private readonly active = new Set<Listener<T>>();
-    private cached: readonly Listener<T>[] | undefined;
+export class SnapshotSet<T> {
+    private readonly active = new Set<T>();
+    private cached: readonly T[] | undefined;
 
     public get size(): number {
         return this.active.size;
     }
 
-    public add(listener: Listener<T>): void {
+    public add(listener: T): void {
         const size = this.size;
         this.active.add(listener);
         if (this.size !== size) this.cached = undefined;
     }
 
-    public delete(listener: Listener<T>): boolean {
+    public delete(listener: T): boolean {
         if (!this.active.delete(listener)) return false;
         this.cached = undefined;
         return true;
@@ -26,7 +26,9 @@ export class ListenerCollection<T> {
         this.cached = undefined;
     }
 
-    public snapshot(): readonly Listener<T>[] {
+    public snapshot(): readonly T[] {
         return (this.cached ??= [...this.active]);
     }
 }
+
+export class ListenerCollection<T> extends SnapshotSet<Listener<T>> {}
