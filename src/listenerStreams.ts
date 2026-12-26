@@ -24,13 +24,11 @@ export class IsolatedStream<T> extends Stream<T> {
     }
 
     public override _n(value: T): void {
-        this.dispatch.send(this._ils, this._d && this._dl, listener => {
-            try {
-                listener._n(value);
-            } catch (error) {
-                this.onError?.(error);
-            }
-        });
+        if (!this._d && this._ils.length === 1) {
+            this.notify(this._ils[0]!, value);
+            return;
+        }
+        this.dispatch.send(this._ils, this._d && this._dl, listener => this.notify(listener, value));
     }
 
     public override _c(): void {
@@ -40,6 +38,14 @@ export class IsolatedStream<T> extends Stream<T> {
     public override _x(): void {
         this.dispatch.invalidate();
         super._x();
+    }
+
+    private notify(listener: InternalListener<T>, value: T): void {
+        try {
+            listener._n(value);
+        } catch (error) {
+            this.onError?.(error);
+        }
     }
 }
 

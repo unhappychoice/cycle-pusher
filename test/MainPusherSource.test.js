@@ -173,6 +173,42 @@ for (const [scenario, select] of [
     });
 }
 
+test("delivers repeated events without copying the listener array for a single observer", t => {
+    const {source, channels} = makeSource();
+    const messages = source.select("room", "message");
+    const {values} = observe(messages);
+    const slice = t.mock.fn(Array.prototype.slice);
+    messages._ils.slice = slice;
+    const room = channels.get("room");
+
+    for (let index = 0; index < 10000; index++) room.emit("message", index);
+
+    assert.equal(values.length, 10000);
+    assert.equal(slice.mock.callCount(), 0);
+});
+
+test("snapshots the original listener before a debug listener replaces it", () => {
+    const {source, channels} = makeSource();
+    const messages = source.select("room", "message");
+    const deliveries = [];
+    const first = messages.subscribe({next: value => deliveries.push(["first", value])});
+    messages.setDebugListener({
+        next(value) {
+            deliveries.push(["debug", value]);
+            if (value === 1) {
+                first.unsubscribe();
+                messages.addListener({next: data => deliveries.push(["second", data])});
+            }
+        }
+    });
+
+    const room = channels.get("room");
+    room.emit("message", 1);
+    room.emit("message", 2);
+
+    assert.deepEqual(deliveries, [["debug", 1], ["first", 1], ["debug", 2], ["second", 2]]);
+});
+
 test("reuses dispatch snapshots until selector membership changes", t => {
     const {source, channels} = makeSource();
     observe(source.select("room", "message"));
