@@ -440,7 +440,8 @@ const composeAuthorizationQuery = (
     const reservedParams =
         options.transport === "jsonp" ? reservedJsonpParams[kind] : reservedAuthorizationParams;
     const reservedEntry = customEntries.find(([key]) => reservedParams.indexOf(key) !== -1);
-    if (reservedEntry) return new Error(`Reserved ${kind.toLowerCase()} parameter: ${reservedEntry[0]}`);
+    const reservedField = reservedEntry?.[0] ?? reservedEndpointField(options.endpoint, reservedParams);
+    if (reservedField) return new Error(`Reserved ${kind.toLowerCase()} parameter: ${reservedField}`);
     const queryParams: [string, string | undefined][] = [["socket_id", params.socketId]];
     if (params.channelName !== undefined) queryParams.push(["channel_name", params.channelName]);
     return encodeQuery(queryParams.concat(customEntries));
@@ -456,16 +457,23 @@ const encodeQuery = (entries: [string, string | undefined][]): string =>
         .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
         .join("&");
 
-const buildJsonpUrl = (endpoint: string, query: string, kind: AuthKind): string | Error => {
+const withoutFragment = (endpoint: string): string => {
     const fragmentIndex = endpoint.indexOf("#");
-    const queryEnd = fragmentIndex === -1 ? endpoint.length : fragmentIndex;
-    const endpointWithoutFragment = endpoint.slice(0, queryEnd);
-    const queryStart = endpointWithoutFragment.indexOf("?");
-    if (queryStart === -1) return `${endpointWithoutFragment}?${query}${endpoint.slice(queryEnd)}`;
-    const existingParams = new URLSearchParams(endpointWithoutFragment.slice(queryStart));
-    const reservedField = reservedJsonpParams[kind].find(key => existingParams.has(key));
-    if (reservedField) return new Error(`Reserved ${kind.toLowerCase()} parameter: ${reservedField}`);
-    return `${endpointWithoutFragment}&${query}${endpoint.slice(queryEnd)}`;
+    return fragmentIndex === -1 ? endpoint : endpoint.slice(0, fragmentIndex);
+};
+
+const reservedEndpointField = (endpoint: string, reservedParams: string[]): string | undefined => {
+    const url = withoutFragment(endpoint);
+    const queryStart = url.indexOf("?");
+    if (queryStart === -1) return undefined;
+    const params = new URLSearchParams(url.slice(queryStart));
+    return reservedParams.find(key => params.has(key));
+};
+
+const buildJsonpUrl = (endpoint: string, query: string): string => {
+    const url = withoutFragment(endpoint);
+    const separator = url.includes("?") ? "&" : "?";
+    return `${url}${separator}${query}${endpoint.slice(url.length)}`;
 };
 
 const authorizeJsonp = <T>(
@@ -481,11 +489,7 @@ const authorizeJsonp = <T>(
     };
     const id = runtime.nextAuthCallbackID;
     const callbackName = encodeURIComponent(`Pusher.auth_callbacks['${id}']`);
-    const url = buildJsonpUrl(options.endpoint, `callback=${callbackName}&${query}`, kind);
-    if (url instanceof Error) {
-        callback(url, null);
-        return undefined;
-    }
+    const url = buildJsonpUrl(options.endpoint, `callback=${callbackName}&${query}`);
     runtime.nextAuthCallbackID++;
     const callbacks = Pusher.auth_callbacks;
     const document = runtime.getDocument();
