@@ -47,7 +47,6 @@ export class MainPusherSource implements PusherSource {
     private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private retainAfterTrigger = new Map<string, boolean>();
     private draining = new Set<string>();
-    private deferredDrains = new SendQueue<string>();
     private remainingSends = SEND_BATCH_SIZE;
     private drainTimer: ReturnType<typeof setTimeout> | undefined;
     private sendErrors = new Map<string, SendErrorStream>();
@@ -110,7 +109,6 @@ export class MainPusherSource implements PusherSource {
         if (this.disposed) return;
         this.disposed = true;
         clearTimeout(this.drainTimer);
-        this.deferredDrains.clear();
         this.draining.clear();
         this.failures.dispose();
         this.sinkSubscription?.unsubscribe();
@@ -557,7 +555,13 @@ export class MainPusherSource implements PusherSource {
 
     private drain(channel: Channel, channelName: string): void {
         const queued = this.pending.get(channelName);
-        if (!queued || this.draining.has(channelName) || !this.canSend(channel)) return;
+        if (
+            !queued ||
+            this.draining.has(channelName) ||
+            this.pending.isDeferred(channelName) ||
+            !this.canSend(channel)
+        )
+            return;
 
         this.clearSubscriptionTimer(channelName);
         this.draining.add(channelName);
@@ -585,26 +589,22 @@ export class MainPusherSource implements PusherSource {
     }
 
     private continueDrain(channel: Channel, channelName: string): void {
-        if (this.pending.has(channelName) && this.canSend(channel)) {
-            this.deferredDrains.push(channelName);
-        } else {
-            this.draining.delete(channelName);
-        }
+        this.draining.delete(channelName);
+        const defer = this.pending.has(channelName) && this.canSend(channel);
+        if (defer) this.pending.defer(channelName);
 
         // Even a completed queue uses part of this turn's shared allowance.
-        if (this.disposed || (!this.deferredDrains.length && this.remainingSends === SEND_BATCH_SIZE)) return;
+        if (this.disposed || (!defer && this.remainingSends === SEND_BATCH_SIZE)) return;
         this.drainTimer ??= setTimeout(() => this.resumeDrains(), 0);
     }
 
     private resumeDrains(): void {
         this.drainTimer = undefined;
         this.remainingSends = SEND_BATCH_SIZE;
-        const count = this.deferredDrains.length;
-        for (let index = 0; index < count && this.remainingSends && this.deferredDrains.length; index++) {
-            const channelName = this.deferredDrains.dequeue();
-            this.draining.delete(channelName);
+        for (const channelName of this.pending.resumeDeferred()) {
             const receiver = this.channelState.receivers.get(channelName);
             if (receiver) this.drain(receiver.channel, channelName);
+            if (!this.remainingSends) break;
         }
     }
 

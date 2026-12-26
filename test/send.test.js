@@ -1007,7 +1007,7 @@ test("pauses a batch when a trigger starts reconnection and resumes in order aft
 });
 
 function queueAcrossChannels(count, size) {
-    const {sink, source, socket} = setup();
+    const {sink, source, socket, errors} = setup();
     const values = Array.from({length: size}, (_, data) => data);
     const channels = Array.from({length: count}, (_, index) => {
         const channelName = index === 0 ? payload.channelName : `private-room-${index}`;
@@ -1016,8 +1016,53 @@ function queueAcrossChannels(count, size) {
         return socket.channel(channelName);
     });
     socket.connect();
-    return {sink, source, channels};
+    return {sink, source, socket, channels, errors};
 }
+
+test("sends immediately after reconnecting before a discarded batch resumes", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, socket, channels: [channel], errors} = queueAcrossChannels(1, 101);
+    succeed(channel);
+    assert.equal(channel.sent.length, 100);
+
+    socket.changeState("unavailable");
+    assert.deepEqual(errors, [{
+        payload: {...payload, data: 100}, reason: "connection-unavailable", cause: "unavailable"
+    }]);
+    socket.changeState("connecting");
+    socket.connect();
+    succeed(channel);
+    sink.shamefullySendNext(payload);
+
+    assert.deepEqual(channel.sent[100], [payload.eventName, payload.data]);
+    t.mock.timers.runAll();
+    assert.equal(channel.sent.length, 101);
+});
+
+test("a failed subscription loses its deferred turn when its queue is replaced", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, channels} = queueAcrossChannels(3, 101);
+    const [first, replaced, other] = channels;
+    channels.forEach(succeed);
+    const order = [];
+    first.trigger = () => {
+        replaced.subscribed = false;
+        replaced.emit("pusher:subscription_error");
+        succeed(replaced);
+        sink.shamefullySendNext({...payload, channelName: replaced.name, data: "new"});
+        return true;
+    };
+    replaced.trigger = (_event, data) => {
+        order.push(data);
+        if (data === "new") sink.shamefullySendNext({...payload, channelName: replaced.name, data: "nested"});
+        return true;
+    };
+    other.trigger = (_event, data) => order.push(data);
+
+    t.mock.timers.runAll();
+    // The first channel uses one send, leaving 99 for the other channel before the nested send.
+    assert.deepEqual(order, ["new", ...Array.from({length: 99}, (_, id) => id), "nested", 99, 100]);
+});
 
 test("shares the queued send budget across synchronous subscription successes", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
