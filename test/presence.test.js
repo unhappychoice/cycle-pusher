@@ -722,6 +722,31 @@ test("resubscription during a reset supersedes the empty roster for later select
     assert.deepEqual(second.values, [[{id: "alice", info: "Alice"}], [{id: "bob", info: "Bob"}]]);
 });
 
+test("resetting one roster preserves a synchronous resubscription on another channel", () => {
+    const a = presenceChannel({alice: "Alice"});
+    const b = presenceChannel({bob: "Bob"});
+    const source = sourceFor({"presence-a": a, "presence-b": b});
+    source.selectMembers("presence-a").addListener({
+        next: members => {
+            if (members.length === 0) {
+                b.members.members = {carol: "Carol"};
+                b.subscribed = true;
+                b.emit(SUBSCRIPTION_SUCCEEDED, b.members);
+            }
+        }
+    });
+    const members$ = source.selectMembers("presence-b");
+    const roster = observe(members$);
+
+    a.subscribed = false;
+    b.subscribed = false;
+    source.pusher.connection.emit("connecting");
+
+    const replacement = [{id: "carol", info: "Carol"}];
+    assert.deepEqual(roster.values, [[{id: "bob", info: "Bob"}], replacement]);
+    assert.deepEqual(observe(members$).values, [replacement]);
+});
+
 ["success", "roster"].forEach(first => {
     test(`resubscription success replays the ready roster with ${first} registered first`, t => {
         const {source, channel, send} = presence(t);
