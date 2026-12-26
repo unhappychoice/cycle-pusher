@@ -173,6 +173,40 @@ test("a reentrant send error selector gets one replay and joins the next dispatc
     ]);
 });
 
+for (const isolated of [false, true]) {
+    test(`replays the current error once across ${isolated ? "isolated" : "root"} selectors during dispatch`, t => {
+        const {sink, source} = setupDriver(t.mock);
+        t.after(() => source.dispose());
+        const owner = isolated ? source.isolateSource(source, "team") : source;
+        const channelName = isolated ? "private-team.outbox" : missing.channelName;
+        const select = () => owner.selectSendErrors(missing.channelName);
+        const second = select();
+        const received = [];
+        const record = name => ({next: ({payload}) => received.push([name, payload.channelName, payload.data])});
+        select().addListener({
+            next: ({payload}) => {
+                if (payload.data !== 2) return;
+                second.take(1).addListener(record("once"));
+                second.addListener(record("reused"));
+                select().addListener(record("fresh"));
+                received.push("callback finished");
+            }
+        });
+        second.addListener(record("original"));
+
+        for (const data of [1, 2]) sink.shamefullySendNext({...missing, channelName, data});
+
+        assert.deepEqual(received, [
+            ["original", missing.channelName, 1],
+            ["once", missing.channelName, 2],
+            ["reused", missing.channelName, 2],
+            ["fresh", missing.channelName, 2],
+            "callback finished",
+            ["original", missing.channelName, 2]
+        ]);
+    });
+}
+
 test("shares send errors until the last selector stops and can observe again", ({mock}) => {
     mock.timers.enable({apis: ["setTimeout"]});
     const {sink, source} = setupDriver(mock);
