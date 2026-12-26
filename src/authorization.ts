@@ -549,8 +549,5 @@ const sanitizeAjaxError = (error: Error | null, kind: AuthKind): typeof error =>
     return new HTTPAuthError(status, message);
 };
 
-const paramEntries = (params?: Record<string, string>): [string, string | undefined][] => {
-    const entries: [string, string | undefined][] = [];
-    for (const key in params) entries.push([key, params[key]]);
-    return entries;
-};
+const paramEntries = (params?: Record<string, string>): [string, string | undefined][] =>
+    params ? Object.keys(params).map(key => [key, params[key]]) : [];
