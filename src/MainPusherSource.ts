@@ -14,7 +14,7 @@ import {
 } from "./interfaces";
 import {isolatePusherSink, isolatePusherSource, registerSendErrorReplayGuard} from "./isolation";
 import {ListenerCollection} from "./listenerCollection";
-import {ConnectionStateStream, IsolatedStream, receiveStream} from "./listenerStreams";
+import {ConnectionStateStream, IsolatedStream, receiveStream, SendErrorSelector} from "./listenerStreams";
 import {
     isMember,
     isMemberEvent,
@@ -248,7 +248,9 @@ export class MainPusherSource implements PusherSource {
         if (this.disposed) return Stream.empty();
         let detach: (() => void) | undefined;
         const stream = Stream.createWithMemory<SendError>({
-            start: listener => {
+            start: output => {
+                // xstream passes the SendErrorSelector running this producer as its listener.
+                const listener = output as SendErrorListener;
                 if (this.disposed) return listener.complete();
                 const errors = this.channelSendErrors(channelName);
                 errors.selectors.add(listener);
@@ -256,7 +258,7 @@ export class MainPusherSource implements PusherSource {
                     errors.selectors.delete(listener);
                     if (errors.selectors.size === 0) this.sendErrors.delete(channelName);
                 };
-                if (errors.latest) this.notifySendError(listener, errors.latest);
+                if (errors.latest) listener.next(listener.prepareError(errors.latest));
             },
             stop: () => {
                 const remove = detach;
@@ -461,10 +463,10 @@ export class MainPusherSource implements PusherSource {
     }
 
     private guardSendErrorReplay(errors: Stream<SendError>): Stream<SendError> {
-        // Isolation maps the selector to a fresh stream that also needs interruptible delivery.
+        // A decorated selector may still need a guarded stream after isolation maps it.
         const stream: Stream<SendError> =
             errors instanceof MemoryStream
-                ? new StateStream(errors._prod, "Pusher send error listener threw")
+                ? new SendErrorSelector(errors._prod, "Pusher send error listener threw")
                 : errors;
         // MemoryStream replays directly to additional listeners without starting the producer.
         const add = stream._add.bind(stream);
@@ -476,19 +478,18 @@ export class MainPusherSource implements PusherSource {
         const errors = this.sendErrors.get(error.payload.channelName);
         if (!errors) return;
         errors.latest = error;
-        errors.selectors.snapshot().forEach(listener => this.notifySendError(listener, error));
-    }
-
-    private notifySendError(listener: Listener<SendError>, error: SendError): void {
-        if (this.disposed) return;
-        listener.next({...error, payload: {...error.payload}});
+        const selectors = errors.selectors.snapshot();
+        const snapshots = selectors.map(selector => selector.prepareError(error));
+        selectors.forEach((selector, index) => {
+            if (!this.disposed) selector.next(snapshots[index]!);
+        });
     }
 
     private channelSendErrors(channelName: string): SendErrorStream {
         const existing = this.sendErrors.get(channelName);
         if (existing) return existing;
         const errors = {
-            selectors: new ListenerCollection<SendError>()
+            selectors: new ListenerCollection<SendError, SendErrorListener>()
         };
         this.sendErrors.set(channelName, errors);
         return errors;
@@ -1148,9 +1149,11 @@ interface ChannelState {
     outboundChannels: Set<string>;
 }
 
+type SendErrorListener = Listener<SendError> & SendErrorSelector;
+
 interface SendErrorStream {
     latest?: SendError;
-    selectors: ListenerCollection<SendError>;
+    selectors: ListenerCollection<SendError, SendErrorListener>;
 }
 
 interface MemberStream {

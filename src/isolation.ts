@@ -8,6 +8,7 @@ import {
     SendError,
     SubscriptionState
 } from "./interfaces";
+import {SendErrorSelector} from "./listenerStreams";
 import {scopeChannelName, scopePayload, validateBaseChannelName} from "./scope";
 
 export const isolatePusherSink = (sink: Stream<PayloadInput>, scope: string): Stream<PayloadInput> =>
@@ -61,7 +62,13 @@ class ScopedPusherSource implements PusherSource {
 
     public selectSendErrors(channelName: string): Stream<SendError> {
         const guard = replayGuards.get(this.source);
-        const errors = this.source.selectSendErrors(this.resolveChannelName(channelName)).map(error => {
+        const selector = this.source.selectSendErrors(this.resolveChannelName(channelName));
+        // Keep a single replay cache so scoped listeners see prepared errors during dispatch.
+        if (guard && selector instanceof SendErrorSelector) {
+            selector.localChannelName = channelName;
+            return selector;
+        }
+        const errors = selector.map(error => {
             // Only the driver guarantees a fresh snapshot per selector, including on replay.
             if (!guard) return {...error, payload: {...error.payload, channelName}};
             error.payload.channelName = channelName;
