@@ -415,7 +415,8 @@ const withChannelAuthorization = (
         channelAuthorization: {value: channelAuthorization, enumerable: true}
     });
 
-const isValidPresenceChannelData = (channelData: string): boolean => {
+const isValidPresenceChannelData = (channelData: unknown): boolean => {
+    if (typeof channelData !== "string") return false;
     try {
         const userId = JSON.parse(channelData)?.user_id;
         return typeof userId === "string" || typeof userId === "number";
