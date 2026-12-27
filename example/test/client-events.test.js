@@ -205,6 +205,9 @@ test('disables sending on transport close until the replacement subscription suc
         sender.click();
         await flushStreams();
         assert.equal(receiver.message(), '{"key":"value"}');
+        assert.equal(receiver.status(), 'Connection: connected');
+        assert.equal(receiver.subscriptionStatus(), 'Subscription: ready');
+        assert.equal(receiver.disabled(), false);
         assert.equal(sender.message(), waiting);
         assert.equal(receivingClient.deliveries, 1);
 
