@@ -513,6 +513,47 @@ test("channel creation errors reach the listener only when it starts", t => {
     assert.equal(pusher.channel("#room"), undefined);
 });
 
+test("selectors started while connecting share one subscription per channel on connection", t => {
+    const pusher = new OfflinePusher("test", {
+        cluster: "mt1",
+        channelAuthorization: {
+            customHandler: (_, callback) => callback(null, {auth: "test", channel_data: JSON.stringify({user_id: "ada"})})
+        }
+    });
+    const source = new MainPusherSource(pusher);
+    t.after(() => source.dispose());
+    pusher.changeState("connecting");
+    const subscribe = t.mock.method(pusher, "subscribe");
+    const rooms = ["presence-one", "presence-two"];
+    const selectors = rooms.flatMap(room => Array.from({length: 2}, () => ({
+        room,
+        payloads: listen(source.select(room, "client-message")).values,
+        events: listen(source.selectWithMetadata(room, "client-message")).values,
+        rosters: listen(source.selectMembers(room)).values
+    })));
+    assert.equal(subscribe.mock.callCount(), 0);
+    assert.deepEqual(pusher.sent, []);
+
+    pusher.changeState("connected");
+    assert.deepEqual(subscribe.mock.calls.map(call => call.arguments[0]).sort(), rooms);
+    assert.deepEqual(pusher.sent.map(([event, data]) => [event, data.channel]).sort(),
+        rooms.map(room => ["pusher:subscribe", room]));
+
+    rooms.forEach(room => {
+        const channel = pusher.channel(room);
+        channel.handleEvent({
+            event: "pusher_internal:subscription_succeeded",
+            data: {presence: {hash: {ada: "Ada"}, count: 1}}
+        });
+        channel.handleEvent({event: "client-message", data: room, user_id: "ada"});
+    });
+    selectors.forEach(({room, payloads, events, rosters}) => {
+        assert.deepEqual(payloads, [room]);
+        assert.deepEqual(events, [{data: room, metadata: {user_id: "ada"}}]);
+        assert.deepEqual(rosters, [[{id: "ada", info: "Ada"}]]);
+    });
+});
+
 test("selectors share a presence subscription during authorization and acknowledgement", t => {
     const authorize = t.mock.fn();
     const pusher = new OfflinePusher("test", {

@@ -27,6 +27,7 @@ test('disables sending on transport close until the replacement subscription suc
 
         constructor() {
             FakePusher.instances.push(this);
+            clients.push(this);
         }
 
         createTransport() {
@@ -65,9 +66,7 @@ test('disables sending on transport close until the replacement subscription suc
         };
 
         subscribe(channelName) {
-            const channel = this.channels.add(channelName);
-            if (!clients.includes(this)) clients.push(this);
-            return channel;
+            return this.channels.add(channelName);
         }
 
         addChannel(channelName) {
