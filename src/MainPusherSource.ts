@@ -68,7 +68,9 @@ export class MainPusherSource implements PusherSource {
         _stop: () => {}
     });
     private disposed = false;
-    private readonly abandoned = new AbandonedSubscriptions(this.pusher);
+    private readonly abandoned = new AbandonedSubscriptions(this.pusher, transport =>
+        this.rotateConnection(transport)
+    );
     private acknowledgements = new SubscriptionAcknowledgements(
         (channel, reconnect) => this.recoverSubscription(channel, reconnect),
         this.abandoned,
@@ -665,14 +667,26 @@ export class MainPusherSource implements PusherSource {
             type: "SubscriptionError",
             error: "Channel subscription acknowledgement timed out"
         };
+        const transport = reconnect ? this.pusher.connection.connection : undefined;
         this.failSubscription(channel.name, error);
-        if (this.disposed) return;
-        if (reconnect) this.pusher.disconnect();
-        try {
+        this.rotateConnection(transport, () => {
             const listeners = receiver?.events.get(SUBSCRIPTION_ERROR);
             if (listeners) this.dispatch(listeners, error);
+        });
+    }
+
+    private rotateConnection(
+        transport: Pusher["connection"]["connection"] | undefined,
+        notify?: () => void
+    ): void {
+        if (this.disposed) return;
+        // Failure listeners may already have started a replacement connection.
+        const rotate = transport && transport === this.pusher.connection.connection;
+        if (rotate) this.pusher.disconnect();
+        try {
+            notify?.();
         } finally {
-            if (reconnect && !this.disposed) this.pusher.connect();
+            if (rotate && !this.disposed) this.pusher.connect();
         }
     }
 
@@ -950,8 +964,7 @@ export class MainPusherSource implements PusherSource {
         try {
             if (this.acknowledgements.isExpired(receiver.channel)) {
                 // Acknowledgements identify only the channel, so an explicit retry needs a fresh socket.
-                this.pusher.disconnect();
-                if (!this.disposed) this.pusher.connect();
+                this.rotateConnection(connection);
             } else if (!receiver.channel.subscriptionPending || receiver.channel.subscriptionCancelled) {
                 this.pusher.subscribe(channelName);
             }
