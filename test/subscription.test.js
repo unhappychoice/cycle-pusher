@@ -1667,6 +1667,27 @@ test("stalled AJAX sign-in times out once on an open connection and ignores late
     assert.equal(errors.length, 1);
 });
 
+test("closing a shared transport aborts pending channel authorization and AJAX sign-in together", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {source, pusher, requests, sendEvent} = setupAjaxSignin(t);
+    const transport = pusher.connection.connection;
+    const initialListeners = transport.listenerCount("closed");
+    const errors = t.mock.fn();
+    pusher.user.bind("pusher:signin_error", errors);
+    source.select("private-chat", "pusher:subscription_error").addListener({next: errors});
+    pusher.signin();
+
+    assert.equal(transport.listenerCount("closed"), initialListeners + 1);
+    assert.deepEqual(requests.map(xhr => xhr.abort.mock.callCount()), [0, 0]);
+    transport.emit("closed");
+    assert.deepEqual(requests.map(xhr => xhr.abort.mock.callCount()), [1, 1]);
+
+    finishAuthorization(requests[0], {auth: "test-key:signature"});
+    finishAuthorization(requests[1], {auth: "signin", user_data: JSON.stringify({id: "alice"})});
+    assert.equal(sendEvent.mock.callCount(), 0);
+    assert.equal(errors.mock.callCount(), 0);
+});
+
 test("reconnecting aborts each stalled AJAX sign-in once and disposal aborts the last one", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const {source, pusher, requests, sendEvent} = setupAjaxSignin(t);
