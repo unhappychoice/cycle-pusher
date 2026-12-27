@@ -123,8 +123,15 @@ the [same channel namespace](../README.md#isolation).
 
 ### Leaving a channel before acknowledgement
 
-When the last receive listener leaves and no [outbound send](#sending-client-events)
-keeps the channel active, cleanup depends on whether Pusher has sent `pusher:subscribe`.
+To leave a channel, stop listening to both its receive selectors and
+[`selectSubscriptionState(channelName)`](#subscription-state). For example, if
+you stop listening to messages but keep watching the subscription status,
+the driver keeps the channel registered. A `selectSendErrors` listener alone
+does not keep it registered.
+
+Once those receive and state listeners have stopped and no
+[queued send or outbound hold](#sending-client-events) keeps the channel active,
+cleanup depends on whether Pusher has sent `pusher:subscribe`.
 
 - **During authorization**, the driver cancels the pending authorization and
   removes the channel immediately. No subscribe frame has been sent, so the
