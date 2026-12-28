@@ -260,7 +260,12 @@ export const installAuthorization = (
             if (responseReceived || settled) return;
             responseReceived = true;
             if (error) return finish(error, data);
-            const response = normalizeChannelAuthorization(params.channelName, data);
+            let response: ReturnType<typeof normalizeChannelAuthorization>;
+            try {
+                response = normalizeChannelAuthorization(params.channelName, data);
+            } catch (error) {
+                return finish(toAuthorizationError(error), null);
+            }
             if (response instanceof Error) return finish(response, null);
             // Keep the deadline active until Pusher can process an auth-only presence response.
             if (params.channelName.startsWith("presence-") && response.channel_data == null) {
