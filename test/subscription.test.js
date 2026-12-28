@@ -2943,6 +2943,48 @@ test("a synchronous authorization throw during connection fails queued sends bef
     assert.equal(sendErrors.length, 1);
 });
 
+function createSourceWithThrowingCleanup(t) {
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const customHandler = (_, callback) => {
+        callback(null, {auth: "test-key:signature"});
+        throw new Error("Cleanup failed");
+    };
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    return {source, pusher: Pusher.instances.at(-1)};
+}
+
+test("an authorizer cleanup error leaves a single subscription pending until acknowledgement", (t) => {
+    const {source, pusher} = createSourceWithThrowingCleanup(t);
+    const transport = completeHandshake(t, pusher.connection, "123.456");
+    const channel = "private-chat";
+    const messages = [];
+    const states = [];
+    source.select(channel, "message").addListener({next: data => messages.push(data), error: assert.fail});
+    assert.equal(pusher.channel(channel).subscriptionPending, true);
+    source.selectSubscriptionState(channel).addListener({next: state => states.push(state), error: assert.fail});
+    assert.deepEqual(states, [{status: "joining"}]);
+    assert.equal(transport.send_event.mock.callCount(), 1);
+
+    transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    transport.emit("message", {channel, event: "message", data: "hello"});
+    assert.deepEqual(states, [{status: "joining"}, {status: "ready"}]);
+    assert.deepEqual(messages, ["hello"]);
+});
+
+test("an authorizer cleanup error allows automatic subscription of the next channel", (t) => {
+    const {source, pusher} = createSourceWithThrowingCleanup(t);
+    const channels = ["private-first", "private-second"];
+    channels.forEach(channel => source.select(channel, "message").addListener({next: assert.fail}));
+
+    const transport = completeHandshake(t, pusher.connection, "123.456");
+    const frames = transport.send_event.mock.calls.map(({arguments: [event, data]}) => [event, data.channel]);
+    assert.deepEqual(frames, channels.map(channel => ["pusher:subscribe", channel]));
+});
+
 test("custom authorization preserves exceptions from the result callback", (t) => {
     t.mock.method(Pusher.prototype, "connect", () => {});
     const source = makePusherDriver("test-key", {

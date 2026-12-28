@@ -253,8 +253,11 @@ export const installAuthorization = (
         }, AUTHORIZATION_TIMEOUT_MS);
 
         const release = track(cancel);
+        let resultDelivered = false;
         const finish: AuthorizationCallback = (error, data) => {
-            if (settle()) deliver(error, data);
+            if (!settle()) return;
+            deliver(error, data);
+            resultDelivered = true;
         };
         const onResult: AuthorizationCallback = (error, data) => {
             if (responseReceived || settled) return;
@@ -293,6 +296,7 @@ export const installAuthorization = (
                 channelAuthorizer(params, onResult);
             }
         } catch (error) {
+            if (!transportOptions && resultDelivered) return;
             if (!settle()) throw error;
             if (!transportOptions) return deliver(toAuthorizationError(error), null);
             const name = transportOptions.transport === "jsonp" ? "JSONP" : "AJAX";
