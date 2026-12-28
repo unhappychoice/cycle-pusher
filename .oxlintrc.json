@@ -6,6 +6,7 @@
   },
   "rules": {
     "eqeqeq": ["error", "always", {"null": "ignore"}],
+    "no-prototype-builtins": "error",
     "typescript/ban-ts-comment": "error"
   },
   "options": {
