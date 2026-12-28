@@ -959,8 +959,8 @@ test("expired encrypted subscriptions ignore key refreshes until a fresh subscri
     assert.deepEqual(messages, ["fresh"]);
 });
 
-for (const order of ["before", "after"]) {
-    test(`cleans up an expired retry acknowledged ${order} listener removal`, (t) => {
+for (const outcome of ["acknowledged before removal", "acknowledged after removal", "resumed before acknowledgement"]) {
+    test(`handles an expired retry (${outcome})`, (t) => {
         mockTeardownTimers(t);
         t.mock.method(Pusher.prototype, "connect", () => {});
         const source = makePusherDriver("test-key", {
@@ -985,14 +985,24 @@ for (const order of ["before", "after"]) {
             retry.emit("message", {channel: name, event: "pusher_internal:subscription_succeeded", data: {}});
         acknowledge("working");
         t.mock.timers.tick(10_000);
-        if (order === "before") {
+        if (outcome === "acknowledged before removal") {
             acknowledge(channel);
             assert.equal(pusher.channel(channel).subscribed, false);
         }
 
         subscription.unsubscribe();
         t.mock.timers.tick(0);
-        if (order === "after") {
+        if (outcome === "resumed before acknowledgement") {
+            assert.equal(pusher.channel(channel).subscriptionCancelled, true);
+            assert.equal(retry.close.mock.callCount(), 0);
+            assert.equal(pusher.channel("working").subscribed, true);
+            source.select(channel, "message").addListener({});
+            assert.equal(retry.close.mock.callCount(), 1);
+            assert.equal(connect.mock.callCount(), 2);
+            assert.equal(pusher.channel("working").subscribed, false);
+            return;
+        }
+        if (outcome === "acknowledged after removal") {
             assert.equal(pusher.channel(channel).subscriptionCancelled, true);
             acknowledge(channel);
         }

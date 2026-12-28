@@ -123,8 +123,9 @@ the [same channel namespace](../README.md#isolation).
 
 ### Leaving a channel before acknowledgement
 
-When the last receive listener leaves and no [outbound send](#sending-client-events)
-keeps the channel active, cleanup depends on whether Pusher has sent `pusher:subscribe`.
+Cleanup starts only after all receive and [`selectSubscriptionState(channelName)`](#subscription-state)
+listeners have stopped and no queued sends or [outbound hold](#sending-client-events)
+remain. What happens next depends on whether Pusher has sent `pusher:subscribe`.
 
 - **During authorization**, the driver cancels the pending authorization and
   removes the channel immediately. No subscribe frame has been sent, so the
@@ -135,9 +136,17 @@ keeps the channel active, cleanup depends on whether Pusher has sent `pusher:sub
   open. If an acknowledgement arrives while still cancelled, Pusher sends
   `pusher:unsubscribe` and removes the channel, even after the deadline.
 
-Listening again while the request is still pending resumes it without sending
-another subscribe frame. The original deadline applies unless it expired while
-cancelled. In that case, the driver starts a new 10-second deadline on resumption.
+If you start a new receive selector before a late acknowledgement arrives,
+the order of cancellation and timeout matters.
+
+- **Cancelled before the deadline.** Listening again resumes the pending request
+  on the same socket without another subscribe frame. The original deadline
+  applies unless it expired while cancelled. In that case, a new 10-second
+  deadline starts when you resume.
+- **Timed out while active after using the automatic retry.** Cancelling the
+  expired attempt leaves it pending. Listening again immediately reconnects
+  the shared socket, even if this is the only cancelled channel. Other
+  subscriptions are interrupted until Pusher resubscribes.
 
 As soon as **32 cancelled channels** are awaiting acknowledgement on the same
 socket, the driver reconnects once to clear them, regardless of their deadlines.
