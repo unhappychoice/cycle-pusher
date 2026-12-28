@@ -170,11 +170,7 @@ export class MainPusherSource implements PusherSource {
                 const observer: Listener<SubscriptionState> = {
                     next: state => listener._n(state),
                     error: error => listener._e(error),
-                    complete: () => {
-                        // Cancel xstream's deferred stop before completing a detached stream.
-                        stream.addListener({});
-                        listener._c();
-                    }
+                    complete: () => listener._c()
                 };
                 observers.add(observer);
                 detach = () => {
@@ -192,11 +188,10 @@ export class MainPusherSource implements PusherSource {
                 remove?.();
             }
         };
-        const stream = new SubscriptionStateStream(
+        return new SubscriptionStateStream(
             () => (detach ? this.channelState.receivers.get(channelName)?.subscriptionState : undefined),
             producer
         );
-        return stream;
     }
 
     public select(channelName: string, eventName: string): Stream<any> {
@@ -351,7 +346,7 @@ export class MainPusherSource implements PusherSource {
                         emitted = true;
                         listener.error(error);
                     },
-                    complete: () => this.completeListener(listener)
+                    complete: () => listener.complete()
                 };
                 roster.listeners.add(rosterListener);
                 detach = () => {
@@ -415,21 +410,10 @@ export class MainPusherSource implements PusherSource {
                 errors.push(error);
             }
         };
-        [this.channelResets$, this.connectionState$].forEach(stream =>
-            complete(() => {
-                // Cancel xstream's deferred stop if the last listener just unsubscribed.
-                stream.addListener({});
-                stream.shamefullySendComplete();
-            })
-        );
-        listeners.forEach(listener => complete(() => this.completeListener(listener)));
+        complete(() => this.channelResets$.shamefullySendComplete());
+        complete(() => this.connectionState$.shamefullySendComplete());
+        listeners.forEach(listener => complete(() => listener.complete()));
         if (errors.length) throw errors[0];
-    }
-
-    private completeListener<T>(listener: Listener<T>): void {
-        // xstream passes the stream itself to producer.start. Cancel its deferred stop too.
-        if (listener instanceof Stream) listener.addListener({});
-        listener.complete();
     }
 
     private bindConnection<T>(

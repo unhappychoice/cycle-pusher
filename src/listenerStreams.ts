@@ -32,7 +32,7 @@ export class IsolatedStream<T> extends Stream<T> {
     }
 
     public override _c(): void {
-        completeStream(this, this._ils, this._d && this._dl);
+        completeStream(this, this._ils, this._d && this._dl, this._stopID);
     }
 
     public override _x(): void {
