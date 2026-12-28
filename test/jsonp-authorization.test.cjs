@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const {EventEmitter} = require("node:events");
+const authorizationParams = require("./authorization-params.cjs");
 const attachMockTransport = require("./mock-transport.cjs");
 const {before, test} = require("node:test");
 const Stream = require("xstream").default;
@@ -35,6 +36,29 @@ before(t => {
     t.mock.method(Pusher.prototype, "connect", () => {});
     ({makePusherDriver} = require("../dist"));
 });
+
+for (const [name, prototype] of [["inherited properties", {internalToken: "sample"}], ["a null prototype", null]]) {
+    test(`JSONP authorization sends only own parameters with ${name}`, t => {
+        const {source} = connect(t, false, authorizationParams(prototype));
+        source.select(channel, "message").addListener({next() {}});
+        assertOwnParams();
+    });
+
+    test(`JSONP sign-in sends only own parameters with ${name}`, t => {
+        const {pusher} = signinClient(t, authorizationParams(prototype));
+        pusher.signin();
+        assertOwnParams();
+    });
+}
+
+function assertOwnParams() {
+    assert.equal(scripts.size, 1);
+    const [script] = scripts;
+    const {searchParams} = new URL(script.src, "https://example.test");
+    assert.deepEqual(searchParams.getAll("locale"), ["en US"]);
+    assert.deepEqual(searchParams.getAll("scope"), ["a&b"]);
+    assert.equal(searchParams.has("internalToken"), false);
+}
 
 for (const flow of ["channel authorization", "sign-in"]) {
     test(`disposal while resolving JSONP ${flow} parameters prevents script creation`, t => {
