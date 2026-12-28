@@ -1361,6 +1361,7 @@ function mockAuthorizationRequests(t) {
 
 [
     ["malformed channel_data", {auth: "test-key:test-signature", channel_data: "{"}, "Invalid presence authorization channel_data"],
+    ["an array containing valid channel_data JSON", {auth: "test-key:test-signature", channel_data: ['{"user_id":"alice"}']}, "Invalid presence authorization channel_data"],
     ["channel_data that decodes to null", {auth: "test-key:test-signature", channel_data: "null"}, "Invalid presence authorization channel_data"],
     ["a missing user_id", {auth: "test-key:test-signature", channel_data: "{}"}, "Invalid presence authorization channel_data"],
     ["a boolean user_id", {auth: "test-key:test-signature", channel_data: '{"user_id":true}'}, "Invalid presence authorization channel_data"],
