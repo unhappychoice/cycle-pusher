@@ -2012,6 +2012,36 @@ function finishAuthorization(xhr, response) {
     xhr.onreadystatechange();
 }
 
+test("a throwing async authorization response getter fails immediately and allows a retry", async t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const callbacks = [];
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: (_, callback) => callbacks.push(callback)},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const transport = completeHandshake(t, pusher.connection, "123.456");
+    const channel = "private-test";
+    const errors = [];
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+
+    await nextTurn();
+    assert.doesNotThrow(() => callbacks[0](null, {
+        get auth() { throw new Error("bad response"); },
+    }));
+    assert.deepEqual(errors, [{type: "AuthError", error: "bad response"}]);
+    t.mock.timers.tick(10_000);
+    assert.equal(errors.length, 1);
+
+    source.select(channel, "message").addListener({next: assert.fail});
+    callbacks[1](null, {auth: "test-signature"});
+    assert.equal(transport.send_event.mock.callCount(), 1);
+    transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.equal(pusher.channel(channel).subscribed, true);
+});
+
 test("automatic subscriptions continue after an authorizer throws an unstringifiable value and allow a retry", (t) => {
     t.mock.method(Pusher.prototype, "connect", () => {});
     const socketId = "123.456";
