@@ -428,6 +428,42 @@ test("coalesces acknowledgement timeouts across channels and allows an explicit 
     assert.equal(connect.mock.callCount(), 2);
 });
 
+test("shares one reconnect when a timeout listener retries another expired channel", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const {connection} = pusher;
+    const connect = t.mock.method(pusher, "connect", () => connection.updateState("connecting"));
+    const disconnect = t.mock.method(pusher, "disconnect");
+    completeHandshake(t, connection, "123.456");
+    const first = [];
+    source.selectSubscriptionState("first").addListener({next: ({status}) => first.push(status)});
+    t.mock.timers.tick(10_000);
+    completeHandshake(t, connection, "789.012");
+    t.mock.timers.tick(10_000);
+    assert.equal(first.at(-1), "failed");
+    assert.equal(connect.mock.callCount(), 1);
+
+    const second = [];
+    source.selectSubscriptionState("second").addListener({next: ({status}) => {
+        second.push(status);
+        if (status === "failed") source.select("first", "message").addListener({});
+    }});
+    t.mock.timers.tick(10_000);
+    assert.ok(second.includes("failed"));
+    assert.equal(disconnect.mock.callCount(), 2);
+    assert.equal(connect.mock.callCount(), 2);
+
+    const replacement = completeHandshake(t, connection, "345.678");
+    for (const channel of ["first", "second"]) {
+        replacement.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    }
+    assert.equal(first.at(-1), "ready");
+    assert.equal(second.at(-1), "ready");
+});
+
 for (const outcome of ["success", "failure"]) {
     test(`error selectors started on the second acknowledgement timeout observe only retry ${outcome}`, t => {
         t.mock.timers.enable({apis: ["setTimeout"]});

@@ -9,10 +9,12 @@ interface Cancellation {
 }
 
 export class AbandonedSubscriptions {
-    private disposed = false;
     private readonly cancelled = new Map<Channel, Cancellation>();
 
-    constructor(private readonly pusher: Pusher) {}
+    constructor(
+        private readonly pusher: Pusher,
+        private readonly rotateConnection: (transport: Pusher["connection"]["connection"]) => void
+    ) {}
 
     public cancel(channel: Channel): void {
         if (!this.cancelled.has(channel)) {
@@ -22,11 +24,11 @@ export class AbandonedSubscriptions {
             this.cancelled.set(channel, {onError});
             channel.bind(SUBSCRIPTION_ERROR, onError);
         }
+        const transport = this.pusher.connection.connection;
         this.pusher.unsubscribe(channel.name);
         if (this.cancelled.size >= MAX_CANCELLED_CHANNELS && this.pusher.connection.state === "connected") {
             // Acknowledgements carry only a channel name. Rotate once for the whole batch.
-            this.pusher.disconnect();
-            if (!this.disposed) this.pusher.connect();
+            this.rotateConnection(transport);
         }
     }
 
@@ -60,7 +62,6 @@ export class AbandonedSubscriptions {
     }
 
     public dispose(): void {
-        this.disposed = true;
         this.cancelled.forEach((_, channel) => this.release(channel));
     }
 
