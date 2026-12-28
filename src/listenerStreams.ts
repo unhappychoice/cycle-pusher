@@ -16,6 +16,10 @@ export class ConnectionStateStream extends StateStream<ConnectionState> {
 export class SendErrorSelector extends StateStream<SendError> {
     public localChannelName?: string;
 
+    constructor(producer: InternalProducer<SendError>) {
+        super(producer, "Pusher send error listener threw");
+    }
+
     public prepareError(error: SendError): SendError {
         const channelName = this.localChannelName ?? error.payload.channelName;
         const snapshot = {...error, payload: {...error.payload, channelName}};
@@ -35,22 +39,28 @@ export class IsolatedStream<T> extends Stream<T> {
     }
 
     public override _n(value: T): void {
-        this.dispatch.send(this._ils, this._d && this._dl, listener => {
-            try {
-                listener._n(value);
-            } catch (error) {
-                this.onError?.(error);
-            }
-        });
+        if (!this._d && this._ils.length === 1) {
+            this.notify(this._ils[0]!, value);
+            return;
+        }
+        this.dispatch.send(this._ils, this._d && this._dl, listener => this.notify(listener, value));
     }
 
     public override _c(): void {
-        completeStream(this, this._ils, this._d && this._dl);
+        completeStream(this, this._ils, this._d && this._dl, this._stopID);
     }
 
     public override _x(): void {
         this.dispatch.invalidate();
         super._x();
+    }
+
+    private notify(listener: InternalListener<T>, value: T): void {
+        try {
+            listener._n(value);
+        } catch (error) {
+            this.onError?.(error);
+        }
     }
 }
 

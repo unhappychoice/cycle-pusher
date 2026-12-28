@@ -6,7 +6,7 @@
   "arrowParens": "avoid",
   "overrides": [
     {
-      "files": ".github/workflows/*.{yml,yaml}",
+      "files": ".github/**/*.{yml,yaml}",
       "options": {
         "tabWidth": 2,
         "singleQuote": true

@@ -61,10 +61,10 @@ class ScopedPusherSource implements PusherSource {
     }
 
     public selectSendErrors(channelName: string): Stream<SendError> {
-        const guard = replayGuards.get(this.source);
         const selector = this.source.selectSendErrors(this.resolveChannelName(channelName));
-        // Keep a single replay cache so scoped listeners see prepared errors during dispatch.
+        const guard = replayGuards.get(this.source);
         if (guard && selector instanceof SendErrorSelector) {
+            // Scope the snapshot before replay without adding another memory stream.
             selector.localChannelName = channelName;
             return selector;
         }

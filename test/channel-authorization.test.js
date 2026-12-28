@@ -225,6 +225,57 @@ test('a synchronous retry from a metadata listener preserves failure order for p
     assert.deepEqual(payloadErrors, ['Denied 2', 'Denied 3']);
 });
 
+test('synchronous retries yield to timers and release failures in order', { timeout: 5000 }, async t => {
+    const { source } = failingAuthorization(t);
+    const channel = 'private-room';
+    const event = 'pusher:subscription_error';
+    const total = 1001;
+    const metadata = [];
+    const payloads = [];
+    let peakRetained = 0;
+    const finished = Promise.withResolvers();
+    const progress = new Promise(resolve => setTimeout(() => resolve(metadata.length), 0));
+
+    source.selectWithMetadata(channel, event).addListener({ next: ({ data }) => {
+        metadata.push(data.error);
+        if (metadata.length > 1 && metadata.length < total) source.select(channel, 'message').addListener({});
+    } });
+    assert.deepEqual(metadata, ['Denied 1']);
+    const queue = source.channelState.receivers.get(channel).authorizationFailures;
+    source.select(channel, event).addListener({ next: error => {
+        payloads.push(error.error);
+        peakRetained = Math.max(peakRetained, queue.size);
+        if (payloads.length === total - 1) finished.resolve();
+    } });
+
+    assert.ok(await progress < total);
+    assert.equal(queue.size, 1);
+    await finished.promise;
+    const expected = Array.from({ length: total }, (_, index) => `Denied ${index + 1}`);
+    assert.deepEqual(metadata, expected);
+    assert.deepEqual(payloads, expected.slice(1));
+    assert.ok(peakRetained <= 2);
+    assert.equal(queue.size, 0);
+});
+
+test('disposing cancels deferred authorization failures', async t => {
+    const { source, attempts } = failingAuthorization(t);
+    const channel = 'private-room';
+    let delivered = 0;
+    source.select(channel, 'pusher:subscription_error').addListener({ next: () => {
+        if (++delivered < 1000) source.select(channel, 'message').addListener({});
+    } });
+
+    const queue = source.channelState.receivers.get(channel).authorizationFailures;
+    const before = delivered;
+    assert.equal(attempts(), before + 1);
+    assert.equal(queue.size, 1);
+    source.dispose();
+    assert.equal(queue.size, 0);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(delivered, before);
+});
+
 test('delivers a synchronous channel authorization failure exactly once', (t) => {
     t.mock.method(Pusher.prototype, 'connect', () => {});
     const payload = { channelName: 'private-room', eventName: 'client-message', data: {} };

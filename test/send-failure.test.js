@@ -173,37 +173,39 @@ test("a reentrant send error selector gets one replay and joins the next dispatc
     ]);
 });
 
-for (const scope of ["root", "isolated"]) {
-    test(`replays the current failure once across ${scope} selectors during dispatch`, ({mock}) => {
-        const {sink, source} = setupDriver(mock);
-        const selector = scope === "root" ? source : source.isolateSource(source, "team");
-        const channelName = scope === "root" ? missing.channelName : "private-team.outbox";
-        const select = () => selector.selectSendErrors(missing.channelName);
+for (const isolated of [false, true]) {
+    test(`replays the current error once across ${isolated ? "isolated" : "root"} selectors during dispatch`, t => {
+        const {sink, source} = setupDriver(t.mock);
+        t.after(() => source.dispose());
+        const owner = isolated ? source.isolateSource(source, "team") : source;
+        const channelName = isolated ? "private-team.outbox" : missing.channelName;
+        const select = () => owner.selectSendErrors(missing.channelName);
         const second = select();
         const received = [];
-        const record = name => ({next: ({payload}) => received.push([name, payload.data, payload.channelName])});
+        const record = name => ({next: ({payload}) => received.push([name, payload.channelName, payload.data])});
         select().addListener({
             next: ({payload}) => {
                 if (payload.data !== 2) return;
-                second.take(1).addListener(record("reused"));
-                select().take(1).addListener(record("fresh"));
-                second.addListener(record("ongoing"));
-                received.push("return");
+                second.take(1).addListener(record("once"));
+                second.addListener(record("reused"));
+                select().addListener(record("fresh"));
+                received.push("callback finished");
             }
         });
-        second.addListener(record("second"));
+        second.addListener(record("original"));
 
-        [1, 2, 3].forEach(data => sink.shamefullySendNext({...missing, channelName, data}));
+        for (const data of [1, 2, 3]) sink.shamefullySendNext({...missing, channelName, data});
 
         assert.deepEqual(received, [
-            ["second", 1, missing.channelName],
-            ["reused", 2, missing.channelName],
-            ["fresh", 2, missing.channelName],
-            ["ongoing", 2, missing.channelName],
-            "return",
-            ["second", 2, missing.channelName],
-            ["second", 3, missing.channelName],
-            ["ongoing", 3, missing.channelName]
+            ["original", missing.channelName, 1],
+            ["once", missing.channelName, 2],
+            ["reused", missing.channelName, 2],
+            ["fresh", missing.channelName, 2],
+            "callback finished",
+            ["original", missing.channelName, 2],
+            ["original", missing.channelName, 3],
+            ["reused", missing.channelName, 3],
+            ["fresh", missing.channelName, 3]
         ]);
     });
 }

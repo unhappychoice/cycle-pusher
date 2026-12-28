@@ -33,8 +33,8 @@ class FakeChannel {
     }
 
     emit(eventName, data, metadata) {
-        this.eventHandlers.get(eventName)?.forEach(handler => handler(data, metadata));
         this.handlers.forEach(handler => handler(eventName, data));
+        this.eventHandlers.get(eventName)?.forEach(handler => handler(data, metadata));
     }
 
     trigger(eventName, data) {
@@ -237,16 +237,30 @@ test("source disposal stops channel resets after a same-turn unsubscribe", t => 
 });
 
 for (const [name, select] of [
+    ["connectionState", source => source.connectionState()],
+    ["selectChannelResets", source => source.selectChannelResets()],
+    ["selectSubscriptionState", source => source.selectSubscriptionState("room")],
     ["select", source => source.select("room", "message")],
+    ["selectWithMetadata", source => source.selectWithMetadata("room", "message")],
+    ["selectMemberAdded", source => source.selectMemberAdded("presence-room")],
+    ["selectMemberRemoved", source => source.selectMemberRemoved("presence-room")],
+    ["scoped selectSendErrors", source => source.isolateSource(source, "scope").selectSendErrors("private-room")],
     ["selectMembers", source => source.selectMembers("presence-room")],
     ["selectSendErrors", source => source.selectSendErrors("private-room")],
 ]) {
     test(`disposal completes ${name} after a same-turn unsubscribe`, t => {
         const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
-        const subscribe = t.mock.method(FakePusher.instances.at(-1), "subscribe");
+        const socket = FakePusher.instances.at(-1);
+        const sdkCalls = [
+            t.mock.method(socket, "subscribe"),
+            t.mock.method(socket.connection, "bind"),
+            t.mock.method(FakeChannel.prototype, "bind"),
+            t.mock.method(FakeChannel.prototype, "bind_global"),
+        ];
+        const callCounts = () => sdkCalls.map(method => method.mock.callCount());
         const stream = select(source);
         stream.subscribe({}).unsubscribe();
-        const subscriptions = subscribe.mock.callCount();
+        const initialCounts = callCounts();
         source.dispose();
 
         const next = t.mock.fn();
@@ -254,7 +268,20 @@ for (const [name, select] of [
         stream.subscribe({next, complete});
         assert.equal(next.mock.callCount(), 0);
         assert.equal(complete.mock.callCount(), 1);
-        assert.equal(subscribe.mock.callCount(), subscriptions);
+        assert.deepEqual(callCounts(), initialCounts);
+    });
+
+    test(`disposal completes later ${name} listeners when the first throws`, t => {
+        const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+        const stream = select(source);
+        const error = new Error("Completion failed");
+        const complete = t.mock.fn();
+        stream.addListener({complete: () => { throw error; }});
+        stream.addListener({complete});
+
+        assert.throws(() => source.dispose(), cause => cause === error);
+        assert.doesNotThrow(() => source.dispose());
+        assert.equal(complete.mock.callCount(), 1);
     });
 }
 
@@ -278,6 +305,32 @@ test("source disposal completes connection state and removes its binding immedia
         assert.equal(completions, unsubscribeFirst ? 1 : 2);
         assert.equal(socket.connectionEvents.listenerCount("state_change"), 0);
     }
+});
+
+test("a synchronous sink startup failure disposes only the new client", async t => {
+    const driver = makePusherDriver("test-key", {cluster: "test"});
+    const existing = driver(Stream.never());
+    t.after(() => existing.dispose());
+    const clients = [...FakePusher.instances];
+    const network = FakePusher.Runtime.getNetwork();
+    const bindings = () => ["online", "offline"].map(event => [...network.callbacks.get(event)]);
+    const initialBindings = bindings();
+    const error = new Error("Startup failed");
+    let failed;
+    const sink = Stream.create({
+        start() {
+            failed = FakePusher.instances.at(-1);
+            throw error;
+        },
+        stop() {},
+    });
+
+    assert.throws(() => driver(sink), thrown => thrown === error);
+    assert.equal(failed.connection.state, "disconnected");
+    assert.deepEqual(bindings(), initialBindings);
+    await Promise.resolve();
+    assert.deepEqual(FakePusher.instances, clients);
+    assert.equal(clients.at(-1).disconnectCount, 0);
 });
 
 test("disposing an outer driver preserves the nested driver's network listeners", t => {
@@ -312,21 +365,6 @@ test("disposing an outer driver preserves the nested driver's network listeners"
     innerSource.dispose();
     assert.deepEqual(bindingsFor(innerSocket), [0, 0]);
 });
-
-for (const selector of ["selectChannelResets", "connectionState"]) {
-    test(`disposal completes later ${selector} listeners when the first throws`, t => {
-        const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
-        const stream = source[selector]();
-        const error = new Error("Completion failed");
-        const complete = t.mock.fn();
-        stream.addListener({complete: () => { throw error; }});
-        stream.addListener({complete});
-
-        assert.throws(() => source.dispose(), cause => cause === error);
-        assert.doesNotThrow(() => source.dispose());
-        assert.equal(complete.mock.callCount(), 1);
-    });
-}
 
 test("source disposal finishes cleanup and completes other streams when a listener throws", async t => {
     const network = FakePusher.Runtime.getNetwork();
@@ -506,6 +544,14 @@ for (const scope of ["root", "isolated"]) {
         assertDisposalStopsDelivery(source, errors, () => sink.shamefullySendNext({...payload, channelName}));
     });
 }
+
+test("disposal stops delivery to later observers of a shared event stream", () => {
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
+    const socket = FakePusher.instances.at(-1);
+    const messages = source.select("room", "message");
+
+    assertDisposalStopsDelivery(source, messages, () => socket.channel("room").emit("message", "in flight"));
+});
 
 test("disposal stops delivery to later observers of a shared presence roster", () => {
     const source = makePusherDriver("test-key", {cluster: "test"})(Stream.never());
