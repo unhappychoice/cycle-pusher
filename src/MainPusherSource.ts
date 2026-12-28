@@ -746,10 +746,14 @@ export class MainPusherSource implements PusherSource {
             this.acknowledgements.reset();
             this.clearSubscriptionTimers();
             if (cause === "sdk-reset") this.abandoned.reset();
+            const rosterNotifications =
+                cause === "sdk-reset"
+                    ? Array.from(this.channelState.memberStreams.values(), roster =>
+                          this.commitRoster(roster)
+                      )
+                    : [];
             this.resetSubscriptionStates();
-            if (cause === "sdk-reset") {
-                [...this.channelState.memberStreams.values()].forEach(roster => this.publishRoster(roster));
-            }
+            rosterNotifications.forEach(notify => notify());
             this.channelResets$.shamefullySendNext(undefined);
         };
         const watchTransport = () => {
@@ -792,7 +796,7 @@ export class MainPusherSource implements PusherSource {
 
     private watchRoster(roster: MemberStream): void {
         roster.subscription = roster.stream.subscribe({
-            next: members => this.publishRoster(roster, members),
+            next: members => this.commitRoster(roster, members)(),
             error: error => {
                 roster.listeners.snapshot().forEach(observer => {
                     try {
@@ -805,10 +809,12 @@ export class MainPusherSource implements PusherSource {
         });
     }
 
-    private publishRoster(roster: MemberStream, entries?: Member[]): void {
+    private commitRoster(roster: MemberStream, entries?: Member[]): () => void {
         roster.entries = entries;
         const revision = ++roster.revision;
-        this.dispatch(roster.listeners, entries ?? [], () => roster.revision === revision);
+        const snapshot = roster.listeners.snapshot();
+        return () =>
+            this.dispatch(roster.listeners, entries ?? [], () => roster.revision === revision, snapshot);
     }
 
     private requireChannelName(channelName: string): void {
