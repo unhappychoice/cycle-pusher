@@ -103,6 +103,27 @@ test("disposal empties the retained source's SDK channel registry", async t => {
     assert.deepEqual(pusher.allChannels(), []);
 });
 
+test("a throwing error handler does not interrupt other member selectors", t => {
+    const pusher = createPusher();
+    const source = new MainPusherSource(pusher);
+    const failure = new Error("Member snapshot failed");
+    const handlerFailure = new Error("Error handler failed");
+    const report = t.mock.method(console, "error", () => {});
+    const errors = [];
+    source.selectMemberAdded("presence-room").addListener({ error: () => { throw handlerFailure; } });
+    source.selectMemberAdded("presence-room").addListener({ error: error => errors.push(error) });
+
+    pusher.channel("presence-room").emit("pusher:member_added", {
+        id: "bob",
+        get info() { throw failure; }
+    });
+
+    assert.deepEqual(errors, [failure]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", handlerFailure]
+    ]);
+});
+
 test("the presence roster updates after an earlier member-added selector throws", t => {
     const pusher = createPusher();
     const source = new MainPusherSource(pusher);
@@ -184,6 +205,40 @@ test("ordinary event selectors receive the payload in registration order after a
 
     assert.deepEqual(deliveries, [["first", payload], ["second", payload]]);
     assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", failure]
+    ]);
+});
+
+test("a throwing observer does not interrupt delivery on a shared event stream", t => {
+    const pusher = createPusher();
+    const source = new MainPusherSource(pusher);
+    const messages$ = source.select("room", "message");
+    const failure = new Error("Message listener failed");
+    const report = t.mock.method(console, "error", () => {});
+    const deliveries = [];
+    const first = messages$.subscribe({
+        next: data => {
+            deliveries.push(["first", data]);
+            throw failure;
+        }
+    });
+    const second = messages$.subscribe({ next: data => deliveries.push(["second", data]) });
+    t.after(() => {
+        first.unsubscribe();
+        second.unsubscribe();
+    });
+
+    const channel = pusher.channel("room");
+    assert.equal(channel.callbacks.size, 1);
+    channel.emit("message", "hello");
+    channel.emit("message", "again");
+
+    assert.deepEqual(deliveries, [
+        ["first", "hello"], ["second", "hello"],
+        ["first", "again"], ["second", "again"]
+    ]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", failure],
         ["Pusher receive selector threw", failure]
     ]);
 });
@@ -456,6 +511,47 @@ test("channel creation errors reach the listener only when it starts", t => {
     assert.equal(errors.length, 1);
     assert.equal(subscribe.mock.callCount(), 0);
     assert.equal(pusher.channel("#room"), undefined);
+});
+
+test("selectors started while connecting share one subscription per channel on connection", t => {
+    const pusher = new OfflinePusher("test", {
+        cluster: "mt1",
+        channelAuthorization: {
+            customHandler: (_, callback) => callback(null, {auth: "test", channel_data: JSON.stringify({user_id: "ada"})})
+        }
+    });
+    const source = new MainPusherSource(pusher);
+    t.after(() => source.dispose());
+    pusher.changeState("connecting");
+    const subscribe = t.mock.method(pusher, "subscribe");
+    const rooms = ["presence-one", "presence-two"];
+    const selectors = rooms.flatMap(room => Array.from({length: 2}, () => ({
+        room,
+        payloads: listen(source.select(room, "client-message")).values,
+        events: listen(source.selectWithMetadata(room, "client-message")).values,
+        rosters: listen(source.selectMembers(room)).values
+    })));
+    assert.equal(subscribe.mock.callCount(), 0);
+    assert.deepEqual(pusher.sent, []);
+
+    pusher.changeState("connected");
+    assert.deepEqual(subscribe.mock.calls.map(call => call.arguments[0]).sort(), rooms);
+    assert.deepEqual(pusher.sent.map(([event, data]) => [event, data.channel]).sort(),
+        rooms.map(room => ["pusher:subscribe", room]));
+
+    rooms.forEach(room => {
+        const channel = pusher.channel(room);
+        channel.handleEvent({
+            event: "pusher_internal:subscription_succeeded",
+            data: {presence: {hash: {ada: "Ada"}, count: 1}}
+        });
+        channel.handleEvent({event: "client-message", data: room, user_id: "ada"});
+    });
+    selectors.forEach(({room, payloads, events, rosters}) => {
+        assert.deepEqual(payloads, [room]);
+        assert.deepEqual(events, [{data: room, metadata: {user_id: "ada"}}]);
+        assert.deepEqual(rosters, [[{id: "ada", info: "Ada"}]]);
+    });
 });
 
 test("selectors share a presence subscription during authorization and acknowledgement", t => {
