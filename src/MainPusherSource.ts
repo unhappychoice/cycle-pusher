@@ -36,6 +36,7 @@ import {SubscriptionStateStream} from "./subscriptionStateStream";
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
 const CHANNEL_RESET_STATES: ConnectionState[] = ["connecting", "disconnected"];
 const NAMED_CONNECTION_STATES: ConnectionState[] = [...CHANNEL_RESET_STATES, "connected"];
+const AUTHORIZATION_FAILURE_BATCH_SIZE = 100;
 const SEND_BATCH_SIZE = 100;
 const SUBSCRIPTION_WAIT_MS = 20_000;
 
@@ -126,6 +127,7 @@ export class MainPusherSource implements PusherSource {
             roster.listeners.snapshot().forEach(listener => listeners.add(listener))
         );
         receivers.forEach(receiver => {
+            this.clearAuthorizationFailures(receiver);
             receiver.unbindGlobal?.();
             receiver.unbindOutbound?.();
             receiver.subscriptionListeners.snapshot().forEach(listener => listeners.add(listener));
@@ -630,17 +632,33 @@ export class MainPusherSource implements PusherSource {
     }
 
     private enqueueAuthorizationFailure(receiver: ChannelReceivers, notify: () => void): void {
+        if (receiver.authorizationFailures.add(notify).size === 1) this.drainAuthorizationFailures(receiver);
+    }
+
+    private drainAuthorizationFailures(receiver: ChannelReceivers): void {
+        // Separate retries in the same turn share the remaining budget.
+        receiver.authorizationTimer ??= setTimeout(() => {
+            receiver.authorizationTimer = undefined;
+            receiver.remainingFailures = AUTHORIZATION_FAILURE_BATCH_SIZE;
+            if (receiver.authorizationFailures.size) this.drainAuthorizationFailures(receiver);
+        }, 0);
+
         const queue = receiver.authorizationFailures;
-        if (queue.add(notify).size > 1) return;
-        try {
-            for (const publish of queue) {
-                // Keep the current notification queued so synchronous retries join this loop.
+        for (const publish of queue) {
+            if (!receiver.remainingFailures) break;
+            receiver.remainingFailures--;
+            // Keep the current notification queued so synchronous retries join this loop.
+            try {
                 publish();
+            } finally {
                 queue.delete(publish);
             }
-        } finally {
-            queue.clear();
         }
+    }
+
+    private clearAuthorizationFailures(receiver: ChannelReceivers): void {
+        clearTimeout(receiver.authorizationTimer);
+        receiver.authorizationFailures.clear();
     }
 
     private failQueuedSubscription(channelName: string, cause: unknown, notify?: () => void): void {
@@ -1019,6 +1037,7 @@ export class MainPusherSource implements PusherSource {
             channel,
             events: new Map(),
             authorizationFailures: new Set(),
+            remainingFailures: AUTHORIZATION_FAILURE_BATCH_SIZE,
             metadataEvents: new Map(),
             subscriptionState: Object.freeze({status: channel.subscribed ? "ready" : "joining"}),
             subscriptionListeners: new ListenerCollection()
@@ -1136,6 +1155,7 @@ export class MainPusherSource implements PusherSource {
         }
 
         receiver.unbindOutbound?.();
+        this.clearAuthorizationFailures(receiver);
         receivers.delete(channelName);
         this.unsubscribeIfUnused(channelName, receiver.channel);
     }
@@ -1181,6 +1201,8 @@ interface ChannelReceivers {
     channel: Channel;
     events: ChannelListeners;
     authorizationFailures: Set<() => void>;
+    authorizationTimer?: ReturnType<typeof setTimeout> | undefined;
+    remainingFailures: number;
     metadataEvents: ChannelListeners<EventWithMetadata>;
     subscriptionState: SubscriptionState;
     subscriptionListeners: ListenerCollection<SubscriptionState>;
