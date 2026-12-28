@@ -194,7 +194,7 @@ for (const isolated of [false, true]) {
         });
         second.addListener(record("original"));
 
-        for (const data of [1, 2]) sink.shamefullySendNext({...missing, channelName, data});
+        for (const data of [1, 2, 3]) sink.shamefullySendNext({...missing, channelName, data});
 
         assert.deepEqual(received, [
             ["original", missing.channelName, 1],
@@ -202,7 +202,10 @@ for (const isolated of [false, true]) {
             ["reused", missing.channelName, 2],
             ["fresh", missing.channelName, 2],
             "callback finished",
-            ["original", missing.channelName, 2]
+            ["original", missing.channelName, 2],
+            ["original", missing.channelName, 3],
+            ["reused", missing.channelName, 3],
+            ["fresh", missing.channelName, 3]
         ]);
     });
 }
