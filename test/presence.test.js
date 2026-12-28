@@ -722,6 +722,31 @@ test("resubscription during a reset supersedes the empty roster for later select
     assert.deepEqual(second.values, [[{id: "alice", info: "Alice"}], [{id: "bob", info: "Bob"}]]);
 });
 
+test("resetting one roster preserves a synchronous resubscription on another channel", () => {
+    const a = presenceChannel({alice: "Alice"});
+    const b = presenceChannel({bob: "Bob"});
+    const source = sourceFor({"presence-a": a, "presence-b": b});
+    source.selectMembers("presence-a").addListener({
+        next: members => {
+            if (members.length === 0) {
+                b.members.members = {carol: "Carol"};
+                b.subscribed = true;
+                b.emit(SUBSCRIPTION_SUCCEEDED, b.members);
+            }
+        }
+    });
+    const members$ = source.selectMembers("presence-b");
+    const roster = observe(members$);
+
+    a.subscribed = false;
+    b.subscribed = false;
+    source.pusher.connection.emit("connecting");
+
+    const replacement = [{id: "carol", info: "Carol"}];
+    assert.deepEqual(roster.values, [[{id: "bob", info: "Bob"}], replacement]);
+    assert.deepEqual(observe(members$).values, [replacement]);
+});
+
 ["success", "roster"].forEach(first => {
     test(`resubscription success replays the ready roster with ${first} registered first`, t => {
         const {source, channel, send} = presence(t);
@@ -853,7 +878,7 @@ test("independent selectors reuse an active presence subscription", t => {
     });
 });
 
-test("numeric presence IDs match across roster, membership, and client event selectors", t => {
+test("nonzero numeric presence IDs match across roster, membership, and client event selectors", t => {
     const {source, channel, send} = presence(t);
     const rosters = observe(source.selectMembers(room)).values;
     const added = observe(source.selectMemberAdded(room)).values;
@@ -876,6 +901,23 @@ test("numeric presence IDs match across roster, membership, and client event sel
         {data: "Hello", metadata: {user_id: member.id}},
         {data: "Anonymous", metadata: {}}
     ]);
+});
+
+[0, "0"].forEach(user_id => {
+    test(`pusher-js ${user_id === 0 ? "omits numeric" : "preserves string"} zero in presence sender metadata`, t => {
+        const {source, channel, send} = presence(t);
+        const rosters = observe(source.selectMembers(room)).values;
+        const messages = observe(source.selectWithMetadata(room, "client-message")).values;
+
+        send("subscription_succeeded", {presence: {hash: {}, count: 0}});
+        send("member_added", {user_id, user_info: "Ada"});
+        channel.handleEvent({event: "client-message", data: "Hello", user_id});
+
+        const member = {id: "0", info: "Ada"};
+        assert.deepEqual(rosters, [[], [member]]);
+        const metadata = user_id === 0 ? {} : {user_id: member.id};
+        assert.deepEqual(messages, [{data: "Hello", metadata}]);
+    });
 });
 
 test("a member-added listener can edit its payload before a later roster listener runs", t => {

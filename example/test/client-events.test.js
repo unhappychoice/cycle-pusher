@@ -27,6 +27,7 @@ test('disables sending on transport close until the replacement subscription suc
 
         constructor() {
             FakePusher.instances.push(this);
+            clients.push(this);
         }
 
         createTransport() {
@@ -65,9 +66,7 @@ test('disables sending on transport close until the replacement subscription suc
         };
 
         subscribe(channelName) {
-            const channel = this.channels.add(channelName);
-            if (!clients.includes(this)) clients.push(this);
-            return channel;
+            return this.channels.add(channelName);
         }
 
         addChannel(channelName) {
@@ -205,6 +204,9 @@ test('disables sending on transport close until the replacement subscription suc
         sender.click();
         await flushStreams();
         assert.equal(receiver.message(), '{"key":"value"}');
+        assert.equal(receiver.status(), 'Connection: connected');
+        assert.equal(receiver.subscriptionStatus(), 'Subscription: ready');
+        assert.equal(receiver.disabled(), false);
         assert.equal(sender.message(), waiting);
         assert.equal(receivingClient.deliveries, 1);
 
