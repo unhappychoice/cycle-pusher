@@ -26,10 +26,16 @@ This guide describes the source in this repository.
   the channel. If that is the only listener on a new channel, sending a valid
   client event makes the stream emit a `SendError` with reason
   `channel-not-registered`.
-- **Incoming events.** The driver returns a `MainPusherSource` backed by the same
-  client. Payload, roster, and encrypted metadata selectors share a global
-  event handler that dispatches by event name. Other metadata selectors share
-  an event-specific handler for each event so they can receive sender IDs.
+- **Incoming events.** In [`MainPusherSource`](../src/MainPusherSource.ts),
+  `bindGlobal` installs one handler per channel that routes events by name to
+  payload and roster selectors. `selectWithMetadata` uses this same handler
+  for encrypted channels and for `pusher:subscription_error` on any channel.
+  Both cases emit `{data, metadata: {}}`. For other events, metadata selectors
+  share an event-specific handler so they can receive sender IDs.
+  When an error listener retries authorization synchronously,
+  `enqueueAuthorizationFailure` queues the next failure until the current
+  notification finishes. This keeps failures in order across `select` and
+  `selectWithMetadata` (see the [authorization tests](../test/channel-authorization.test.js)).
   Starting another selector can retry a failed authorization on the same
   channel. The source unbinds each handler after its last listener leaves and
   releases the subscription once all receive and subscription state listeners

@@ -20,16 +20,21 @@ export const makePusherDriver = (
         const {socket, dispose} = createPusherClient(app_key, resolved.options);
         const authorization = installAuthorization(socket, resolved);
         const source = new MainPusherSource(socket, reportSendFailure, dispose, authorization);
-        source.attachSink(
-            payload$.subscribe({
-                next: payload => {
-                    if (!payload) return;
-                    source.send(payload);
-                },
-                error: () => {},
-                complete: () => {}
-            })
-        );
+        try {
+            source.attachSink(
+                payload$.subscribe({
+                    next: payload => {
+                        if (!payload) return;
+                        source.send(payload);
+                    },
+                    error: () => {},
+                    complete: () => {}
+                })
+            );
+        } catch (error) {
+            source.dispose();
+            throw error;
+        }
         return source;
     };
 };
