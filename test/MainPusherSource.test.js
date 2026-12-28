@@ -173,6 +173,42 @@ for (const [scenario, select] of [
     });
 }
 
+test("delivers repeated events without copying the listener array for a single observer", t => {
+    const {source, channels} = makeSource();
+    const messages = source.select("room", "message");
+    const {values} = observe(messages);
+    const slice = t.mock.fn(Array.prototype.slice);
+    messages._ils.slice = slice;
+    const room = channels.get("room");
+
+    for (let index = 0; index < 10000; index++) room.emit("message", index);
+
+    assert.equal(values.length, 10000);
+    assert.equal(slice.mock.callCount(), 0);
+});
+
+test("snapshots the original listener before a debug listener replaces it", () => {
+    const {source, channels} = makeSource();
+    const messages = source.select("room", "message");
+    const deliveries = [];
+    const first = messages.subscribe({next: value => deliveries.push(["first", value])});
+    messages.setDebugListener({
+        next(value) {
+            deliveries.push(["debug", value]);
+            if (value === 1) {
+                first.unsubscribe();
+                messages.addListener({next: data => deliveries.push(["second", data])});
+            }
+        }
+    });
+
+    const room = channels.get("room");
+    room.emit("message", 1);
+    room.emit("message", 2);
+
+    assert.deepEqual(deliveries, [["debug", 1], ["first", 1], ["debug", 2], ["second", 2]]);
+});
+
 test("reuses dispatch snapshots until selector membership changes", t => {
     const {source, channels} = makeSource();
     observe(source.select("room", "message"));
@@ -225,6 +261,32 @@ test("preserves dispatch order and membership across callback changes and nested
         ["first", "later"], ["third", "later"]
     ]);
 });
+
+for (const existing of [false, true]) {
+    test(`snapshots both selectors before nested dispatch (existing metadata selector: ${existing})`, () => {
+        const {source, channels} = makeSource();
+        const metadata = () => observe(source.selectWithMetadata("room", "message")).values;
+        const original = existing && metadata();
+        let payloads;
+        let events;
+        source.select("room", "message").addListener({
+            next(value) {
+                if (value !== "outer") return;
+                payloads = observe(source.select("room", "message")).values;
+                events = metadata();
+                room.emit("message", "nested", {user_id: "bob"});
+            }
+        });
+        const room = channels.get("room");
+
+        room.emit("message", "outer", {user_id: "alice"});
+
+        const nested = {data: "nested", metadata: {user_id: "bob"}};
+        assert.deepEqual(payloads, ["nested"]);
+        assert.deepEqual(events, [nested]);
+        if (existing) assert.deepEqual(original, [nested, {data: "outer", metadata: {user_id: "alice"}}]);
+    });
+}
 
 test("restarts a selector after its last listener unsubscribes", async () => {
     const {source, channels} = makeSource();
@@ -355,12 +417,33 @@ test("exposes sender IDs from scoped presence events alongside payload-only sele
     assert.equal(channels.has("presence-room1.chat"), false);
 });
 
+test("a shared metadata stream delivers the sender after an earlier observer throws", t => {
+    const {source, channels} = makeSource();
+    const events$ = source.selectWithMetadata("presence-chat", "client-typing");
+    const failure = new Error("Metadata listener failed");
+    const report = t.mock.method(console, "error", () => {});
+    const first = events$.subscribe({next: () => { throw failure; }});
+    const second = observe(events$);
+    t.after(() => {
+        first.unsubscribe();
+        second.subscription.unsubscribe();
+    });
+
+    channels.get("presence-chat").emit("client-typing", false, {user_id: 0});
+
+    assert.deepEqual(second.values, [{data: false, metadata: {user_id: "0"}}]);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher receive selector threw", failure]
+    ]);
+});
+
 test("dispatches raw data and creates only the delivered metadata pair per event", t => {
     const {source, channels} = makeSource();
     const events = observe(source.selectWithMetadata("private-room", "client-update"));
     const create = t.mock.method(source, "metadataEvent");
     const data = {value: 1};
 
+    // This mock passes metadata directly to the driver, bypassing the SDK's numeric zero check.
     [undefined, {}, {user_id: 0}].forEach((metadata, index) => {
         channels.get("private-room").emit("client-update", data, metadata);
         assert.equal(create.mock.callCount(), index + 1);
