@@ -59,6 +59,20 @@ selector for the same channel. Call `.addListener({ next: handleMessage })` on
 the returned stream to retry authorization on the existing connection.
 Calling `select` alone only creates the stream.
 
+## An encrypted channel reports `Invalid shared_secret for encrypted channel`
+
+For a `private-encrypted-` channel, an authorization response containing only
+`auth` fails with this `AuthError` before the client sends `pusher:subscribe`.
+The same error occurs if `shared_secret` has the wrong format.
+
+Use an [encryption-enabled Pusher server SDK](../README.md#encrypted-channels)
+to authorize the channel. Return both the `auth` string and the SDK's
+`shared_secret` unchanged. The driver expects a 32-byte key encoded as
+43 standard Base64 characters followed by one `=`.
+
+After correcting the response, [retry the subscription](#a-private-or-presence-channel-fails-to-subscribe)
+by attaching a listener to a fresh message selector for the same channel.
+
 ## JSONP channel authorization fails
 
 When `channelAuthorization.transport` is `"jsonp"`, check the `error` message
