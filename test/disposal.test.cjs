@@ -33,8 +33,8 @@ class FakeChannel {
     }
 
     emit(eventName, data, metadata) {
-        this.eventHandlers.get(eventName)?.forEach(handler => handler(data, metadata));
         this.handlers.forEach(handler => handler(eventName, data));
+        this.eventHandlers.get(eventName)?.forEach(handler => handler(data, metadata));
     }
 
     trigger(eventName, data) {

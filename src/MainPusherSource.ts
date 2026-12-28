@@ -222,14 +222,22 @@ export class MainPusherSource implements PusherSource {
         const events$ = this.listenToChannel<EventWithMetadata>(channelName, (receiver, listener) => {
             const {channel, metadataEvents} = receiver;
             return this.addListener(metadataEvents, eventName, listener, listeners => {
+                const pending: (readonly Listener<EventWithMetadata>[])[] = [];
+                listeners.capture = () => pending.push(listeners.snapshot());
                 const callback = (data: any, metadata?: {user_id?: string | number}) => {
+                    const recipients = pending.pop();
+                    if (!recipients) return;
                     if (
                         isMemberEvent(eventName) &&
                         (this.acknowledgements.isExpired(channel) || !isMember(data))
                     )
                         return;
                     const userId = metadata?.user_id;
-                    this.dispatchMetadata(listeners, data, userId === undefined ? undefined : String(userId));
+                    this.dispatchMetadata(
+                        recipients,
+                        data,
+                        userId === undefined ? undefined : String(userId)
+                    );
                 };
                 channel.bind(eventName, callback);
                 return () => channel.unbind(eventName, callback);
@@ -880,7 +888,7 @@ export class MainPusherSource implements PusherSource {
         events: ChannelListeners<T>,
         eventName: string,
         listener: Listener<T>,
-        bind?: (listeners: ListenerCollection<T>) => () => void
+        bind?: (listeners: EventListeners<T>) => () => void
     ): () => void {
         let listeners = events.get(eventName);
         if (!listeners) {
@@ -901,7 +909,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     private dispatchMetadata(
-        listeners: ListenerCollection<EventWithMetadata>,
+        listeners: readonly Listener<EventWithMetadata>[],
         data: any,
         userId?: string
     ): void {
@@ -918,14 +926,13 @@ export class MainPusherSource implements PusherSource {
         isCurrent?: () => boolean,
         snapshot?: readonly Listener<T>[]
     ): void {
-        this.notifyListeners(listeners, listener => listener.next(data), isCurrent, snapshot);
+        this.notifyListeners(snapshot ?? listeners.snapshot(), listener => listener.next(data), isCurrent);
     }
 
     private notifyListeners<T>(
-        listeners: ListenerCollection<T>,
+        snapshot: readonly Listener<T>[],
         notify: (listener: Listener<T>) => void,
-        isCurrent?: () => boolean,
-        snapshot = listeners.snapshot()
+        isCurrent?: () => boolean
     ): void {
         for (const listener of snapshot) {
             if (this.disposed || isCurrent?.() === false) return;
@@ -1033,6 +1040,8 @@ export class MainPusherSource implements PusherSource {
         receiver.unbindOutbound = undefined;
         const {channel, events} = receiver;
         const callback = (eventName: string, data: any) => {
+            // Pusher supplies metadata after global callbacks, innermost event first.
+            receiver.metadataEvents.get(eventName)?.capture?.();
             if (isMemberEvent(eventName) && this.acknowledgements.isExpired(channel)) return;
             const listeners = events.get(eventName);
             if (eventName === SUBSCRIPTION_ERROR) {
@@ -1182,6 +1191,7 @@ interface ChannelReceivers {
 }
 
 class EventListeners<T> extends ListenerCollection<T> {
+    public capture?: () => void;
     public unbind?: (() => void) | undefined;
 }
 
