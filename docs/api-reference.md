@@ -37,6 +37,11 @@ before sending the request. Remove the key and retry the subscription. For examp
 change a JSONP endpoint of `/pusher/auth?tenant=blue&callback=stale` to
 `/pusher/auth?tenant=blue`. The driver adds its own callback.
 
+For built-in user authentication, omit `socket_id` from `userAuthentication.params`
+and the result of `userAuthentication.paramsProvider`. JSONP also reserves `callback`.
+On a collision, Pusher emits `pusher:signin_error` with type `AuthError` and the
+message `Reserved user authentication parameter: <key>` without sending a request.
+
 ## Connection state
 
 `connectionState()` returns a shared `MemoryStream<ConnectionState>` that emits
