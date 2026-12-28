@@ -28,14 +28,19 @@ For built-in AJAX and JSONP channel authorization, supply extra request paramete
 through `channelAuthorization.params` or `channelAuthorization.paramsProvider`.
 The driver supplies `socket_id` and `channel_name` for both transports and
 `callback` for JSONP. These keys are reserved in both `params` and `paramsProvider`.
-For JSONP, the driver also checks the query string in `channelAuthorization.endpoint`
-after decoding parameter names.
+For both transports, the driver also checks decoded query parameter names in
+`channelAuthorization.endpoint` or the legacy `authEndpoint`.
 
 If a reserved key is present, the driver emits `pusher:subscription_error` with
 type `AuthError` and the message `Reserved channel authorization parameter: <key>`
 before sending the request. Remove the key and retry the subscription. For example,
 change a JSONP endpoint of `/pusher/auth?tenant=blue&callback=stale` to
 `/pusher/auth?tenant=blue`. The driver adds its own callback.
+
+For built-in user authentication, omit `socket_id` from `userAuthentication.params`
+and the result of `userAuthentication.paramsProvider`. JSONP also reserves `callback`.
+On a collision, Pusher emits `pusher:signin_error` with type `AuthError` and the
+message `Reserved user authentication parameter: <key>` without sending a request.
 
 ## Connection state
 
@@ -123,15 +128,13 @@ the [same channel namespace](../README.md#isolation).
 
 ### Leaving a channel before acknowledgement
 
-To leave a channel, stop listening to both its receive selectors and
-[`selectSubscriptionState(channelName)`](#subscription-state). For example, if
-you stop listening to messages but keep watching the subscription status,
-the driver keeps the channel registered. A `selectSendErrors` listener alone
-does not keep it registered.
+Cleanup starts only after all receive and [`selectSubscriptionState(channelName)`](#subscription-state)
+listeners have stopped and no queued sends or [outbound hold](#sending-client-events)
+remain. For example, if you stop listening to messages but keep watching the
+subscription status, the driver keeps the channel registered. A
+`selectSendErrors(channelName)` listener alone does not keep it registered.
 
-Once those receive and state listeners have stopped and no
-[queued send or outbound hold](#sending-client-events) keeps the channel active,
-cleanup depends on whether Pusher has sent `pusher:subscribe`.
+What happens next depends on whether Pusher has sent `pusher:subscribe`.
 
 - **During authorization**, the driver cancels the pending authorization and
   removes the channel immediately. No subscribe frame has been sent, so the
@@ -142,9 +145,17 @@ cleanup depends on whether Pusher has sent `pusher:subscribe`.
   open. If an acknowledgement arrives while still cancelled, Pusher sends
   `pusher:unsubscribe` and removes the channel, even after the deadline.
 
-Listening again while the request is still pending resumes it without sending
-another subscribe frame. The original deadline applies unless it expired while
-cancelled. In that case, the driver starts a new 10-second deadline on resumption.
+If you start a new receive selector before a late acknowledgement arrives,
+the order of cancellation and timeout matters.
+
+- **Cancelled before the deadline.** Listening again resumes the pending request
+  on the same socket without another subscribe frame. The original deadline
+  applies unless it expired while cancelled. In that case, a new 10-second
+  deadline starts when you resume.
+- **Timed out while active after using the automatic retry.** Cancelling the
+  expired attempt leaves it pending. Listening again immediately reconnects
+  the shared socket, even if this is the only cancelled channel. Other
+  subscriptions are interrupted until Pusher resubscribes.
 
 As soon as **32 cancelled channels** are awaiting acknowledgement on the same
 socket, the driver reconnects once to clear them, regardless of their deadlines.

@@ -262,6 +262,32 @@ test("preserves dispatch order and membership across callback changes and nested
     ]);
 });
 
+for (const existing of [false, true]) {
+    test(`snapshots both selectors before nested dispatch (existing metadata selector: ${existing})`, () => {
+        const {source, channels} = makeSource();
+        const metadata = () => observe(source.selectWithMetadata("room", "message")).values;
+        const original = existing && metadata();
+        let payloads;
+        let events;
+        source.select("room", "message").addListener({
+            next(value) {
+                if (value !== "outer") return;
+                payloads = observe(source.select("room", "message")).values;
+                events = metadata();
+                room.emit("message", "nested", {user_id: "bob"});
+            }
+        });
+        const room = channels.get("room");
+
+        room.emit("message", "outer", {user_id: "alice"});
+
+        const nested = {data: "nested", metadata: {user_id: "bob"}};
+        assert.deepEqual(payloads, ["nested"]);
+        assert.deepEqual(events, [nested]);
+        if (existing) assert.deepEqual(original, [nested, {data: "outer", metadata: {user_id: "alice"}}]);
+    });
+}
+
 test("restarts a selector after its last listener unsubscribes", async () => {
     const {source, channels} = makeSource();
     const messages = source.select("room", "message");
@@ -417,6 +443,7 @@ test("dispatches raw data and creates only the delivered metadata pair per event
     const create = t.mock.method(source, "metadataEvent");
     const data = {value: 1};
 
+    // This mock passes metadata directly to the driver, bypassing the SDK's numeric zero check.
     [undefined, {}, {user_id: 0}].forEach((metadata, index) => {
         channels.get("private-room").emit("client-update", data, metadata);
         assert.equal(create.mock.callCount(), index + 1);

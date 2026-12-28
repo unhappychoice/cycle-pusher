@@ -1,6 +1,6 @@
 import {InternalListener, InternalProducer, Stream} from "xstream";
 import {completeStream} from "./completeStream";
-import {ConnectionState} from "./interfaces";
+import {ConnectionState, SendError} from "./interfaces";
 import {StateStream} from "./stateStream";
 
 export class ConnectionStateStream extends StateStream<ConnectionState> {
@@ -10,6 +10,21 @@ export class ConnectionStateStream extends StateStream<ConnectionState> {
 
     public prepareTransition(state: ConnectionState): void {
         this.prepareState(state);
+    }
+}
+
+export class SendErrorSelector extends StateStream<SendError> {
+    public localChannelName?: string;
+
+    constructor(producer: InternalProducer<SendError>) {
+        super(producer, "Pusher send error listener threw");
+    }
+
+    public prepareError(error: SendError): SendError {
+        const channelName = this.localChannelName ?? error.payload.channelName;
+        const snapshot = {...error, payload: {...error.payload, channelName}};
+        this.prepareState(snapshot);
+        return snapshot;
     }
 }
 
@@ -32,7 +47,7 @@ export class IsolatedStream<T> extends Stream<T> {
     }
 
     public override _c(): void {
-        completeStream(this, this._ils, this._d && this._dl);
+        completeStream(this, this._ils, this._d && this._dl, this._stopID);
     }
 
     public override _x(): void {
