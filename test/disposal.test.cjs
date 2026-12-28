@@ -242,6 +242,10 @@ for (const [name, select] of [
     ["selectSubscriptionState", source => source.selectSubscriptionState("room")],
     ["select", source => source.select("room", "message")],
     ["selectWithMetadata", source => source.selectWithMetadata("room", "message")],
+    ["presence selectWithMetadata", source => source.selectWithMetadata("presence-room", "pusher:subscription_succeeded")],
+    ["subscription error selectWithMetadata", source => source.selectWithMetadata("private-room", "pusher:subscription_error")],
+    ["encrypted selectWithMetadata", source => source.selectWithMetadata("private-encrypted-room", "message")],
+    ["presence snapshot", source => source.select("presence-room", "pusher:subscription_succeeded")],
     ["selectMemberAdded", source => source.selectMemberAdded("presence-room")],
     ["selectMemberRemoved", source => source.selectMemberRemoved("presence-room")],
     ["scoped selectSendErrors", source => source.isolateSource(source, "scope").selectSendErrors("private-room")],
@@ -253,6 +257,7 @@ for (const [name, select] of [
         const socket = FakePusher.instances.at(-1);
         const sdkCalls = [
             t.mock.method(socket, "subscribe"),
+            t.mock.method(socket.channels, "add"),
             t.mock.method(socket.connection, "bind"),
             t.mock.method(FakeChannel.prototype, "bind"),
             t.mock.method(FakeChannel.prototype, "bind_global"),
