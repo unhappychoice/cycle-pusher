@@ -853,7 +853,7 @@ test("independent selectors reuse an active presence subscription", t => {
     });
 });
 
-test("numeric presence IDs match across roster, membership, and client event selectors", t => {
+test("nonzero numeric presence IDs match across roster, membership, and client event selectors", t => {
     const {source, channel, send} = presence(t);
     const rosters = observe(source.selectMembers(room)).values;
     const added = observe(source.selectMemberAdded(room)).values;
@@ -876,6 +876,23 @@ test("numeric presence IDs match across roster, membership, and client event sel
         {data: "Hello", metadata: {user_id: member.id}},
         {data: "Anonymous", metadata: {}}
     ]);
+});
+
+[0, "0"].forEach(user_id => {
+    test(`pusher-js ${user_id === 0 ? "omits numeric" : "preserves string"} zero in presence sender metadata`, t => {
+        const {source, channel, send} = presence(t);
+        const rosters = observe(source.selectMembers(room)).values;
+        const messages = observe(source.selectWithMetadata(room, "client-message")).values;
+
+        send("subscription_succeeded", {presence: {hash: {}, count: 0}});
+        send("member_added", {user_id, user_info: "Ada"});
+        channel.handleEvent({event: "client-message", data: "Hello", user_id});
+
+        const member = {id: "0", info: "Ada"};
+        assert.deepEqual(rosters, [[], [member]]);
+        const metadata = user_id === 0 ? {} : {user_id: member.id};
+        assert.deepEqual(messages, [{data: "Hello", metadata}]);
+    });
 });
 
 test("a member-added listener can edit its payload before a later roster listener runs", t => {
