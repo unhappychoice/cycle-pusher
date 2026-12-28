@@ -280,6 +280,32 @@ test("source disposal completes connection state and removes its binding immedia
     }
 });
 
+test("a synchronous sink startup failure disposes only the new client", async t => {
+    const driver = makePusherDriver("test-key", {cluster: "test"});
+    const existing = driver(Stream.never());
+    t.after(() => existing.dispose());
+    const clients = [...FakePusher.instances];
+    const network = FakePusher.Runtime.getNetwork();
+    const bindings = () => ["online", "offline"].map(event => [...network.callbacks.get(event)]);
+    const initialBindings = bindings();
+    const error = new Error("Startup failed");
+    let failed;
+    const sink = Stream.create({
+        start() {
+            failed = FakePusher.instances.at(-1);
+            throw error;
+        },
+        stop() {},
+    });
+
+    assert.throws(() => driver(sink), thrown => thrown === error);
+    assert.equal(failed.connection.state, "disconnected");
+    assert.deepEqual(bindings(), initialBindings);
+    await Promise.resolve();
+    assert.deepEqual(FakePusher.instances, clients);
+    assert.equal(clients.at(-1).disconnectCount, 0);
+});
+
 test("disposing an outer driver preserves the nested driver's network listeners", t => {
     const network = FakePusher.Runtime.getNetwork();
     const createSource = () => makePusherDriver("test-key", {cluster: "test"})(Stream.never());
