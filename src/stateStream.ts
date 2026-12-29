@@ -11,15 +11,19 @@ export class StateStream<T> extends MemoryStream<T> {
     private prepared = false;
     private dispatching = false;
     private pending: Set<VersionedState<T>> | undefined;
+    private resumeTimer: ReturnType<typeof setTimeout> | undefined;
+    private remaining: number;
     private version = 0;
     private replayed = new WeakMap<InternalListener<T>, VersionedState<T>>();
 
     constructor(
         producer: InternalProducer<T>,
         private readonly listenerError: string,
-        private readonly currentState?: () => T | undefined
+        private readonly currentState?: () => T | undefined,
+        private readonly batchSize = Infinity
     ) {
         super(producer);
+        this.remaining = batchSize;
     }
 
     public override _add(listener: InternalListener<T>): void {
@@ -43,7 +47,7 @@ export class StateStream<T> extends MemoryStream<T> {
         if (!this.prepared || state !== this.latest) this.version++;
         this.prepared = false;
         this.latest = state;
-        if (this.dispatching) {
+        if (this.dispatching || this.pending) {
             (this.pending ??= new Set()).add({state, version: this.version});
             return;
         }
@@ -51,20 +55,14 @@ export class StateStream<T> extends MemoryStream<T> {
         this.dispatching = true;
         try {
             this.deliver(state, this.version);
-            const pending = this.pending;
-            if (!pending) return;
-            for (const update of pending) {
-                pending.delete(update);
-                this.deliver(update.state, update.version);
-            }
         } finally {
             this.dispatching = false;
-            this.pending = undefined;
         }
+        this.drainPending();
     }
 
     public override _stopNow(): void {
-        this.resetReplay();
+        this.resetDelivery();
         super._stopNow();
     }
 
@@ -73,9 +71,8 @@ export class StateStream<T> extends MemoryStream<T> {
     }
 
     public override _x(): void {
-        this.resetReplay();
+        this.resetDelivery();
         this.dispatching = false;
-        this.pending?.clear();
         super._x();
     }
 
@@ -86,7 +83,37 @@ export class StateStream<T> extends MemoryStream<T> {
         this.prepared = true;
     }
 
-    private resetReplay(): void {
+    private drainPending(): void {
+        const pending = this.pending;
+        if (!pending) return;
+        // Separate reentrant chains share the same allowance until the next turn.
+        if (this.batchSize !== Infinity) this.resumeTimer ??= setTimeout(() => this.resumeDelivery(), 0);
+        this.dispatching = true;
+        try {
+            for (const update of pending) {
+                if (!this.remaining) break;
+                this.remaining--;
+                pending.delete(update);
+                this.deliver(update.state, update.version);
+            }
+        } finally {
+            this.dispatching = false;
+            if (!pending.size) this.pending = undefined;
+        }
+    }
+
+    private resumeDelivery(): void {
+        this.resumeTimer = undefined;
+        this.remaining = this.batchSize;
+        this.drainPending();
+    }
+
+    private resetDelivery(): void {
+        clearTimeout(this.resumeTimer);
+        this.resumeTimer = undefined;
+        this.remaining = this.batchSize;
+        this.pending?.clear();
+        this.pending = undefined;
         this.prepared = false;
         this.latest = undefined;
         this.replayed = new WeakMap();
