@@ -2600,10 +2600,10 @@ test("encrypted authorization preserves frozen responses and drains a bounded bu
     respond(replacement);
     assert.deepEqual(messages, payloads.slice(0, 32));
     for (let count = 64; count <= 256; count += 32) {
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await delay(0);
         assert.deepEqual(messages, payloads.slice(0, count));
     }
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await delay(0);
     assert.deepEqual(messages, payloads.slice(0, 256));
     assert.deepEqual(report.mock.calls.map(call => call.arguments), [
         ["Pusher encrypted channel refresh callback threw", listenerError],
@@ -3484,8 +3484,8 @@ test("encrypted metadata selectors preserve falsy decrypted payloads and release
     const stop = async subscription => {
         subscription.unsubscribe();
         // xstream defers teardown of both the mapped stream and its input.
-        await new Promise(resolve => setTimeout(resolve, 0));
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await delay(0);
+        await delay(0);
     };
     await stop(subscriptions[0]);
     assert.equal(unbindGlobal.mock.callCount(), 0);
