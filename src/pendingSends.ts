@@ -5,6 +5,7 @@ const MAX_PENDING_SENDS = 1000;
 export class PendingSends {
     private queues = new Map<string, PendingSendQueue>();
     private deferred = new Map<string, PendingSendQueue>();
+    private generation = 0;
     private count = 0;
 
     get full(): boolean {
@@ -28,14 +29,18 @@ export class PendingSends {
     }
 
     defer(channelName: string): void {
-        this.deferred.set(channelName, this.queues.get(channelName)!);
+        const queue = this.queues.get(channelName)!;
+        queue.deferredGeneration = this.generation;
+        this.deferred.set(channelName, queue);
     }
 
     *resumeDeferred(): IterableIterator<string> {
-        for (const [channelName, queue] of Array.from(this.deferred)) {
-            if (this.deferred.get(channelName) !== queue) continue;
+        const generation = ++this.generation;
+        for (const [channelName, queue] of this.deferred) {
+            // A live Map iterator also sees queues appended during this drain.
+            if (queue.deferredGeneration >= generation) break;
             this.deferred.delete(channelName);
-            yield channelName;
+            if (this.queues.get(channelName) === queue) yield channelName;
         }
     }
 
@@ -108,5 +113,6 @@ export class SendQueue<T> {
 }
 
 class PendingSendQueue extends SendQueue<PayloadInput> {
+    deferredGeneration = 0;
     released = 0;
 }
