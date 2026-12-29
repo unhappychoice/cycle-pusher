@@ -36,6 +36,7 @@ import {SubscriptionStateStream} from "./subscriptionStateStream";
 const UNAVAILABLE_STATES = ["unavailable", "failed", "disconnected"];
 const CHANNEL_RESET_STATES: ConnectionState[] = ["connecting", "disconnected"];
 const NAMED_CONNECTION_STATES: ConnectionState[] = [...CHANNEL_RESET_STATES, "connected"];
+const AUTHORIZATION_FAILURE_CAPACITY = 1000;
 const AUTHORIZATION_FAILURE_BATCH_SIZE = 100;
 const SEND_BATCH_SIZE = 100;
 const SUBSCRIPTION_WAIT_MS = 20_000;
@@ -610,7 +611,12 @@ export class MainPusherSource implements PusherSource {
         this.failQueuedSubscription(channelName, cause, () => {
             const notifyFailed = this.commitSubscriptionState(channelName, {status: "failed", cause});
             const listeners = receiver?.events.get(SUBSCRIPTION_ERROR);
-            if (!receiver || !listeners) return notifyFailed?.();
+            if (
+                !receiver ||
+                !listeners ||
+                receiver.authorizationFailures.size >= AUTHORIZATION_FAILURE_CAPACITY
+            )
+                return notifyFailed?.();
             const snapshot = listeners.snapshot();
             this.enqueueAuthorizationFailure(receiver, () => {
                 this.dispatch(listeners, cause, undefined, snapshot);
@@ -646,6 +652,7 @@ export class MainPusherSource implements PusherSource {
 
     private clearAuthorizationFailures(receiver: ChannelReceivers): void {
         clearTimeout(receiver.authorizationTimer);
+        receiver.authorizationTimer = undefined;
         receiver.authorizationFailures.clear();
     }
 

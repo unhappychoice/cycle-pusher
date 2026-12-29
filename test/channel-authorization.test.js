@@ -258,6 +258,46 @@ test('synchronous retries yield to timers and release failures in order', { time
     assert.equal(queue.size, 0);
 });
 
+test('two synchronous retries per failure keep the oldest notifications within capacity', async t => {
+    const { source, attempts } = failingAuthorization(t);
+    const channel = 'private-room';
+    const received = [];
+    let peak = 0;
+    source.select(channel, 'pusher:subscription_error').addListener({ next: error => {
+        received.push(error.error);
+        source.select(channel, 'message').addListener({});
+        source.select(channel, 'message').addListener({});
+        peak = Math.max(peak, source.channelState.receivers.get(channel).authorizationFailures.size);
+    } });
+
+    const receiver = source.channelState.receivers.get(channel);
+    for (let turn = 0; turn < 12; turn++) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    assert.ok(received.length >= 1200);
+
+    assert.equal(peak, 1000);
+    assert.equal(receiver.authorizationFailures.size, 999);
+    assert.equal(attempts(), 1 + received.length * 2);
+    assert.equal(receiver.subscriptionState.cause.error, `Denied ${attempts()}`);
+    assert.deepEqual(received, Array.from({ length: received.length }, (_, i) => `Denied ${i + 1}`));
+});
+
+test('releasing a channel cancels its deferred authorization failures', async t => {
+    const { source } = failingAuthorization(t);
+    const channel = 'private-room';
+    const subscription = source.select(channel, 'pusher:subscription_error').subscribe({});
+    const receiver = source.channelState.receivers.get(channel);
+    for (let i = 0; i < 500; i++) receiver.channel.emit('pusher:subscription_error', { error: 'Denied' });
+    assert.ok(receiver.authorizationFailures.size > 100);
+
+    subscription.unsubscribe();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(source.channelState.receivers.has(channel), false);
+    assert.equal(receiver.authorizationFailures.size, 0);
+    assert.equal(receiver.authorizationTimer, undefined);
+});
+
 test('disposing cancels deferred authorization failures', async t => {
     const { source, attempts } = failingAuthorization(t);
     const channel = 'private-room';
@@ -266,11 +306,13 @@ test('disposing cancels deferred authorization failures', async t => {
         if (++delivered < 1000) source.select(channel, 'message').addListener({});
     } });
 
-    const queue = source.channelState.receivers.get(channel).authorizationFailures;
+    const receiver = source.channelState.receivers.get(channel);
+    const queue = receiver.authorizationFailures;
     const before = delivered;
     assert.equal(attempts(), before + 1);
     assert.equal(queue.size, 1);
     source.dispose();
+    assert.equal(receiver.authorizationTimer, undefined);
     assert.equal(queue.size, 0);
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(delivered, before);
