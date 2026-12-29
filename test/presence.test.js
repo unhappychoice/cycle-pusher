@@ -484,6 +484,7 @@ test("a presence selector replays its latest roster to a later listener", () => 
         assert.deepEqual(rostersAtReset, [[alice]]);
         assert.deepEqual(subscription.values, [{status: "ready"}, {status: "joining"}]);
         assert.deepEqual(first, [[alice]]);
+        assert.deepEqual(observe(members$.take(1)).values, [[alice]]);
         const independent = observe(source.selectMembers("presence-room"));
         assert.deepEqual(independent.values, [[alice]]);
 
@@ -720,6 +721,50 @@ test("resubscription during a reset supersedes the empty roster for later select
     source.pusher.connection.emit("connecting");
 
     assert.deepEqual(second.values, [[{id: "alice", info: "Alice"}], [{id: "bob", info: "Bob"}]]);
+});
+
+test("a roster reset callback immediately reads the empty roster of another channel", () => {
+    const a = presenceChannel({alice: "Alice"});
+    const b = presenceChannel({bob: "Bob"});
+    const source = sourceFor({"presence-a": a, "presence-b": b});
+    const members$ = source.selectMembers("presence-b");
+    const replays = [];
+    source.selectMembers("presence-a").addListener({
+        next: members => {
+            if (!members.length) replays.push(...observe(members$.take(1)).values);
+        }
+    });
+    const roster = observe(members$);
+
+    a.subscribed = false;
+    b.subscribed = false;
+    source.pusher.connection.emit("connecting");
+
+    assert.deepEqual(replays, [[]]);
+    assert.deepEqual(roster.values, [[{id: "bob", info: "Bob"}], []]);
+});
+
+test("subscription reset observers see empty rosters before roster notifications", () => {
+    const channel = presenceChannel({alice: "Alice"});
+    const source = sourceFor({[room]: channel});
+    const members$ = source.selectMembers(room);
+    const roster = observe(members$);
+    const replays = [];
+    let joined;
+    source.selectSubscriptionState(room).addListener({
+        next: state => {
+            if (state.status !== "joining") return;
+            replays.push(...observe(members$.take(1)).values);
+            joined = observe(members$);
+        }
+    });
+
+    channel.subscribed = false;
+    source.pusher.connection.emit("connecting");
+
+    assert.deepEqual(replays, [[]]);
+    assert.deepEqual(joined.values, [[]]);
+    assert.deepEqual(roster.values, [[{id: "alice", info: "Alice"}], []]);
 });
 
 test("resetting one roster preserves a synchronous resubscription on another channel", () => {

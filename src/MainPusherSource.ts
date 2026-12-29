@@ -337,7 +337,16 @@ export class MainPusherSource implements PusherSource {
                 const roster = this.channelMembers(channelName);
                 let emitted = false;
                 let lastEntries: Member[] | undefined;
-                const rosterListener: Listener<Member[]> = {
+                const rosterListener: RosterListener = {
+                    prepareReset: () => {
+                        const empty: Member[] = [];
+                        selector.prepareState(empty);
+                        return () => {
+                            lastEntries = undefined;
+                            emitted = true;
+                            listener.next(empty);
+                        };
+                    },
                     next: members => {
                         if (lastEntries === members) return;
                         lastEntries = members;
@@ -369,7 +378,8 @@ export class MainPusherSource implements PusherSource {
                 remove?.();
             }
         });
-        return new StateStream(stream._prod, "Pusher receive selector threw");
+        const selector = new StateStream<Member[]>(stream._prod, "Pusher receive selector threw");
+        return selector;
     }
 
     public selectMemberAdded(channelName: string): Stream<Member> {
@@ -801,7 +811,7 @@ export class MainPusherSource implements PusherSource {
         const roster: MemberStream = {
             stream,
             refresh: () => changes$.shamefullySendNext(undefined),
-            listeners: new ListenerCollection(),
+            listeners: new SnapshotSet(),
             revision: 0
         };
         memberStreams.set(channelName, roster);
@@ -827,8 +837,12 @@ export class MainPusherSource implements PusherSource {
         roster.entries = entries;
         const revision = ++roster.revision;
         const snapshot = roster.listeners.snapshot();
-        return () =>
-            this.dispatch(roster.listeners, entries ?? [], () => roster.revision === revision, snapshot);
+        const isCurrent = () => roster.revision === revision;
+        if (entries)
+            return () => this.notifyListeners(snapshot, listener => listener.next(entries), isCurrent);
+
+        const resets = snapshot.map(listener => listener.prepareReset());
+        return () => this.notifyListeners(resets, notify => notify(), isCurrent);
     }
 
     private requireChannelName(channelName: string): void {
@@ -955,8 +969,8 @@ export class MainPusherSource implements PusherSource {
     }
 
     private notifyListeners<T>(
-        snapshot: readonly Listener<T>[],
-        notify: (listener: Listener<T>) => void,
+        snapshot: readonly T[],
+        notify: (listener: T) => void,
         isCurrent?: () => boolean
     ): void {
         for (const listener of snapshot) {
@@ -1194,9 +1208,13 @@ interface SendErrorStream {
     selectors: SnapshotSet<{listener: Listener<SendError>; selector: SendErrorSelector}>;
 }
 
+interface RosterListener extends Listener<Member[]> {
+    prepareReset(): () => void;
+}
+
 interface MemberStream {
     refresh: () => void;
-    listeners: ListenerCollection<Member[]>;
+    listeners: SnapshotSet<RosterListener>;
     stream: Stream<Member[]>;
     subscription?: Subscription;
     entries?: Member[] | undefined;
