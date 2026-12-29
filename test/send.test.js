@@ -1075,6 +1075,38 @@ test("shares the queued send budget across synchronous subscription successes", 
     channels.forEach(channel => assert.deepEqual(channel.sent, expected));
 });
 
+test("visits each deferred channel once across full send batches", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {source, channels} = queueAcrossChannels(1000, 1);
+    const deferred = source.pending.deferred;
+    let visits = 0;
+    t.mock.method(deferred, Symbol.iterator, function* () {
+        for (const entry of this.entries()) {
+            visits++;
+            yield entry;
+        }
+    });
+    const resume = source.pending.resumeDeferred.bind(source.pending);
+    const batches = [[]];
+    t.mock.method(source.pending, "resumeDeferred", function* () {
+        if (deferred.size) batches.push([]);
+        yield* resume();
+    });
+    channels.forEach(channel => {
+        channel.trigger = () => {
+            batches.at(-1).push(channel.name);
+            return true;
+        };
+        succeed(channel);
+    });
+
+    assert.equal(batches[0].length, 100);
+    t.mock.timers.runAll();
+    assert.deepEqual(batches.map(batch => batch.length), Array(10).fill(100));
+    assert.deepEqual(batches.flat(), channels.map(channel => channel.name));
+    assert.equal(visits, 900);
+});
+
 test("skips a deferred channel until it is ready again", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const {channels} = queueAcrossChannels(3, 100);
