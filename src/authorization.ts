@@ -169,29 +169,26 @@ export const installAuthorization = (
     connection.bind("connecting", reset);
     connection.bind("disconnected", reset);
 
-    socket.config.channelAuthorizer = (params, callback) => {
+    socket.config.channelAuthorizer = ({socketId, channelName}, callback) => {
+        const params = {socketId, channelName};
         const transport = connection.connection;
         const group = pending.get(transport) ?? createPendingAuthorizations();
         const {keyRefreshes} = group;
-        const channel = socket.channel(params.channelName);
+        const channel = socket.channel(channelName);
         const isCurrentSocket = () =>
             Boolean(transport) &&
             connection.connection === transport &&
             connection.state === "connected" &&
-            connection.socket_id === params.socketId;
+            connection.socket_id === socketId;
         const track: TrackRequest = cancel => trackRequest(pending, transport, cancel, group);
 
-        if (
-            channel &&
-            !channel.subscriptionPending &&
-            params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)
-        ) {
+        if (channel && !channel.subscriptionPending && channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)) {
             const existing = keyRefreshes.get(channel);
-            if (existing?.socketId === params.socketId) return existing.enqueue(callback);
+            if (existing?.socketId === socketId) return existing.enqueue(callback);
             const refresh = new KeyRefresh(
-                params.socketId,
+                socketId,
                 (deliver, trackRequest) => authorizeChannel(params, deliver, trackRequest),
-                () => isCurrentSocket() && socket.channel(params.channelName) === channel,
+                () => isCurrentSocket() && socket.channel(channelName) === channel,
                 () => {
                     if (keyRefreshes.get(channel) === refresh) keyRefreshes.delete(channel);
                     release();
@@ -291,7 +288,7 @@ export const installAuthorization = (
                 const authorize = transportOptions.transport === "jsonp" ? authorizeJsonp : authorizeAjax;
                 request.start(() => authorize(transportOptions, query, onResult));
             } else {
-                channelAuthorizer(params, onResult);
+                channelAuthorizer({...params}, onResult);
             }
         } catch (error) {
             if (!transportOptions && resultDelivered) return;
