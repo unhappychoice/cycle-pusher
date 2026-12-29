@@ -79,7 +79,7 @@ Use `ready` to enable sending. If the active transport closes, the subscription
 snapshot moves to `joining` immediately, even while Pusher still reports
 `connected`. Listeners that start during the reconnect delay receive `joining`
 until Pusher acknowledges the replacement subscription. See the
-[bundled example](../example/src/index.ts) for the send-readiness pattern.
+[bundled example](https://github.com/unhappychoice/cycle-pusher/blob/master/example/src/index.ts) for the send-readiness pattern.
 
 ## Receiving events
 

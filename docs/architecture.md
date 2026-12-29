@@ -35,7 +35,7 @@ This guide describes the source in this repository.
   When an error listener retries authorization synchronously,
   `enqueueAuthorizationFailure` queues the next failure until the current
   notification finishes. This keeps failures in order across `select` and
-  `selectWithMetadata` (see the [authorization tests](../test/channel-authorization.test.js)).
+  `selectWithMetadata` (see the [authorization tests](https://github.com/unhappychoice/cycle-pusher/blob/master/test/channel-authorization.test.js)).
   Starting another selector can retry a failed authorization on the same
   channel. The source unbinds each handler after its last listener leaves and
   releases the subscription once all receive and subscription state listeners
@@ -54,8 +54,8 @@ This guide describes the source in this repository.
 
 ## See the pieces in use
 
-Read [`example/src/index.ts`](../example/src/index.ts) to see how a Cycle.js app
+Read [`example/src/index.ts`](https://github.com/unhappychoice/cycle-pusher/blob/master/example/src/index.ts) to see how a Cycle.js app
 registers the driver, maps incoming event data to DOM output, and supplies a
-stream of outgoing payloads. [`test/driver.test.js`](../test/driver.test.js) covers
-the driver wiring, and [`test/presence.test.js`](../test/presence.test.js) covers
+stream of outgoing payloads. [`test/driver.test.js`](https://github.com/unhappychoice/cycle-pusher/blob/master/test/driver.test.js) covers
+the driver wiring, and [`test/presence.test.js`](https://github.com/unhappychoice/cycle-pusher/blob/master/test/presence.test.js) covers
 presence selectors.

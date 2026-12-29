@@ -16,7 +16,7 @@ npm run build
 npm --prefix example ci
 ```
 
-In [`example/src/index.ts`](../example/src/index.ts), replace `YOUR_APP_KEY`
+In [`example/src/index.ts`](https://github.com/unhappychoice/cycle-pusher/blob/master/example/src/index.ts), replace `YOUR_APP_KEY`
 and `YOUR_APP_CLUSTER` with the values from your app's **App Keys** tab.
 
 The development server serves files from `example/` and the generated bundle
