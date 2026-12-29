@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const {EventEmitter} = require("node:events");
 const {test} = require("node:test");
+const {setTimeout: delay} = require("node:timers/promises");
 const Stream = require("xstream").default;
 const attachMockTransport = require("./mock-transport.cjs");
 
@@ -714,7 +715,7 @@ test("sends a synchronous retry after the remaining queued events", async () => 
     socket.connect();
     succeed(channel);
 
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await delay(0);
     assert.deepEqual(channel.sent, [payload, second, third, payload].map(event => [event.eventName, event.data]));
     assert.deepEqual(errors, [{payload, reason: "trigger-rejected"}]);
 });
@@ -732,9 +733,9 @@ test("yields between batches when synchronous retries keep being rejected", asyn
     socket.connect();
     succeed(channel);
     assert.equal(errors.length, 1);
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await delay(0);
     assert.equal(errors.length, 2);
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await delay(0);
     assert.deepEqual(errors, Array(3).fill({payload, reason: "trigger-rejected"}));
 });
 
@@ -751,9 +752,9 @@ test("yields between batches when immediate sends are retried synchronously", as
 
     sink.shamefullySendNext(payload);
     assert.equal(errors.length, 1);
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await delay(0);
     assert.equal(errors.length, 2);
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await delay(0);
     assert.deepEqual(errors, Array(3).fill({payload, reason: "trigger-rejected"}));
 });
 
@@ -802,9 +803,9 @@ preflightFailures.forEach(([path, failure, send]) => {
 
         send(context);
         assert.deepEqual(errors, [expected]);
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await delay(0);
         assert.deepEqual(errors, [expected, expected]);
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await delay(0);
         assert.deepEqual(errors, [expected, expected, expected]);
         assert.deepEqual(channel.sent, []);
     });
@@ -915,7 +916,7 @@ for (const scopes of [["team"], ["team", "chat"]]) {
         succeed(channel);
         localSink.shamefullySendNext(payload);
 
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await delay(0);
         assert.deepEqual(localErrors, [{payload, reason: "trigger-rejected"}]);
         const physicalError = {payload: {...payload, channelName}, reason: "trigger-rejected"};
         assert.deepEqual(rootErrors, [physicalError]);
@@ -1152,7 +1153,7 @@ test("yields while draining a large backlog and keeps synchronous retries at the
     backlog.forEach(event => sink.shamefullySendNext(event));
 
     socket.connect();
-    const betweenBatches = new Promise(resolve => setTimeout(() => resolve(sent.length), 0));
+    const betweenBatches = delay(0).then(() => sent.length);
     succeed(channel);
 
     assert.equal(await betweenBatches, 100);

@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const {test} = require("node:test");
+const {setTimeout: delay} = require("node:timers/promises");
 const Stream = require("xstream").default;
 const {MainPusherSource} = require("../dist/MainPusherSource");
 
@@ -294,7 +295,7 @@ test("restarts a selector after its last listener unsubscribes", async () => {
     const first = observe(messages);
     const firstChannel = channels.get("room");
     first.subscription.unsubscribe();
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await delay(0);
     assert.equal(channels.has("room"), false);
     firstChannel.emit("message", "missed");
     assert.deepEqual(first.values, []);

@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const attachMockTransport = require('./mock-transport.cjs');
 const { test } = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
 const Pusher = require('pusher-js');
 const { MainPusherSource } = require('../dist/MainPusherSource');
 
@@ -234,7 +235,7 @@ test('synchronous retries yield to timers and release failures in order', { time
     const payloads = [];
     let peakRetained = 0;
     const finished = Promise.withResolvers();
-    const progress = new Promise(resolve => setTimeout(() => resolve(metadata.length), 0));
+    const progress = delay(0).then(() => metadata.length);
 
     source.selectWithMetadata(channel, event).addListener({ next: ({ data }) => {
         metadata.push(data.error);
@@ -272,7 +273,7 @@ test('disposing cancels deferred authorization failures', async t => {
     assert.equal(queue.size, 1);
     source.dispose();
     assert.equal(queue.size, 0);
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await delay(0);
     assert.equal(delivered, before);
 });
 
