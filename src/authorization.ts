@@ -549,8 +549,16 @@ const requestAjax = (
     const ajax = runtime.getAuthorizers()["ajax"] as (
         ...args: Parameters<AjaxTransport>
     ) => AuthorizationRequest | undefined;
-    return ajax(runtime, query, options, kind as Parameters<AjaxTransport>[3], callback);
+    const ajaxOptions = {...options, headers: ownHeaders(options.headers)};
+    const {headersProvider} = options;
+    if (headersProvider != null) {
+        ajaxOptions.headersProvider = () => ownHeaders(headersProvider.call(options));
+    }
+    return ajax(runtime, query, ajaxOptions, kind as Parameters<AjaxTransport>[3], callback);
 };
+
+// Pusher enumerates both header maps with for...in.
+const ownHeaders = (headers: unknown): Record<string, string> => Object.assign(Object.create(null), headers);
 
 const sanitizeAjaxError = (error: Error | null, kind: AuthKind): typeof error => {
     if (!error || !("status" in error) || typeof error.status !== "number") return error;

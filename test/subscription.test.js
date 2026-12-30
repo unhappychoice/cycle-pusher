@@ -108,10 +108,16 @@ test("subscribes after a connection-state listener throws during the handshake",
 });
 
 for (const [name, prototype] of [["inherited properties", {internalToken: "sample"}], ["a null prototype", null]]) {
-    test(`AJAX authorization and sign-in send only own parameters with ${name}`, t => {
+    test(`AJAX authorization and sign-in send only own parameters and headers with ${name}`, t => {
         const requests = mockAuthorizationRequests(t);
         t.mock.method(Pusher.prototype, "connect", () => {});
-        const options = {transport: "ajax", ...authorizationParams(prototype)};
+        let requestNumber = 0;
+        const options = {
+            transport: "ajax",
+            ...authorizationParams(prototype),
+            headers: Object.assign(Object.create(prototype), {"X-Locale": "en"}),
+            headersProvider: () => Object.assign(Object.create(prototype), {"X-Request": String(++requestNumber)}),
+        };
         const source = makePusherDriver("test-key", {
             cluster: "test", channelAuthorization: options, userAuthentication: options,
         })(Stream.empty());
@@ -125,6 +131,13 @@ for (const [name, prototype] of [["inherited properties", {internalToken: "sampl
             "socket_id=123.456&channel_name=private-room&locale=en%20US&scope=a%26b",
             "socket_id=123.456&locale=en%20US&scope=a%26b",
         ]);
+        requests.forEach((xhr, index) => {
+            assert.deepEqual(xhr.setRequestHeader.mock.calls.map(call => call.arguments), [
+                ["Content-Type", "application/x-www-form-urlencoded"],
+                ["X-Locale", "en"],
+                ["X-Request", String(index + 1)],
+            ]);
+        });
     });
 }
 
@@ -2283,7 +2296,10 @@ test("legacy AJAX authorization forwards the endpoint, parameters, and headers",
         cluster: "test",
         authTransport: "ajax",
         authEndpoint: endpoint,
-        auth: {params: {room: "a+b & c"}, headers: {"X-Test": "legacy"}},
+        auth: {
+            params: {room: "a+b & c"},
+            headers: Object.assign(Object.create({"X-Internal-Token": "sample"}), {"X-Test": "legacy"}),
+        },
     })(Stream.empty());
     t.after(() => source.dispose());
     const pusher = Pusher.instances.at(-1);
