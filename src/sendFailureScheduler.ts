@@ -24,6 +24,15 @@ export class SendFailureScheduler<T> {
 
     enqueue(failure: T): boolean {
         if (this.disposed || this.queue.length >= CAPACITY) return false;
+        if (!this.reporting && !this.batching && !this.queue.length && this.remaining > 0) {
+            this.remaining--;
+            try {
+                this.report(failure);
+            } finally {
+                if (!this.disposed) this.schedule();
+            }
+            return true;
+        }
         this.queue.push(failure);
         if (this.reporting) {
             // Listener-generated failures must wait until the next turn.
