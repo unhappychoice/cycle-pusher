@@ -93,6 +93,12 @@ export class StateStream<T> extends MemoryStream<T> {
     }
 
     private deliver(state: T, version: number): void {
+        if (this._ils.length === 1 && !this._d) {
+            const listener = this._ils[0]!;
+            if (this.shouldDeliver(listener, state, version)) this.notify(listener, state);
+            return;
+        }
+
         // Resolve replays before callbacks can remove listeners and clear their records.
         const listeners = this._ils.filter(listener => this.shouldDeliver(listener, state, version));
         if (this._d) this.notify(this._dl, state);

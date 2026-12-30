@@ -4,18 +4,20 @@ const {StateStream} = require("../dist/stateStream");
 
 const createStream = () => new StateStream({_start() {}, _stop() {}}, "State listener failed");
 
-test("ordinary notifications allocate no pending set", t => {
+test("single-listener notifications allocate no pending set or filtered listener array", t => {
     const stream = createStream();
     const values = [];
     stream.addListener({next: value => values.push(value)});
 
+    stream._ils.filter = t.mock.fn(stream._ils.filter);
     const sets = t.mock.method(globalThis, "Set");
-    for (let value = 0; value < 100; value++) stream._n(value);
+    for (let value = 0; value < 10_000; value++) stream._n(value);
     const allocations = sets.mock.callCount();
     sets.mock.restore();
 
-    assert.equal(values.length, 100);
+    assert.equal(values.length, 10_000);
     assert.equal(allocations, 0);
+    assert.equal(stream._ils.filter.mock.callCount(), 0);
 });
 
 test("nested updates stay in order as listeners leave and join during dispatch", () => {
