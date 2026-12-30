@@ -321,6 +321,33 @@ test("acknowledgement timeout recovery skips the SDK channel registry", (t) => {
     assert.equal(allChannels.mock.callCount(), 0);
 });
 
+test("disposing from a failed subscription state stops acknowledgement timeout recovery", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const source = makePusherDriver("test-key", {cluster: "test"})(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const transport = completeHandshake(t, pusher.connection, "123.456");
+    const connect = t.mock.method(pusher, "connect", () => {});
+    const states = [];
+    const next = t.mock.fn();
+    const complete = t.mock.fn();
+    source.select("chat", "pusher:subscription_error").addListener({next, complete});
+    source.selectSubscriptionState("chat").addListener({next: state => {
+        states.push(state);
+        if (state.status === "failed") source.dispose();
+    }});
+
+    t.mock.timers.tick(10_000);
+
+    const cause = {type: "SubscriptionError", error: "Channel subscription acknowledgement timed out"};
+    assert.deepEqual(states, [{status: "joining"}, {status: "failed", cause}]);
+    assert.equal(complete.mock.callCount(), 1);
+    assert.equal(next.mock.callCount(), 0);
+    assert.equal(transport.close.mock.callCount(), 1);
+    assert.equal(connect.mock.callCount(), 0);
+});
+
 test("coalesces acknowledgement timeouts across channels and allows an explicit retry", (t) => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
