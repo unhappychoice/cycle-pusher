@@ -5,6 +5,7 @@
     "correctness": "error"
   },
   "rules": {
+    "array-callback-return": "error",
     "eqeqeq": ["error", "always", {"null": "ignore"}],
     "no-promise-executor-return": "error",
     "no-prototype-builtins": "error",

@@ -1145,7 +1145,7 @@ test("abandoning 32 stalled authorizations releases the channels without rotatin
     transport.emit("message", {channel: "working", event: "pusher_internal:subscription_succeeded", data: {}});
     const initialConnects = connect.mock.callCount();
 
-    Array.from({length: 32}, (_, index) => {
+    Array.from({length: 32}).forEach((_, index) => {
         const name = `private-room-${index}`;
         source.select(name, "message").subscribe({}).unsubscribe();
         t.mock.timers.tick(0);
