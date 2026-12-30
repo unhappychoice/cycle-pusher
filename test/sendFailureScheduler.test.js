@@ -12,6 +12,21 @@ function setup(t, observe = () => {}) {
     return {scheduler, delivered};
 }
 
+test("bypasses queue storage for the first 100 failures and defers the next one", t => {
+    const {scheduler, delivered} = setup(t);
+    const push = t.mock.method(scheduler.queue, "push");
+    const values = Array.from({length: 100}, (_, index) => index);
+    values.forEach(value => assert.equal(scheduler.enqueue(value), true));
+    assert.deepEqual(delivered, values);
+    assert.equal(push.mock.callCount(), 0);
+
+    assert.equal(scheduler.enqueue(100), true);
+    assert.equal(push.mock.callCount(), 1);
+    assert.deepEqual(delivered, values);
+    t.mock.timers.tick(0);
+    assert.deepEqual(delivered, [...values, 100]);
+});
+
 test("delivers queued failures in FIFO order after the outer batch finishes cleanup", t => {
     const {scheduler, delivered} = setup(t);
     scheduler.batch(() => {
