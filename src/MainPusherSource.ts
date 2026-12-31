@@ -40,6 +40,8 @@ const AUTHORIZATION_FAILURE_BATCH_SIZE = 100;
 const SEND_BATCH_SIZE = 100;
 const SUBSCRIPTION_WAIT_MS = 20_000;
 
+type Attempt = (cleanup: () => void) => void;
+
 type SendNotification = SendError | Extract<SendFailure, {reason: "invalid-event-name"}>;
 
 export class MainPusherSource implements PusherSource {
@@ -111,40 +113,17 @@ export class MainPusherSource implements PusherSource {
     public dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
-        clearTimeout(this.drainTimer);
-        this.draining.clear();
-        this.failures.dispose();
-        this.sinkSubscription?.unsubscribe();
-        this.authorization?.dispose();
-        this.connectionUnbind.forEach(unbind => unbind());
-        this.connectionUnbind.clear();
-        this.acknowledgements.reset();
-        this.clearSubscriptionTimers();
-        this.pending.detachAll();
-        const {receivers, memberStreams, outboundChannels} = this.channelState;
-        const listeners = new Set<Listener<any>>();
-        memberStreams.forEach(roster =>
-            roster.listeners.snapshot().forEach(listener => listeners.add(listener))
-        );
-        receivers.forEach(receiver => {
-            this.clearAuthorizationFailures(receiver);
-            receiver.unbindGlobal?.();
-            receiver.unbindOutbound?.();
-            receiver.subscriptionListeners.snapshot().forEach(listener => listeners.add(listener));
-            receiver.subscriptionListeners.clear();
-            this.collectListeners(receiver.events, listeners);
-            this.collectListeners(receiver.metadataEvents, listeners);
-        });
-        receivers.clear();
-        memberStreams.clear();
-        outboundChannels.clear();
-        this.abandoned.dispose();
-        this.sendErrors.forEach(({selectors}) =>
-            selectors.snapshot().forEach(({listener}) => listeners.add(listener))
-        );
-        this.sendErrors.clear();
-        this.disposeClient();
-        this.completeStreams(listeners);
+        let failure: {error: unknown} | undefined;
+        const attempt: Attempt = cleanup => {
+            try {
+                cleanup();
+            } catch (error) {
+                failure ??= {error};
+            }
+        };
+
+        this.releaseResources(attempt);
+        if (failure) throw failure.error;
     }
 
     public selectChannelResets(): Stream<void> {
@@ -403,19 +382,43 @@ export class MainPusherSource implements PusherSource {
         }
     }
 
-    private completeStreams(listeners: Set<Listener<any>>): void {
-        const errors: unknown[] = [];
-        const complete = (notify: () => void) => {
-            try {
-                notify();
-            } catch (error) {
-                errors.push(error);
-            }
-        };
-        complete(() => this.channelResets$.shamefullySendComplete());
-        complete(() => this.connectionState$.shamefullySendComplete());
-        listeners.forEach(listener => complete(() => listener.complete()));
-        if (errors.length) throw errors[0];
+    private releaseResources(attempt: Attempt): void {
+        clearTimeout(this.drainTimer);
+        this.draining.clear();
+        attempt(() => this.failures.dispose());
+        attempt(() => this.sinkSubscription?.unsubscribe());
+        attempt(() => this.authorization?.dispose());
+        this.connectionUnbind.forEach(attempt);
+        this.connectionUnbind.clear();
+        attempt(() => this.acknowledgements.reset());
+        attempt(() => this.clearSubscriptionTimers());
+        attempt(() => this.pending.detachAll());
+        const {receivers, memberStreams, outboundChannels} = this.channelState;
+        const listeners = new Set<Listener<any>>();
+        memberStreams.forEach(roster =>
+            roster.listeners.snapshot().forEach(listener => listeners.add(listener))
+        );
+        receivers.forEach(receiver => {
+            attempt(() => this.clearAuthorizationFailures(receiver));
+            attempt(() => receiver.unbindGlobal?.());
+            attempt(() => receiver.unbindOutbound?.());
+            receiver.subscriptionListeners.snapshot().forEach(listener => listeners.add(listener));
+            receiver.subscriptionListeners.clear();
+            this.collectListeners(receiver.events, listeners, attempt);
+            this.collectListeners(receiver.metadataEvents, listeners, attempt);
+        });
+        receivers.clear();
+        memberStreams.clear();
+        outboundChannels.clear();
+        attempt(() => this.abandoned.dispose());
+        this.sendErrors.forEach(({selectors}) =>
+            selectors.snapshot().forEach(({listener}) => listeners.add(listener))
+        );
+        this.sendErrors.clear();
+        attempt(() => this.disposeClient());
+        attempt(() => this.channelResets$.shamefullySendComplete());
+        attempt(() => this.connectionState$.shamefullySendComplete());
+        listeners.forEach(listener => attempt(() => listener.complete()));
     }
 
     private bindConnection<T>(
@@ -740,11 +743,15 @@ export class MainPusherSource implements PusherSource {
         return states;
     }
 
-    private collectListeners<T>(events: ChannelListeners<T>, listeners: Set<Listener<any>>): void {
+    private collectListeners<T>(
+        events: ChannelListeners<T>,
+        listeners: Set<Listener<any>>,
+        attempt: Attempt
+    ): void {
         events.forEach(group => {
             group.snapshot().forEach(listener => listeners.add(listener));
             group.clear();
-            group.unbind?.();
+            attempt(() => group.unbind?.());
         });
         events.clear();
     }
