@@ -1,4 +1,7 @@
 const assert = require("node:assert/strict");
+const {readFileSync} = require("node:fs");
+const {join} = require("node:path");
+const {runInNewContext} = require("node:vm");
 const {mock, test} = require("node:test");
 const {setTimeout: delay} = require("node:timers/promises");
 const Pusher = require("pusher-js");
@@ -214,6 +217,28 @@ test("authorization denial without a send fails the subscription but emits no se
 
     assert.deepEqual(state.values, [joining, {status: "failed", cause: {type: "AuthError", error: "Denied"}}]);
     assert.deepEqual(sendErrors.values, []);
+});
+
+test("the troubleshooting listener reports authorization failures without logging credentials", t => {
+    const marker = "Bearer synthetic-credential";
+    const authorize = (_, callback) => callback(new Error(marker), null);
+    const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
+    pusher.connection.state = "connected";
+    attachMockTransport(pusher.connection);
+    const channelName = "private-room";
+    const state = observe(source.selectSubscriptionState(channelName));
+
+    const guide = readFileSync(join(__dirname, "../docs/troubleshooting.md"), "utf8");
+    const section = guide.split("## A private or presence channel fails to subscribe")[1];
+    const listener = section.match(/^```typescript\n([\s\S]*?)\n```$/m)[1];
+    const error = mock.fn();
+    runInNewContext(listener, {sources: {pusher: source}, channelName, console: {error}});
+
+    assert.equal(state.values.at(-1).cause.error, marker);
+    assert.equal(error.mock.callCount(), 1);
+    assert.deepEqual(structuredClone(error.mock.calls[0].arguments), [
+        "Subscription failed", {status: "failed", authError: true}
+    ]);
 });
 
 test("authorization failure is replayed with its original cause and a receive selector can retry", t => {
