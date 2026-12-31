@@ -37,6 +37,27 @@ test("one refresh admits only the first 256 waiters", t => {
     assert.equal(release.mock.callCount(), 1);
 });
 
+test("a full queue immediately reuses freed slots in FIFO order for the next key", t => {
+    const {refresh, requests, received, enqueue} = setup(t);
+    const first = Array.from({length: 256}, (_, id) => [id, "first"]);
+    const second = Array.from({length: 32}, (_, id) => [256 + id, "second"]);
+    refresh.enqueue((error, data) => {
+        received.push([0, data.shared_secret]);
+        enqueue(256);
+        enqueue("overflow during delivery");
+    });
+    first.slice(1).forEach(([id]) => enqueue(id));
+    requests[0].reply("first");
+    assert.deepEqual(received, first.slice(0, 32));
+    second.slice(1).forEach(([id]) => enqueue(id));
+    enqueue("overflow between batches");
+
+    t.mock.timers.runAll();
+    assert.deepEqual(received, first);
+    requests[1].reply("second");
+    assert.deepEqual(received, [...first, ...second]);
+});
+
 test("each FIFO batch delivers independent responses to at most 32 waiters", t => {
     const {requests, received, enqueue, release} = setup(t);
     const ids = Array.from({length: 65}, (_, id) => id);
@@ -51,12 +72,13 @@ test("each FIFO batch delivers independent responses to at most 32 waiters", t =
 
 test("cancellation between batches drops queued work without aborting a completed request", t => {
     const {refresh, requests, received, enqueue, release} = setup(t);
-    Array.from({length: 33}, (_, id) => id).forEach(enqueue);
+    const ids = Array.from({length: 256}, (_, id) => id);
+    ids.forEach(enqueue);
     requests[0].reply("first");
-    enqueue(33);
+    enqueue(256);
     refresh.cancel();
     t.mock.timers.runAll();
-    assert.equal(received.length, 32);
+    assert.deepEqual(received, ids.slice(0, 32).map(id => [id, "first"]));
     assert.equal(requests.length, 1);
     assert.equal(requests[0].cancel.mock.callCount(), 0);
     assert.equal(release.mock.callCount(), 1);
