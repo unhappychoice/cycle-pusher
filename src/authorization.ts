@@ -291,7 +291,9 @@ export const installAuthorization = (
                 const authorize = transportOptions.transport === "jsonp" ? authorizeJsonp : authorizeAjax;
                 request.start(() => authorize(transportOptions, query, onResult));
             } else {
-                channelAuthorizer(params, onResult);
+                void Promise.resolve(channelAuthorizer(params, onResult)).catch(error =>
+                    onResult(toAuthorizationError(error), null)
+                );
             }
         } catch (error) {
             if (!transportOptions && resultDelivered) return;
