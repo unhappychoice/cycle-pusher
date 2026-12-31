@@ -108,8 +108,14 @@ selector for the affected channel, such as `select(channelName, eventName)`.
 
 The three member selectors require a channel name beginning with `presence-`.
 
-`selectMembers(channelName)` emits the current roster for an already subscribed
-channel, or the first synchronized roster on subscription success.
+On a presence channel, `select(channelName, "pusher:subscription_succeeded")`
+emits a snapshot of Pusher's `Members` object. For the same event,
+`selectWithMetadata` emits the snapshot in `data`. You can read `count` or call
+`get(id)` and `each(callback)` on the snapshot. Later joins and departures do not change it.
+
+Use `selectMembers(channelName)` to keep a member list up to date.
+If the channel is already subscribed, it emits the current roster immediately.
+Otherwise, it emits the first synchronized roster on subscription success.
 
 When the active transport closes, `selectChannelResets()` emits immediately and
 the subscription returns to `joining`. Existing roster listeners receive no new
