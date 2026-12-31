@@ -2898,6 +2898,49 @@ function emitEncryptedMessage(transport, nacl, channel, key, data) {
     });
 }
 
+const circular = {};
+circular.self = circular;
+for (const [channel, kind, invalid, corrected] of [
+    ["private-room", "BigInt", 1n, {}],
+    ["private-room", "circular", circular, {channel_data: "opaque"}],
+    ["private-encrypted-room", "numeric", 42, {channel_data: "opaque"}],
+]) {
+    test(`${channel} rejects ${kind} channel_data and retries on the same connection`, async t => {
+        t.mock.timers.enable({apis: ["setTimeout"]});
+        t.mock.method(Pusher.prototype, "connect", () => {});
+        const authorize = t.mock.fn();
+        const source = makePusherDriver("test-key", {
+            cluster: "test",
+            nacl: require("tweetnacl"),
+            channelAuthorization: {customHandler: authorize},
+        })(Stream.empty());
+        t.after(() => source.dispose());
+        const pusher = Pusher.instances.at(-1);
+        const transport = completeHandshake(t, pusher.connection, "123.456");
+        const response = {auth: "test"};
+        if (channel.startsWith("private-encrypted-")) response.shared_secret = Buffer.alloc(32).toString("base64");
+        const errors = [];
+        source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+
+        await nextTurn();
+        const respond = authorize.mock.calls[0].arguments[1];
+        assert.doesNotThrow(() => respond(null, {...response, channel_data: invalid}));
+        t.mock.timers.tick(10_000);
+        assert.deepEqual(errors, [{type: "AuthError", error: "Invalid private authorization channel_data"}]);
+        assert.equal(transport.send_event.mock.callCount(), 0);
+        assert.equal(transport.close.mock.callCount(), 0);
+
+        source.select(channel, "message").addListener({next: assert.fail});
+        authorize.mock.calls[1].arguments[1](null, {...response, ...corrected});
+        assert.deepEqual(transport.send_event.mock.calls.map(call => call.arguments), [
+            ["pusher:subscribe", {auth: "test", channel, channel_data: corrected.channel_data}, undefined],
+        ]);
+        transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+        assert.equal(pusher.channel(channel).subscribed, true);
+        assert.equal(errors.length, 1);
+    });
+}
+
 test("invalid encrypted AJAX authorization reports one subscription error and allows a retry", async (t) => {
     const channel = "private-encrypted-room";
     const requests = [];
