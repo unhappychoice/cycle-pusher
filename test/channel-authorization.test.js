@@ -3,6 +3,7 @@ const attachMockTransport = require('./mock-transport.cjs');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const Pusher = require('pusher-js');
+const { installAuthorization, resolveAuthorization } = require('../dist/authorization');
 const { MainPusherSource } = require('../dist/MainPusherSource');
 
 test('replays a buffered authorization failure to a metadata selector before retrying', (t) => {
@@ -326,4 +327,69 @@ test('delivers a synchronous channel authorization failure exactly once', (t) =>
     assert.deepEqual(secondFailures, [failure(2), failure(3), failure(4)]);
     assert.deepEqual(messages, []);
     assert.equal(authorize.mock.callCount(), 4);
+});
+
+function connectWithAuthorizer(t, customHandler) {
+    t.mock.method(Pusher.prototype, 'connect', () => {});
+    const options = { cluster: 'eu', channelAuthorization: { customHandler } };
+    const pusher = new Pusher('test-app-key', options);
+    Object.assign(pusher.connection, { state: 'connected', socket_id: '1.2' });
+    attachMockTransport(pusher.connection);
+    const authorization = installAuthorization(pusher, resolveAuthorization(options));
+    t.after(() => authorization.dispose());
+    return pusher;
+}
+
+test('synchronous custom authorization keeps the original socket ID', (t) => {
+    const pusher = connectWithAuthorizer(t, (params, callback) => {
+        params.socketId = '3.4';
+        callback(null, { auth: 'signed' });
+    });
+    const callback = t.mock.fn();
+    const request = { socketId: '1.2', channelName: 'private-room' };
+    pusher.config.channelAuthorizer(request, callback);
+
+    assert.deepEqual(callback.mock.calls.map(call => call.arguments), [[null, { auth: 'signed' }]]);
+    assert.equal(request.socketId, '1.2');
+});
+
+test('asynchronous custom authorization keeps the original presence validation rules', async (t) => {
+    const pusher = connectWithAuthorizer(t, async (params, callback) => {
+        await Promise.resolve();
+        params.channelName = 'private-room';
+        callback(null, { auth: 'signed', channel_data: '{}' });
+    });
+    const callback = t.mock.fn();
+    pusher.config.channelAuthorizer({ socketId: '1.2', channelName: 'presence-room' }, callback);
+    await Promise.resolve();
+
+    assert.equal(callback.mock.callCount(), 1);
+    const [error, data] = callback.mock.calls[0].arguments;
+    assert.equal(error.message, 'Invalid presence authorization channel_data');
+    assert.equal(data, null);
+});
+
+test('custom authorization cannot redirect a late result to a replacement socket ID', (t) => {
+    const authorize = t.mock.fn();
+    const pusher = connectWithAuthorizer(t, authorize);
+    const callback = t.mock.fn();
+    pusher.config.channelAuthorizer({ socketId: '1.2', channelName: 'private-room' }, callback);
+    const [params, complete] = authorize.mock.calls[0].arguments;
+    pusher.connection.socket_id = '3.4';
+    params.socketId = '3.4';
+    complete(null, { auth: 'signed' });
+
+    assert.equal(callback.mock.callCount(), 0);
+});
+
+test('custom authorization discards a result when a new transport reuses the socket ID', (t) => {
+    const authorize = t.mock.fn();
+    const pusher = connectWithAuthorizer(t, authorize);
+    const callback = t.mock.fn();
+    pusher.config.channelAuthorizer({ socketId: '1.2', channelName: 'private-room' }, callback);
+    const [, complete] = authorize.mock.calls[0].arguments;
+    attachMockTransport(pusher.connection);
+    complete(null, { auth: 'signed' });
+
+    assert.equal(callback.mock.callCount(), 0);
 });
