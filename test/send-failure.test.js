@@ -123,6 +123,21 @@ test("reports failures on unobserved channels without retaining send error entri
     assert.deepEqual(failures, payloads.map(payload => ({payload, reason: "channel-not-found"})));
 });
 
+test("skips mapping snapshots for repeated failures with one send error selector", t => {
+    const {sink, source} = setupDriver(t.mock, {onSendFailure: undefined});
+    t.after(() => source.dispose());
+    const next = t.mock.fn();
+    source.selectSendErrors(missing.channelName).addListener({next});
+    const {selectors} = source.sendErrors.get(missing.channelName);
+    const snapshot = selectors.snapshot();
+    snapshot.map = t.mock.fn(snapshot.map);
+
+    for (let i = 0; i < 1000; i++) sink.shamefullySendNext(missing);
+
+    assert.equal(next.mock.callCount(), 1000);
+    assert.equal(snapshot.map.mock.callCount(), 0);
+});
+
 test("snapshots send error selectors once per membership change", ({mock}) => {
     mock.timers.enable({apis: ["setTimeout"]});
     const {sink, source} = setupDriver(mock);

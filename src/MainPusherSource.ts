@@ -473,6 +473,12 @@ export class MainPusherSource implements PusherSource {
         if (!errors) return;
         errors.latest = error;
         const selectors = errors.selectors.snapshot();
+        if (selectors.length === 1) {
+            const {selector, listener} = selectors[0]!;
+            const snapshot = selector.prepareError(error);
+            if (!this.disposed) listener.next(snapshot);
+            return;
+        }
         // A listener can subscribe to any other selector from the first callback.
         const snapshots = selectors.map(({selector}) => selector.prepareError(error));
         selectors.forEach(({listener}, index) => {
