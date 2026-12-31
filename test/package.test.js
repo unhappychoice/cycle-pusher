@@ -55,15 +55,31 @@ test("packs both entry points and exposes them to a consumer", (t) => {
     runNode(consumer, "-e", `require('node:assert/strict').equal(typeof require('${name}').makePusherDriver, 'function')`);
 
     writeFileSync(join(consumer, "index.ts"), `
-        import { makePusherDriver, type PayloadInput } from "${name}";
+        import { makePusherDriver, type EventWithMetadata, type PayloadInput, type PusherSource } from "${name}";
         const driver = makePusherDriver("test-key", {cluster: "test"});
         const payload: PayloadInput = {channelName: "chat", eventName: "message", data: {}};
         void [driver, payload];
+
+        const event: EventWithMetadata = {data: {}, metadata: {}};
+        // @ts-expect-error An omitted user ID differs from an explicit undefined.
+        event.metadata.user_id = undefined;
+
+        declare const source: PusherSource;
+        source.selectMembers("presence-chat").map(members => {
+            // @ts-expect-error A presence roster can be empty.
+            return members[0].id;
+        });
     `);
     const manifest = require.resolve("typescript/package.json");
     const tsc = join(dirname(manifest), require(manifest).bin.tsc);
     writeFileSync(join(consumer, "tsconfig.json"), JSON.stringify({
-        compilerOptions: {noEmit: true, strict: true, module: "node16"},
+        compilerOptions: {
+            noEmit: true,
+            strict: true,
+            exactOptionalPropertyTypes: true,
+            noUncheckedIndexedAccess: true,
+            module: "node16"
+        },
         files: ["index.ts"]
     }));
     runNode(consumer, tsc, "--project", "tsconfig.json");
