@@ -260,7 +260,7 @@ export const installAuthorization = (
         const onResult: AuthorizationCallback = (error, data) => {
             if (responseReceived || settled) return;
             responseReceived = true;
-            if (error) return finish(error, data);
+            if (error) return finish(transportOptions ? error : toAuthorizationError(error), data);
             let response: ReturnType<typeof normalizeChannelAuthorization>;
             try {
                 response = normalizeChannelAuthorization(params.channelName, data);
@@ -407,7 +407,16 @@ const createPendingAuthorizations = (): PendingAuthorizations => {
 const toAuthorizationError = (error: unknown): Error => {
     const fallbackMessage = "Channel authorization failed";
     try {
-        if (error instanceof Error) return error;
+        if (error instanceof Error) {
+            const message = String(error.message);
+            if (!("status" in error)) return new Error(message);
+            // Preserve Pusher's HTTPAuthError prototype for its instanceof check.
+            return Object.create(Object.getPrototypeOf(error), {
+                message: {value: message},
+                status: {value: error.status},
+                toString: {value: () => message}
+            });
+        }
         return Object.assign(new Error(error == null ? fallbackMessage : String(error)), {cause: error});
     } catch {
         return Object.assign(new Error(fallbackMessage), {cause: error});
