@@ -272,7 +272,7 @@ test("presence selectors forward shared roster conversion errors even if an erro
     channel.emit(MEMBER_ADDED);
     errors.forEach(received => assert.equal(received[0], failure));
     assert.deepEqual(report.mock.calls.map(call => call.arguments), [
-        ["Pusher receive selector threw", handlerFailure]
+        ["Pusher receive selector threw"]
     ]);
     assert.equal(source.channelState.memberStreams.size, 0);
 });

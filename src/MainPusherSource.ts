@@ -14,7 +14,13 @@ import {
 } from "./interfaces";
 import {isolatePusherSink, isolatePusherSource, registerSendErrorReplayGuard} from "./isolation";
 import {ListenerCollection, SnapshotSet} from "./listenerCollection";
-import {ConnectionStateStream, IsolatedStream, receiveStream, SendErrorSelector} from "./listenerStreams";
+import {
+    ConnectionStateStream,
+    IsolatedStream,
+    receiveStream,
+    reportReceiveError,
+    SendErrorSelector
+} from "./listenerStreams";
 import {
     isMember,
     isMemberEvent,
@@ -369,7 +375,7 @@ export class MainPusherSource implements PusherSource {
                 remove?.();
             }
         });
-        return new StateStream(stream._prod, "Pusher receive selector threw");
+        return new StateStream(stream._prod, reportReceiveError);
     }
 
     public selectMemberAdded(channelName: string): Stream<Member> {
@@ -821,8 +827,8 @@ export class MainPusherSource implements PusherSource {
                 roster.listeners.snapshot().forEach(observer => {
                     try {
                         observer.error(error);
-                    } catch (cause) {
-                        console.error("Pusher receive selector threw", cause);
+                    } catch {
+                        reportReceiveError();
                     }
                 });
             }
@@ -969,8 +975,8 @@ export class MainPusherSource implements PusherSource {
             if (this.disposed || isCurrent?.() === false) return;
             try {
                 notify(listener);
-            } catch (error) {
-                console.error("Pusher receive selector threw", error);
+            } catch {
+                reportReceiveError();
             }
         }
     }

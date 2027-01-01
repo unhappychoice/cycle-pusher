@@ -434,7 +434,7 @@ test("a shared metadata stream delivers the sender after an earlier observer thr
 
     assert.deepEqual(second.values, [{data: false, metadata: {user_id: "0"}}]);
     assert.deepEqual(report.mock.calls.map(call => call.arguments), [
-        ["Pusher receive selector threw", failure]
+        ["Pusher receive selector threw"]
     ]);
 });
 

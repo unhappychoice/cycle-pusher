@@ -120,17 +120,16 @@ test("a throwing error handler does not interrupt other member selectors", t => 
 
     assert.deepEqual(errors, [failure]);
     assert.deepEqual(report.mock.calls.map(call => call.arguments), [
-        ["Pusher receive selector threw", handlerFailure]
+        ["Pusher receive selector threw"]
     ]);
 });
 
-test("the presence roster updates after an earlier member-added selector throws", t => {
+test("a member listener error keeps its profile cause private and allows roster updates", t => {
     const pusher = createPusher();
     const source = new MainPusherSource(pusher);
-    const failure = new Error("Member-added listener failed");
     const report = t.mock.method(console, "error", () => {});
     const joined = source.selectMemberAdded("presence-room").subscribe({
-        next: () => { throw failure; }
+        next: member => { throw new Error("Invalid member", {cause: member.info}); }
     });
     const members = listen(source.selectMembers("presence-room"));
     t.after(() => {
@@ -140,25 +139,24 @@ test("the presence roster updates after an earlier member-added selector throws"
 
     const channel = pusher.channel("presence-room");
     const alice = {id: "alice", info: {name: "Alice"}};
-    const bob = {id: "bob", info: {name: "Bob"}};
+    const bob = {id: "bob", info: {name: "private-profile-sentinel"}};
     assert.deepEqual(members.values, [[alice]]);
     channel.members.members.bob = bob.info;
     channel.emit("pusher:member_added", bob);
 
     assert.deepEqual(members.values, [[alice], [alice, bob]]);
     assert.deepEqual(report.mock.calls.map(call => call.arguments), [
-        ["Pusher receive selector threw", failure]
+        ["Pusher receive selector threw"]
     ]);
 });
 
-test("a later roster selector receives the same join update after an earlier roster listener throws", t => {
+test("throwing a profile directly keeps it private and allows later roster listeners to receive updates", t => {
     const pusher = createPusher();
     const source = new MainPusherSource(pusher);
-    const failure = new Error("Roster listener failed");
     const report = t.mock.method(console, "error", () => {});
     const first = source.selectMembers("presence-room").subscribe({
         next: members => {
-            if (members.length === 2) throw failure;
+            if (members.length === 2) throw members[1].info;
         }
     });
     const second = listen(source.selectMembers("presence-room"));
@@ -169,14 +167,14 @@ test("a later roster selector receives the same join update after an earlier ros
 
     const channel = pusher.channel("presence-room");
     const alice = {id: "alice", info: {name: "Alice"}};
-    const bob = {id: "bob", info: {name: "Bob"}};
+    const bob = {id: "bob", info: {name: "private-profile-sentinel"}};
     assert.deepEqual(second.values, [[alice]]);
     channel.members.members.bob = bob.info;
     channel.emit("pusher:member_added", bob);
 
     assert.deepEqual(second.values, [[alice], [alice, bob]]);
     assert.deepEqual(report.mock.calls.map(call => call.arguments), [
-        ["Pusher receive selector threw", failure]
+        ["Pusher receive selector threw"]
     ]);
 });
 
@@ -205,7 +203,7 @@ test("ordinary event selectors receive the payload in registration order after a
 
     assert.deepEqual(deliveries, [["first", payload], ["second", payload]]);
     assert.deepEqual(report.mock.calls.map(call => call.arguments), [
-        ["Pusher receive selector threw", failure]
+        ["Pusher receive selector threw"]
     ]);
 });
 
@@ -238,8 +236,8 @@ test("a throwing observer does not interrupt delivery on a shared event stream",
         ["first", "again"], ["second", "again"]
     ]);
     assert.deepEqual(report.mock.calls.map(call => call.arguments), [
-        ["Pusher receive selector threw", failure],
-        ["Pusher receive selector threw", failure]
+        ["Pusher receive selector threw"],
+        ["Pusher receive selector threw"]
     ]);
 });
 

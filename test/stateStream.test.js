@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const {test} = require("node:test");
 const {StateStream} = require("../dist/stateStream");
 
-const createStream = () => new StateStream({_start() {}, _stop() {}}, "State listener failed");
+const createStream = () => new StateStream({_start() {}, _stop() {}}, assert.fail);
 
 test("single-listener notifications allocate no pending set or filtered listener array", t => {
     const stream = createStream();

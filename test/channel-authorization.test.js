@@ -205,7 +205,7 @@ test('shared metadata observers receive authorization retries after an earlier o
 
     assert.deepEqual(received, ['Denied 2']);
     assert.deepEqual(report.mock.calls.map(call => call.arguments), [
-        ['Pusher receive selector threw', failure]
+        ['Pusher receive selector threw']
     ]);
 });
 
