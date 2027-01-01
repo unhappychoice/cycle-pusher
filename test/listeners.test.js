@@ -554,6 +554,28 @@ test("selectors started while connecting share one subscription per channel on c
     });
 });
 
+[null, false, 0, ""].forEach(data => {
+    test(`both selectors preserve subscription success data ${JSON.stringify(data)}`, t => {
+        const authorize = t.mock.fn();
+        const pusher = new OfflinePusher("test", {
+            cluster: "mt1",
+            channelAuthorization: {customHandler: authorize}
+        });
+        const source = new MainPusherSource(pusher);
+        t.after(() => source.dispose());
+        pusher.changeState("connected");
+        const room = "private-room";
+        const payloads = listen(source.select(room, "pusher:subscription_succeeded"));
+        const events = listen(source.selectWithMetadata(room, "pusher:subscription_succeeded"));
+
+        authorize.mock.calls[0].arguments[1](null, {auth: "test"});
+        pusher.channel(room).handleEvent({event: "pusher_internal:subscription_succeeded", data});
+
+        assert.deepEqual(payloads.values, [data]);
+        assert.deepEqual(events.values, [{data, metadata: {}}]);
+    });
+});
+
 test("selectors share a presence subscription during authorization and acknowledgement", t => {
     const authorize = t.mock.fn();
     const pusher = new OfflinePusher("test", {
