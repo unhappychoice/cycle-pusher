@@ -425,7 +425,7 @@ test("a throwing debug listener does not interrupt subscription state delivery o
 
     assert.deepEqual(states, [joining, ready]);
     assert.deepEqual(listener.values, [joining, ready]);
-    assert.deepEqual(log.mock.calls.map(call => call.arguments), [["Pusher receive selector threw", failure]]);
+    assert.deepEqual(log.mock.calls.map(call => call.arguments), [["Pusher receive selector threw"]]);
     assert.equal(complete.mock.callCount(), 1);
     assert.equal(listener.complete.mock.callCount(), 1);
 });
@@ -553,7 +553,7 @@ test("an observer throwing after a reset does not interrupt queued state deliver
 
     assert.deepEqual(existing.values, [joining, ready, joining]);
     assert.deepEqual(observe(stream).values, [joining]);
-    assert.deepEqual(log.mock.calls.map(call => call.arguments), [["Pusher receive selector threw", error]]);
+    assert.deepEqual(log.mock.calls.map(call => call.arguments), [["Pusher receive selector threw"]]);
 });
 
 test("a throwing late listener receives an unsubscribe handle and releases the channel", async t => {
@@ -565,7 +565,7 @@ test("a throwing late listener receives an unsubscribe handle and releases the c
     confirm(pusher, "room");
 
     const late = stream.subscribe({next: () => { throw error; }});
-    assert.deepEqual(log.mock.calls.map(call => call.arguments), [["Pusher receive selector threw", error]]);
+    assert.deepEqual(log.mock.calls.map(call => call.arguments), [["Pusher receive selector threw"]]);
     first.subscription.unsubscribe();
     late.unsubscribe();
     await delay(0);

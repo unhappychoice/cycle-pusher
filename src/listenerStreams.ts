@@ -5,7 +5,7 @@ import {StateStream} from "./stateStream";
 
 export class ConnectionStateStream extends StateStream<ConnectionState> {
     constructor(producer: InternalProducer<ConnectionState>) {
-        super(producer, "Pusher connection state listener threw");
+        super(producer, error => console.error("Pusher connection state listener threw", error));
     }
 
     public prepareTransition(state: ConnectionState): void {
@@ -17,7 +17,7 @@ export class SendErrorSelector extends StateStream<SendError> {
     public localChannelName?: string;
 
     constructor(producer: InternalProducer<SendError>) {
-        super(producer, "Pusher send error listener threw");
+        super(producer, error => console.error("Pusher send error listener threw", error));
     }
 
     public prepareError(error: SendError): SendError {
@@ -33,7 +33,7 @@ export class IsolatedStream<T> extends Stream<T> {
 
     constructor(
         producer: InternalProducer<T>,
-        private readonly onError?: (error: unknown) => void
+        private readonly onError?: () => void
     ) {
         super(producer);
     }
@@ -58,15 +58,19 @@ export class IsolatedStream<T> extends Stream<T> {
     private notify(listener: InternalListener<T>, value: T): void {
         try {
             listener._n(value);
-        } catch (error) {
-            this.onError?.(error);
+        } catch {
+            this.onError?.();
         }
     }
 }
 
 export function receiveStream<T>(stream: Stream<T>): Stream<T> {
     // Reuse the fresh selector's final producer so isolation adds no subscription or deferred stop.
-    return new IsolatedStream(stream._prod, error => console.error("Pusher receive selector threw", error));
+    return new IsolatedStream(stream._prod, reportReceiveError);
+}
+
+export function reportReceiveError(): void {
+    console.error("Pusher receive selector threw");
 }
 
 class ListenerDispatch<T> {

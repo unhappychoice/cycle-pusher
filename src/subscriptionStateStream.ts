@@ -1,5 +1,6 @@
 import {InternalProducer} from "xstream";
 import {SubscriptionState} from "./interfaces";
+import {reportReceiveError} from "./listenerStreams";
 import {StateStream} from "./stateStream";
 
 export class SubscriptionStateStream extends StateStream<SubscriptionState> {
@@ -7,6 +8,6 @@ export class SubscriptionStateStream extends StateStream<SubscriptionState> {
         currentState: () => SubscriptionState | undefined,
         producer: InternalProducer<SubscriptionState>
     ) {
-        super(producer, "Pusher receive selector threw", currentState);
+        super(producer, reportReceiveError, currentState);
     }
 }

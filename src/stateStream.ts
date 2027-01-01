@@ -16,7 +16,7 @@ export class StateStream<T> extends MemoryStream<T> {
 
     constructor(
         producer: InternalProducer<T>,
-        private readonly listenerError: string,
+        private readonly onListenerError: (error: unknown) => void,
         private readonly currentState?: () => T | undefined
     ) {
         super(producer);
@@ -123,7 +123,7 @@ export class StateStream<T> extends MemoryStream<T> {
         try {
             listener._n(state);
         } catch (error) {
-            console.error(this.listenerError, error);
+            this.onListenerError(error);
         }
     }
 }
