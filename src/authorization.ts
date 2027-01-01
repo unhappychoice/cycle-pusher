@@ -1,4 +1,5 @@
 import Pusher, {Channel, Options} from "pusher-js";
+import {isEncryptedChannel, isPresenceChannel} from "./channelType";
 import {KeyRefresh, type TrackRequest} from "./keyRefresh";
 
 type ChannelAuthorizer = Pusher["config"]["channelAuthorizer"];
@@ -16,7 +17,6 @@ type PendingAuthorizations = {
 };
 
 const AUTHORIZATION_TIMEOUT_MS = 10_000;
-const ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-";
 // A 32-byte secretbox key is encoded as 43 Base64 characters and one pad character.
 const ENCRYPTED_CHANNEL_SECRET = /^[A-Za-z0-9+/]{43}=$/;
 
@@ -181,11 +181,7 @@ export const installAuthorization = (
             connection.socket_id === params.socketId;
         const track: TrackRequest = cancel => trackRequest(pending, transport, cancel, group);
 
-        if (
-            channel &&
-            !channel.subscriptionPending &&
-            params.channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX)
-        ) {
+        if (channel && !channel.subscriptionPending && isEncryptedChannel(params.channelName)) {
             const existing = keyRefreshes.get(channel);
             if (existing?.socketId === params.socketId) return existing.enqueue(callback);
             const refresh = new KeyRefresh(
@@ -269,7 +265,7 @@ export const installAuthorization = (
             }
             if (response instanceof Error) return finish(response, null);
             // Keep the deadline active until Pusher can process an auth-only presence response.
-            if (params.channelName.startsWith("presence-") && response.channel_data == null) {
+            if (isPresenceChannel(params.channelName) && response.channel_data == null) {
                 const signIn = socket.user.signinDonePromise;
                 const fail = () =>
                     finish(
@@ -326,13 +322,13 @@ const normalizeChannelAuthorization = (
     channelName: string,
     data: AuthorizationData
 ): NonNullable<AuthorizationData> | Error => {
-    const encrypted = channelName.startsWith(ENCRYPTED_CHANNEL_PREFIX);
+    const encrypted = isEncryptedChannel(channelName);
     const sharedSecret = encrypted ? data?.shared_secret : undefined;
     if (encrypted && (typeof sharedSecret !== "string" || !ENCRYPTED_CHANNEL_SECRET.test(sharedSecret))) {
         return new Error("Invalid shared_secret for encrypted channel");
     }
     const channelData = data?.channel_data;
-    if (channelName.startsWith("presence-")) {
+    if (isPresenceChannel(channelName)) {
         if (data == null) return new Error("Invalid presence authorization response");
         if (channelData != null && !isValidPresenceChannelData(channelData)) {
             return new Error("Invalid presence authorization channel_data");

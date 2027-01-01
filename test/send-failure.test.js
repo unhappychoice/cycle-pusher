@@ -946,3 +946,19 @@ test("a send made after release during serialization renews retention", async t 
     assert.equal(source.channelState.outboundChannels.has(channel.name), true);
     assert.equal(socket.channel(channel.name), channel);
 });
+
+["private-encrypted-room", "private-encrypted-cache-room"].forEach(channelName => {
+    test(`reports Pusher's client event rejection on ${channelName}`, t => {
+        const {failures, sent, sink, source} = setupDriver(t.mock);
+        t.after(() => source.dispose());
+        const socket = Pusher.instances.at(-1);
+        socket.channels.add(channelName, socket).subscribed = true;
+        const payload = {...valid, channelName};
+
+        sink.shamefullySendNext(payload);
+
+        assert.partialDeepStrictEqual(failures, [{payload, reason: "trigger-error"}]);
+        assert.match(failures[0].error.message, /encrypted channels/);
+        assert.equal(sent.some(([event]) => event === payload.eventName), false);
+    });
+});
