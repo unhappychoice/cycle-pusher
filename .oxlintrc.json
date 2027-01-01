@@ -16,6 +16,12 @@
   },
   "overrides": [
     {
+      "files": ["src/**/*.ts"],
+      "rules": {
+        "no-throw-literal": "error"
+      }
+    },
+    {
       "files": ["test/**/*.js", "test/**/*.cjs", "example/**/*.js"],
       "env": {
         "node": true
