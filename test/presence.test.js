@@ -51,6 +51,42 @@ function observe(stream) {
     return {values, unsubscribe: () => subscription.unsubscribe()};
 }
 
+test("failed channel creation reports the error without retaining a roster", t => {
+    const source = sourceFor({});
+    const failure = new Error("Channel unavailable");
+    t.mock.method(source.pusher.channels, "add", () => { throw failure; });
+    const errors = [];
+    source.selectMembers("presence-room").addListener({error: error => errors.push(error)});
+
+    assert.deepEqual(errors, [failure]);
+    assert.equal(source.channelState.memberStreams.size, 0);
+});
+
+test("roster reads use the bound channel and stop when only event selectors remain", async t => {
+    const channel = presenceChannel({});
+    const source = sourceFor({"presence-room": channel});
+    const lookup = t.mock.method(source.pusher, "channel");
+    const added = observe(source.selectMemberAdded("presence-room"));
+    const active = observe(source.selectMembers("presence-room"));
+    const alice = {id: "alice", info: "Alice"};
+
+    channel.emit(SUBSCRIPTION_SUCCEEDED);
+    channel.members.members.alice = alice.info;
+    channel.emit(MEMBER_ADDED, alice);
+    delete channel.members.members.alice;
+    channel.emit(MEMBER_REMOVED, alice);
+    assert.deepEqual(active.values, [[], [], [alice], []]);
+    assert.equal(lookup.mock.callCount(), 0);
+    assert.equal(channel.enumerations, 4);
+
+    active.unsubscribe();
+    await delay(0);
+    channel.emit(MEMBER_ADDED, alice);
+    channel.emit(SUBSCRIPTION_SUCCEEDED);
+    assert.deepEqual(added.values, [alice, alice]);
+    assert.equal(channel.enumerations, 4);
+});
+
 test("a successful presence subscription clears a buffered authorization failure", (t) => {
     const channelName = "presence-room";
     const errorEvent = "pusher:subscription_error";
