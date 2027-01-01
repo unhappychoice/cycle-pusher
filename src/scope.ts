@@ -1,14 +1,6 @@
+import {reservedPrefixOf} from "./channelType";
 import {PayloadInput} from "./interfaces";
 
-const RESERVED_PREFIXES = [
-    "private-encrypted-cache-",
-    "private-encrypted-",
-    "private-cache-",
-    "private-",
-    "presence-cache-",
-    "presence-",
-    "cache-"
-];
 // An enumerable symbol carries the generated name through object spread.
 const scopedPayloadName = Symbol("scopedPayloadName");
 type ScopedPayload = PayloadInput & {[scopedPayloadName]?: string};
@@ -57,6 +49,3 @@ export const validateBaseChannelName = (channelName: string): void => {
         throw new Error("Pusher isolation base channel names must not contain dots.");
     }
 };
-
-const reservedPrefixOf = (channelName: string): string =>
-    RESERVED_PREFIXES.find(prefix => channelName.startsWith(prefix)) || "";

@@ -2,6 +2,7 @@ import Pusher, {Channel, PresenceChannel} from "pusher-js";
 import {InternalProducer, Listener, MemoryStream, Stream, Subscription} from "xstream";
 import {AbandonedSubscriptions, SUBSCRIPTION_ERROR} from "./abandonedSubscriptions";
 import type {ChannelAuthorization} from "./authorization";
+import {isEncryptedChannel, isPresenceChannel, isPublicChannel} from "./channelType";
 import {
     ConnectionState,
     EventWithMetadata,
@@ -209,7 +210,7 @@ export class MainPusherSource implements PusherSource {
         this.requireChannelName(channelName);
         // Pusher looks up event-specific callbacks after global callbacks have run.
         // Keep authorization errors on one dispatch path, including reentrant listeners.
-        if (eventName === SUBSCRIPTION_ERROR || channelName.startsWith("private-encrypted-")) {
+        if (eventName === SUBSCRIPTION_ERROR || isEncryptedChannel(channelName)) {
             return receiveStream(
                 this.selectEvents(channelName, eventName).map(data => this.metadataEvent(data))
             );
@@ -286,10 +287,7 @@ export class MainPusherSource implements PusherSource {
         const subscriptionState = this.channelState.receivers.get(channelName)?.subscriptionState;
         if (!channel || channel.subscriptionCancelled || typeof channel.trigger !== "function") {
             this.failures.report({payload, reason: "channel-not-registered"});
-        } else if (
-            !payload.channelName.startsWith("private-") &&
-            !payload.channelName.startsWith("presence-")
-        ) {
+        } else if (isPublicChannel(channelName)) {
             this.failures.report({payload, reason: "public-channel"});
         } else if (this.connectionUnavailable()) {
             this.failures.report({
@@ -860,7 +858,7 @@ export class MainPusherSource implements PusherSource {
     }
 
     private requirePresenceChannel(channelName: string): void {
-        if (!channelName.startsWith("presence-")) {
+        if (!isPresenceChannel(channelName)) {
             throw new Error(`Cannot select members of "${channelName}". A presence channel is required.`);
         }
     }
@@ -869,7 +867,7 @@ export class MainPusherSource implements PusherSource {
         if (isMemberEvent(eventName)) return toMember;
         if (eventName !== SUBSCRIPTION_SUCCEEDED) return undefined;
         return data => {
-            if (!data || !channelName.startsWith("presence-")) return data;
+            if (!data || !isPresenceChannel(channelName)) return data;
             const channel = this.pusher.channel(channelName) as PresenceChannel | undefined;
             return data === channel?.members ? snapshotMembers(data) : data;
         };
@@ -1028,7 +1026,7 @@ export class MainPusherSource implements PusherSource {
         if (existing) return existing;
 
         const channel = registeredChannel ?? this.pusher.channels.add(channelName, this.pusher);
-        if (channelName.startsWith("presence-")) protectMemberRoster(channel as PresenceChannel);
+        if (isPresenceChannel(channelName)) protectMemberRoster(channel as PresenceChannel);
         this.acknowledgements.watch(channel);
         this.abandoned.reinstate(channel);
         const receiver: ChannelReceivers = {
