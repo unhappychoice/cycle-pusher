@@ -412,6 +412,45 @@ test("source disposal finishes cleanup and completes other streams when a listen
     assert.equal(FakePusher.instances.includes(socket), false);
 });
 
+for (const order of ["registration", "reverse registration"]) {
+    for (const size of [32, 64, 128]) {
+        test(`Disposing clients in ${order} order scans ${size} instances once`, async t => {
+            const driver = makePusherDriver("test-key", {cluster: "test"});
+            const instances = FakePusher.instances;
+            const clients = Array.from({length: size}, () => {
+                const source = driver(Stream.never());
+                return {source, socket: instances.at(-1)};
+            });
+            const active = clients.filter((_, index) => index % 8 === 0);
+            const disposed = clients.filter((_, index) => index % 8 !== 0);
+            if (order !== "registration") disposed.reverse();
+
+            t.after(() => {
+                FakePusher.instances = instances;
+                active.forEach(({source}) => source.dispose());
+            });
+            let reads = 0;
+            const registry = new Proxy(instances, {
+                get(target, key, receiver) {
+                    if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+                    return Reflect.get(target, key, receiver);
+                },
+            });
+            FakePusher.instances = registry;
+            disposed.forEach(({source}) => source.dispose());
+            assert.equal(instances.length, size);
+            disposed.forEach(({socket}) => assert.equal(socket.disconnectCount, 1));
+
+            await Promise.resolve();
+            assert.ok(reads <= size, `${reads} reads for ${size} clients`);
+            assert.equal(FakePusher.instances, registry);
+            assert.equal(instances.length, active.length);
+            active.forEach(({socket}, index) => assert.equal(instances[index], socket));
+            disposed.forEach(({socket}) => assert.equal(socket.disconnectCount, 2));
+        });
+    }
+}
+
 test("Cycle run disposes each Pusher client and its channel handlers", async () => {
     const makeMain = received => ({pusher}) => {
         pusher.select(payload.channelName, "message").addListener({next: data => received.push(data)});

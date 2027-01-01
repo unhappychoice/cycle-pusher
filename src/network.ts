@@ -41,19 +41,34 @@ export const disposePusherClient = (socket: Pusher): void => {
     socket.allChannels().forEach(channel => socket.channels.remove(channel.name));
 };
 
+let pendingRemoval = new Set<Pusher>();
+
 const unregisterClient = (socket: Pusher): void => {
-    const remove = () => {
+    if (!Pusher.isReady) {
         const index = Pusher.instances.indexOf(socket);
         if (index !== -1) Pusher.instances.splice(index, 1);
-    };
-    if (!Pusher.isReady) return remove();
+        return;
+    }
 
     // ready() sets isReady before iterating over the registry.
-    void Promise.resolve().then(() => {
-        remove();
-        // connect() can start a runner after disposal inside its connecting notification.
-        socket.disconnect();
+    if (!pendingRemoval.size) void Promise.resolve().then(removePendingClients);
+    pendingRemoval.add(socket);
+};
+
+const removePendingClients = (): void => {
+    const batch = pendingRemoval;
+    pendingRemoval = new Set<Pusher>();
+    const {instances} = Pusher;
+    let kept = 0;
+    instances.forEach((socket, index) => {
+        if (batch.has(socket)) return;
+        if (kept !== index) instances[kept] = socket;
+        kept++;
     });
+    instances.length = kept;
+
+    // connect() can start a runner after disposal inside its connecting notification.
+    batch.forEach(socket => socket.disconnect());
 };
 
 const claimedBindings = new WeakSet<object>();
