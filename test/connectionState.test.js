@@ -1,6 +1,5 @@
 const assert = require('node:assert/strict');
 const {EventEmitter} = require('node:events');
-const {setTimeout} = require('node:timers/promises');
 const {test} = require('node:test');
 const {MainPusherSource} = require('../dist/MainPusherSource');
 
@@ -22,7 +21,8 @@ function setup(t) {
     return {source, connection, events, changeState, stateCalls};
 }
 
-test('connection state shares a lazy binding, replays the latest state, and refreshes after teardown', async t => {
+test('connection state shares a lazy binding, replays the latest state, and refreshes after teardown', t => {
+    t.mock.timers.enable({apis: ['setTimeout']});
     const {source, connection, events, changeState, stateCalls} = setup(t);
     const isolated = source.isolateSource(source, 'outer');
     const nested = isolated.isolateSource(isolated, 'inner');
@@ -44,14 +44,14 @@ test('connection state shares a lazy binding, replays the latest state, and refr
     assert.equal(stateCalls(connection.bind).length, 1);
 
     first.unsubscribe();
-    await setTimeout(0);
+    t.mock.timers.tick(0);
     assert.equal(stateCalls(connection.unbind).length, 0);
     changeState('unavailable');
     assert.deepEqual(firstStates, ['connecting', 'connected']);
     assert.deepEqual(secondStates, ['connected', 'unavailable']);
 
     second.unsubscribe();
-    await setTimeout(0);
+    t.mock.timers.tick(0);
     assert.equal(stateCalls(connection.unbind).length, 1);
     assert.deepEqual(stateCalls(connection.unbind)[0].arguments, stateCalls(connection.bind)[0].arguments);
     assert.equal(events.listenerCount('state_change'), 0);
@@ -62,6 +62,27 @@ test('connection state shares a lazy binding, replays the latest state, and refr
     assert.deepEqual(restartedStates, ['disconnected']);
     assert.equal(stateCalls(connection.bind).length, 2);
     restarted.unsubscribe();
+});
+
+test('resubscribing before teardown keeps the connection binding and replays the latest state', t => {
+    t.mock.timers.enable({apis: ['setTimeout']});
+    const {source, connection, changeState, stateCalls} = setup(t);
+    const state$ = source.connectionState();
+    const first = state$.subscribe({});
+    first.unsubscribe();
+    changeState('connecting');
+
+    const states = [];
+    const resumed = state$.subscribe({next: state => states.push(state)});
+    t.mock.timers.tick(0);
+    changeState('connected');
+
+    assert.deepEqual(states, ['connecting', 'connected']);
+    assert.equal(stateCalls(connection.bind).length, 1);
+    assert.equal(stateCalls(connection.unbind).length, 0);
+    resumed.unsubscribe();
+    t.mock.timers.tick(0);
+    assert.equal(stateCalls(connection.unbind).length, 1);
 });
 
 test('connection observers receive reentrant transitions in order and agree with replay', t => {
