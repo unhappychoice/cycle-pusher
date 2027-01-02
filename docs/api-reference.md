@@ -130,7 +130,11 @@ the [same channel namespace](../README.md#isolation).
 
 Cleanup starts only after all receive and [`selectSubscriptionState(channelName)`](#subscription-state)
 listeners have stopped and no queued sends or [outbound hold](#sending-client-events)
-remain. What happens next depends on whether Pusher has sent `pusher:subscribe`.
+remain. For example, if you stop listening to messages but keep watching the
+subscription status, the driver keeps the channel registered. A
+`selectSendErrors(channelName)` listener alone does not keep it registered.
+
+What happens next depends on whether Pusher has sent `pusher:subscribe`.
 
 - **During authorization**, the driver cancels the pending authorization and
   removes the channel immediately. No subscribe frame has been sent, so the
