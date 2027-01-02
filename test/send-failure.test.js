@@ -286,6 +286,31 @@ test("reports callback exceptions and processes the next payload", ({mock}) => {
     assert.deepEqual(sent, [[valid.eventName, valid.data, valid.channelName]]);
 });
 
+test("sends while an async failure callback is pending and reports its rejection once", async t => {
+    const error = new Error("reporting failed");
+    const {promise, resolve} = Promise.withResolvers();
+    const onSendFailure = t.mock.fn(async () => {
+        await promise;
+        throw error;
+    });
+    const report = t.mock.method(console, "error", () => {});
+    const {channel, sink, source} = setupDriver(t.mock, {onSendFailure});
+    t.after(() => source.dispose());
+    const trigger = t.mock.method(channel, "trigger");
+
+    sink.shamefullySendNext(missing);
+    assert.equal(onSendFailure.mock.callCount(), 1);
+    sink.shamefullySendNext(valid);
+    assert.deepEqual(trigger.mock.calls.map(call => call.arguments), [[valid.eventName, valid.data]]);
+    assert.equal(report.mock.callCount(), 0);
+
+    resolve();
+    await delay(0);
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [
+        ["Pusher onSendFailure callback threw", error]
+    ]);
+});
+
 test("reports Pusher trigger failures and processes later payloads", ({mock}) => {
     const {failures, sent, sink} = setupDriver(mock);
     const rejected = {...valid, eventName: "client-reject"};
