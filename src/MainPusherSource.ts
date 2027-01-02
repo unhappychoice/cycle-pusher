@@ -220,11 +220,13 @@ export class MainPusherSource implements PusherSource {
         const events$ = this.listenToChannel<EventWithMetadata>(channelName, (receiver, listener) => {
             const {channel, metadataEvents} = receiver;
             return this.addListener(metadataEvents, eventName, listener, listeners => {
-                const pending: (readonly Listener<EventWithMetadata>[])[] = [];
-                listeners.capture = () => pending.push(listeners.snapshot());
-                const callback = (data: any, metadata?: {user_id?: string | number}) => {
-                    const recipients = pending.pop();
-                    if (!recipients) return;
+                // Pusher omits falsy data from event-specific callbacks without metadata.
+                const pending: {data: unknown; recipients: readonly Listener<EventWithMetadata>[]}[] = [];
+                listeners.capture = data => pending.push({data, recipients: listeners.snapshot()});
+                const callback = (_data: unknown, metadata?: {user_id?: string | number}) => {
+                    const event = pending.pop();
+                    if (!event) return;
+                    const {data, recipients} = event;
                     if (
                         isMemberEvent(eventName) &&
                         (this.acknowledgements.isExpired(channel) || !isMember(data))
@@ -1056,7 +1058,7 @@ export class MainPusherSource implements PusherSource {
         const {channel, events} = receiver;
         const callback = (eventName: string, data: any) => {
             // Pusher supplies metadata after global callbacks, innermost event first.
-            receiver.metadataEvents.get(eventName)?.capture?.();
+            receiver.metadataEvents.get(eventName)?.capture?.(data);
             if (isMemberEvent(eventName) && this.acknowledgements.isExpired(channel)) return;
             const listeners = events.get(eventName);
             if (eventName === SUBSCRIPTION_ERROR) {
@@ -1208,7 +1210,7 @@ interface ChannelReceivers {
 }
 
 class EventListeners<T> extends ListenerCollection<T> {
-    public capture?: () => void;
+    public capture?: (data: unknown) => void;
     public unbind?: (() => void) | undefined;
 }
 
