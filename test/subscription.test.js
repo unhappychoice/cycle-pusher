@@ -7,6 +7,7 @@ const {setImmediate: nextTurn, setTimeout: delay} = require("node:timers/promise
 const Pusher = require("pusher-js");
 const Stream = require("xstream").default;
 const {makePusherDriver} = require("../dist");
+const incomingLog = require("../dist/incomingLog");
 const {MainPusherSource} = require("../dist/MainPusherSource");
 
 test("authorizes once from a connected listener and retries on a fresh selector", (t) => {
@@ -1786,8 +1787,11 @@ for (const destination of ["custom logger", "console"]) {
         assert.equal(logs.filter(log => log.includes("Event recd") && log.includes("notice")).length, frames.length);
     });
 
-    test(`malformed sign-in diagnostics redact profiles in the ${destination}`, t => {
+    test(`a wrapped policy redacts malformed sign-in diagnostics in the ${destination}`, t => {
         const {logs, consoleLog} = captureDebugLogs(t, destination);
+        const originalLog = Pusher.log;
+        const {incomingLogPolicy} = incomingLog;
+        const wrapped = t.mock.method(incomingLog, "incomingLogPolicy", message => incomingLogPolicy(message));
         const warn = t.mock.method(console, "warn", () => {});
         const error = t.mock.method(console, "error", () => {});
         const {source, webSocket} = openDebugSocket(t);
@@ -1798,7 +1802,10 @@ for (const destination of ["custom logger", "console"]) {
 
         const frame = {event: "pusher:signin_success", data: {user_data: '{"name":"signin-profile-marker"'}};
         webSocket.onmessage({data: JSON.stringify(frame).slice(0, -1)});
+        assert.equal(Pusher.log, originalLog);
         receive(frame);
+        assert.equal(Pusher.log, originalLog);
+        assert.ok(wrapped.mock.calls.some(call => call.arguments[0].includes("Failed parsing user data after signin")));
         for (const profile of [["signin-profile-marker"], "signin-profile-marker"]) {
             receive({event: frame.event, data: {user_data: JSON.stringify(profile)}});
         }
@@ -1827,6 +1834,7 @@ for (const destination of ["custom logger", "console"]) {
         const profile = "signin-profile-marker";
         const data = {auth, user_data: JSON.stringify({id: "alice", name: profile})};
         const {logs, consoleLog} = captureDebugLogs(t, destination);
+        const originalLog = Pusher.log;
 
         const requests = mockAuthorizationRequests(t);
         const {webSocket, sentFrame} = openDebugSocket(t);
@@ -1834,12 +1842,14 @@ for (const destination of ["custom logger", "console"]) {
         pusher.signin();
         assert.equal(requests.length, 1);
         finishAuthorization(requests[0], data);
+        assert.equal(Pusher.log, originalLog);
 
         assert.deepEqual(JSON.parse(await sentFrame), {event: "pusher:signin", data});
         webSocket.onmessage({data: JSON.stringify({
             event: "pusher:signin_success",
             data: JSON.stringify({user_data: data.user_data}),
         }).replace("pusher:signin_success", eventName)});
+        assert.equal(Pusher.log, originalLog);
         await pusher.user.signinDonePromise;
         assert.deepEqual(pusher.user.user_data, {id: "alice", name: profile});
 
@@ -2364,6 +2374,7 @@ for (const destination of ["custom logger", "console"]) {
         const channel = "presence-chat";
         const channel_data = JSON.stringify({user_id: "member", user_info: {name: profile}});
         const {logs, consoleLog} = captureDebugLogs(t, destination);
+        const originalLog = Pusher.log;
 
         const {promise: sentFrame, resolve: send} = Promise.withResolvers();
         const webSocket = {send, close() {}};
@@ -2388,6 +2399,7 @@ for (const destination of ["custom logger", "console"]) {
         source.selectMembers(channel).addListener({next: members => rosters.push(members)});
         source.selectMemberAdded(channel).addListener({next: member => added.push(member)});
 
+        assert.equal(Pusher.log, originalLog);
         assert.deepEqual(JSON.parse(await sentFrame), {
             event: "pusher:subscribe",
             data: {auth, channel_data, channel},
@@ -2404,6 +2416,7 @@ for (const destination of ["custom logger", "console"]) {
         assert.deepEqual(rosters.at(-1), [alice]);
         receive("pusher_internal:member_added", {user_id: bob.id, user_info: bob.info});
 
+        assert.equal(Pusher.log, originalLog);
         assert.deepEqual(rosters.at(-1), [alice, bob]);
         assert.deepEqual(added, [bob]);
         for (const event of ["pusher_internal:subscription_succeeded", "pusher_internal:member_added"]) {
