@@ -498,15 +498,19 @@ If a scope would change the channel type, the selector throws before subscribing
 stream errors before forwarding the affected payload. For example, scope `cache-room1` is rejected
 for `location` and `private-location` because it would enable caching.
 
-```typescript
-const chat = isolate(Chat, "room1");
+Inside `isolate(Chat, "room1")`, calling `select` creates a stream. The first
+listener starts the subscription to the scoped channel if needed.
 
+```typescript
 // Inside Chat:
-sources.pusher.select("messages", "new");                   // listens on "room1.messages"
-sources.pusher.select("private-encrypted-messages", "new"); // listens on "private-encrypted-room1.messages"
-sources.pusher.select("presence-members", "pusher:member_added"); // listens on "presence-room1.members"
-// A sink payload with channelName "private-messages" triggers on "private-room1.messages"
+const messages$ = sources.pusher.select("messages", "new");
+messages$.addListener({next: data => console.log("Received", data)});
 ```
+
+Publish `new` to `room1.messages` to reach this listener. The same scope maps
+`private-encrypted-messages` to `private-encrypted-room1.messages` and
+`presence-members` to `presence-room1.members`. A sink payload with
+`channelName: "private-messages"` targets `private-room1.messages`.
 
 Nested isolation stacks the scopes from the outside in (`outer.inner.messages`). Scope names
 must be strings without dots. A scope such as `team.chat` throws when applied to a source or sink.
