@@ -147,6 +147,37 @@ function failingAuthorization(t) {
 }
 
 ['select', 'selectWithMetadata'].forEach(selector => {
+    test(`${selector} delivers a buffered failure only once when reused before deferred teardown`, async t => {
+        const { source, attempts } = failingAuthorization(t);
+        const channel = 'private-room';
+        const event = 'pusher:subscription_error';
+        const errors$ = source[selector](channel, event);
+        const received = [];
+        const listener = { next: error => received.push(error) };
+        const subscription = errors$.subscribe(listener);
+        const retry = () => source.select(channel, 'message').addListener({});
+        Array.from({ length: 99 }, retry);
+        assert.equal(received.length, 100);
+        received.length = 0;
+
+        const failed = [];
+        source.selectSubscriptionState(channel).addListener({ next: state => {
+            if (state.status === 'failed') failed.push(state.cause.error);
+        } });
+        subscription.unsubscribe();
+        retry();
+        errors$.addListener(listener);
+        source[selector](channel, event).addListener(listener);
+
+        const data = { type: 'AuthError', error: 'Denied 101' };
+        const expected = selector === 'select' ? data : { data, metadata: {} };
+        assert.deepEqual(received, [expected]);
+        await delay(0);
+        assert.deepEqual(received, [expected]);
+        assert.deepEqual(failed, ['Denied 100', 'Denied 101']);
+        assert.equal(attempts(), 101);
+    });
+
     test(`${selector} started from a failed state receives each authorization failure once in order`, t => {
         const { source, attempts } = failingAuthorization(t);
         const channel = 'private-room';

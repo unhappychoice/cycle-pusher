@@ -620,7 +620,8 @@ export class MainPusherSource implements PusherSource {
             const notifyFailed = this.commitSubscriptionState(channelName, {status: "failed", cause});
             const listeners = receiver?.events.get(SUBSCRIPTION_ERROR);
             if (!receiver || !listeners) return notifyFailed?.();
-            const snapshot = listeners.snapshot();
+            // A selector awaiting teardown can regain observers before the queue drains.
+            const snapshot = receiver.pendingError ? [] : listeners.snapshot();
             this.enqueueAuthorizationFailure(receiver, () => {
                 this.dispatch(listeners, cause, undefined, snapshot);
                 notifyFailed?.();
