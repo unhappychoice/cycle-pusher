@@ -56,16 +56,32 @@ when the driver is disposed.
 ## Subscription state
 
 `selectSubscriptionState(channelName)` returns a `MemoryStream<SubscriptionState>`.
-Each listener immediately receives the current snapshot, even if the channel
-subscribed before the listener started. Selectors for the same channel share
-the subscription and its state. Isolated sources apply the same namespace as
-`select`.
+If Pusher can create the channel, each listener immediately receives the current
+snapshot, even if the channel subscribed before the listener started. Selectors
+for the same channel share the subscription and its state. Isolated sources apply
+the same namespace as `select`.
 
 | Status | When it occurs |
 | --- | --- |
 | `joining` | The driver is waiting for channel subscription confirmation, including after a connection reset or when a subscription attempt starts. |
 | `ready` | Pusher has confirmed the channel subscription. |
 | `failed` | The subscription attempt failed. The snapshot carries the original failure value in `cause`. |
+
+If Pusher cannot create the channel (for example, if the name is `#room`), the
+stream calls the listener's `error` handler and ends without emitting any snapshot.
+If the subscription attempt throws synchronously after channel creation, `next`
+receives `joining` followed by `failed`. Use both handlers to report failures.
+
+```typescript
+sources.pusher.selectSubscriptionState(channelName).addListener({
+    next: state => {
+        if (state.status === "failed") {
+            console.error("Subscription failed", state.cause);
+        }
+    },
+    error: error => console.error("Could not create channel", error)
+});
+```
 
 Listening starts the subscription if needed and keeps the channel registered
 while the listener is active. A late listener on an active failed channel receives

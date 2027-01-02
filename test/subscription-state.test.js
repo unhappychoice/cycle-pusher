@@ -334,12 +334,12 @@ test("a state selector reports a synchronous subscription throw as a failed snap
     ]);
 });
 
-test("a channel construction error reaches the state selector error handler", t => {
+test("a channel construction error reaches the error handler without a state snapshot", t => {
     const {pusher, source} = setup(t);
     const cause = new Error("Channel creation failed");
     t.mock.method(pusher.channels, "add", () => { throw cause; });
     const error = t.mock.fn();
-    source.selectSubscriptionState("room").addListener({error});
+    source.selectSubscriptionState("room").addListener({next: assert.fail, error});
     assert.deepEqual(error.mock.calls.map(call => call.arguments), [[cause]]);
 });
 
