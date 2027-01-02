@@ -3,7 +3,7 @@ const {execFileSync} = require("node:child_process");
 const {cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} = require("node:fs");
 const {dirname, join, resolve} = require("node:path");
 const {test} = require("node:test");
-const {dependencies, main, name, peerDependencies, types} = require("../package.json");
+const {dependencies, devDependencies, main, name, peerDependencies, types} = require("../package.json");
 
 const root = resolve(__dirname, "..");
 
@@ -36,6 +36,12 @@ function unpackConsumerPackage(consumer, filename) {
         symlinkSync(join(root, "node_modules", dependency), link, "junction");
     });
 }
+
+test("declares tweetnacl only as a development dependency for encrypted-channel tests", () => {
+    assert.ok(devDependencies.tweetnacl);
+    assert.equal(dependencies.tweetnacl, undefined);
+    assert.equal(peerDependencies.tweetnacl, undefined);
+});
 
 test("packs both entry points and exposes them to a consumer", (t) => {
     const workspace = mkdtempSync(join(__dirname, "pack-"));
