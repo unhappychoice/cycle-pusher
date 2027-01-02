@@ -7,17 +7,17 @@ export const createPusherClient = (key: string, options: Options) => {
     // Pusher registers these callbacks synchronously and leaves them bound on disconnect.
     const events = ["online", "offline"].map(name => ({
         name,
-        existing: new Set(network?.callbacks.get(name))
+        added: trackAdditions(network?.callbacks.get(name) ?? [])
     }));
     const socket = new Pusher(key, options);
     redactOutgoingLogs(socket);
     const connected = () => redactIncomingLogs(socket);
     socket.connection.bind("connected", connected);
-    const release = events.map(({name, existing}) =>
-        (network?.callbacks.get(name) ?? [])
+    const release = events.map(({name, added}) =>
+        added(network?.callbacks.get(name) ?? [])
             .filter(binding => {
                 // A nested constructor claims its callbacks before the outer constructor returns.
-                if (existing.has(binding) || claimedBindings.has(binding)) return false;
+                if (claimedBindings.has(binding)) return false;
                 claimedBindings.add(binding);
                 return true;
             })
@@ -71,6 +71,17 @@ const removePendingClients = (): void => {
 
     // connect() can start a runner after disposal inside its connecting notification.
     batch.forEach(socket => socket.disconnect());
+};
+
+const trackAdditions = <T>(before: T[]) => {
+    const {length} = before;
+    const last = before[length - 1];
+    return (after: T[]) => {
+        // Pusher appends on bind, but unbind replaces the array and can shift the boundary.
+        if (!length || after[length - 1] === last) return after.slice(length);
+        const existing = new Set(before.slice(0, length));
+        return after.filter(binding => !existing.has(binding));
+    };
 };
 
 const claimedBindings = new WeakSet<object>();

@@ -338,6 +338,49 @@ test("a synchronous sink startup failure disposes only the new client", async t 
     assert.equal(clients.at(-1).disconnectCount, 0);
 });
 
+test("starting a batch of clients reads a linear number of network callbacks", t => {
+    const {callbacks} = FakePusher.Runtime.getNetwork();
+    const get = callbacks.get.bind(callbacks);
+    let reads = 0;
+    t.mock.method(callbacks, "get", event => new Proxy(get(event) ?? [], {
+        get(target, key) {
+            if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+            return target[key];
+        },
+    }));
+    const driver = makePusherDriver("test-key", {cluster: "test"});
+    const sources = [];
+    t.after(() => sources.forEach(source => source.dispose()));
+
+    for (const size of [100, 200, 400]) {
+        while (sources.length < size) sources.push(driver(Stream.never()));
+        assert.ok(reads <= 6 * size, `${reads} callback reads for ${size} clients`);
+    }
+});
+
+test("disposing another client during construction preserves active and external listeners", t => {
+    const network = FakePusher.Runtime.getNetwork();
+    const events = ["online", "offline"];
+    const bindings = () => events.map(event => [...(network.callbacks.get(event) ?? [])]);
+    const external = () => {};
+    events.forEach(event => network.bind(event, external));
+    t.after(() => events.forEach(event => network.unbind(event, external)));
+    const driver = makePusherDriver("test-key", {cluster: "test"});
+    const active = driver(Stream.never());
+    t.after(() => active.dispose());
+    const expected = bindings();
+    const previous = driver(Stream.never());
+    const bind = network.bind.bind(network);
+    t.mock.method(network, "bind", (...args) => {
+        bind(...args);
+        if (args[0] === "online") previous.dispose();
+    });
+
+    const next = driver(Stream.never());
+    next.dispose();
+    assert.deepEqual(bindings(), expected);
+});
+
 test("disposing an outer driver preserves the nested driver's network listeners", t => {
     const network = FakePusher.Runtime.getNetwork();
     const createSource = () => makePusherDriver("test-key", {cluster: "test"})(Stream.never());
