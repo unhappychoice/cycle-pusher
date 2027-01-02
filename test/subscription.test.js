@@ -1774,6 +1774,22 @@ test("with logging disabled, selectors keep receiving events after a malformed f
 });
 
 for (const destination of ["custom logger", "console"]) {
+    test(`a subscription acknowledgement without data reaches ready with the ${destination}`, t => {
+        const {logs} = captureDebugLogs(t, destination);
+        const {source, webSocket} = openDebugSocket(t);
+        const states = [];
+        const messages = [];
+        source.selectSubscriptionState("chat").addListener({next: ({status}) => states.push(status)});
+        source.select("chat", "notice").addListener({next: data => messages.push(data)});
+
+        webSocket.onmessage({data: JSON.stringify({channel: "chat", event: "pusher_internal:subscription_succeeded"})});
+        webSocket.onmessage({data: JSON.stringify({channel: "chat", event: "notice", data: "hello"})});
+
+        assert.ok(logs.some(log => log.includes("Event recd") && log.includes("pusher_internal:subscription_succeeded")));
+        assert.deepEqual(states, ["joining", "ready"]);
+        assert.deepEqual(messages, ["hello"]);
+    });
+
     test(`ordinary incoming frames are parsed once with the ${destination}`, t => {
         const {logs} = captureDebugLogs(t, destination);
         const {webSocket} = openDebugSocket(t);
