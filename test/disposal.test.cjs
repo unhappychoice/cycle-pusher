@@ -371,6 +371,36 @@ test("disposing an outer driver preserves the nested driver's network listeners"
     assert.deepEqual(bindingsFor(innerSocket), [0, 0]);
 });
 
+test("source disposal finishes cleanup and preserves the sink unsubscribe error", t => {
+    const network = FakePusher.Runtime.getNetwork();
+    const networkCounts = () => ["online", "offline"].map(event => network.callbacks.get(event)?.length ?? 0);
+    const baseline = networkCounts();
+    const error = new Error("Sink unsubscribe failed");
+    const unsubscribe = t.mock.fn(() => { throw error; });
+    const source = makePusherDriver("test-key", {cluster: "test"})({subscribe: () => ({unsubscribe})});
+    const socket = FakePusher.instances.at(-1);
+    const stateComplete = t.mock.fn(() => { throw new Error("State completion failed"); });
+    const receiveComplete = t.mock.fn();
+    source.connectionState().addListener({complete: stateComplete});
+    source.select(payload.channelName, "message").addListener({complete: receiveComplete});
+    const channel = socket.channel(payload.channelName);
+    assert.deepEqual(networkCounts(), baseline.map(count => count + 1));
+
+    assert.throws(() => source.dispose(), cause => cause === error);
+    assert.equal(socket.disconnectCount, 1);
+    assert.deepEqual(socket.connectionEvents.eventNames(), []);
+    assert.equal(channel.handlers.size, 0);
+    assert.deepEqual(networkCounts(), baseline);
+    assert.equal(stateComplete.mock.callCount(), 1);
+    assert.equal(receiveComplete.mock.callCount(), 1);
+
+    assert.doesNotThrow(() => source.dispose());
+    assert.equal(unsubscribe.mock.callCount(), 1);
+    assert.equal(socket.disconnectCount, 1);
+    assert.equal(stateComplete.mock.callCount(), 1);
+    assert.equal(receiveComplete.mock.callCount(), 1);
+});
+
 test("source disposal finishes cleanup and completes other streams when a listener throws", async t => {
     const network = FakePusher.Runtime.getNetwork();
     const networkCounts = () => ["online", "offline"].map(event => network.callbacks.get(event)?.length ?? 0);
