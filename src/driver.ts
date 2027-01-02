@@ -41,8 +41,12 @@ export const makePusherDriver = (
 
 const notifySendFailure = (callback: (failure: SendFailure) => void, failure: SendFailure): void => {
     try {
-        callback(failure);
+        Promise.resolve(callback(failure)).catch(reportCallbackError);
     } catch (error) {
-        console.error("Pusher onSendFailure callback threw", error);
+        reportCallbackError(error);
     }
+};
+
+const reportCallbackError = (error: unknown): void => {
+    console.error("Pusher onSendFailure callback threw", error);
 };
