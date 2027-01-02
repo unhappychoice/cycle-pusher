@@ -261,14 +261,20 @@ to observe a channel's current subscription state and subsequent changes.
 
 Start listening to the target private or presence channel with a selector such as
 `select` before sending a `client-*` event. The driver queues sends until Pusher confirms the channel
-subscription, even if the sink completes first. Queued events wait up to 20 seconds
-for confirmation while connected, including time spent on channel authorization.
+subscription, even if the sink completes first.
 Once the channel is subscribed, new events can be sent. The queue copies the channel
 name, event name, and data reference when the sink emits. Keep referenced data unchanged
 until the event is sent.
 
-Each driver instance can hold up to 1,000 pending sends across all channels,
-including while connecting. At capacity, the driver drops the incoming event
+While connected, all sends waiting for confirmation on the same channel share
+a 20-second deadline, including time spent on channel authorization. Later sends
+do not extend it. If the transport closes, the driver cancels the timer and
+starts a fresh 20-second timer for each waiting channel when the replacement
+connection is established.
+
+Each driver instance can hold up to 1,000 pending sends across all channels.
+Queued sends survive transport closure and continue to count toward this limit
+while Pusher is `connecting`. At capacity, the driver drops the incoming event
 and reports `queue-overflow` on the target channel's send-error stream.
 Accepted events stay in FIFO order within each channel.
 
@@ -290,10 +296,15 @@ Invalid event names are reported through the optional `onSendFailure` callback.
 The driver attempts up to 100 queued sends per event-loop turn across all channels.
 Ready channels without a backlog can still send immediately.
 Sends added during a drain are processed in a later batch after earlier sends.
-Connection loss and subscription failures free pending capacity immediately,
-even if the driver cannot retain every failure notification. If a send fails
-during another send-error notification, the driver defers its stream notification
-and any corresponding callback to a later turn.
+
+When Pusher enters `unavailable`, `failed`, or `disconnected`, the driver fails
+all queued sends with `connection-unavailable`. A subscription failure or timeout
+fails only the queued sends on that channel. In both cases, the driver immediately
+frees the slots used by the failed sends, even if it cannot retain every failure
+notification.
+
+If a send fails during another send-error notification, the driver defers its
+stream notification and any corresponding callback to a later turn.
 
 Failed queued sends and errors raised during notification share one FIFO queue
 of up to 1,000 errors per driver across all channels. The driver delivers up to

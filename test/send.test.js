@@ -964,6 +964,31 @@ test("expires queued sends when no subscription lifecycle event arrives", t => {
     assert.deepEqual(channel.sent, [[payload.eventName, payload.data]]);
 });
 
+test("keeps a full queue counted across transport closure and reconnection", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const {sink, socket, channel, errors} = setup();
+    const transport = new EventEmitter();
+    transport.bind = transport.on;
+    transport.unbind = transport.off;
+    socket.connection.connection = transport;
+    socket.connect();
+    const backlog = Array.from({length: pendingCapacity}, (_, data) => ({...payload, data}));
+    backlog.forEach(event => sink.shamefullySendNext(event));
+
+    socket.connection.connection = null;
+    transport.emit("closed");
+    socket.changeState("connecting");
+    t.mock.timers.tick(20_000);
+    sink.shamefullySendNext(payload);
+    assert.deepEqual(errors, [{payload, reason: "queue-overflow"}]);
+
+    attachMockTransport(socket.connection);
+    socket.connect();
+    succeed(channel);
+    t.mock.timers.tick(0);
+    assert.deepEqual(channel.sent, backlog.map(event => [event.eventName, event.data]));
+});
+
 test("starts the queued send deadline only when a replacement transport connects", t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const {sink, socket, errors} = setup();
