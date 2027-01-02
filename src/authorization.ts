@@ -6,6 +6,7 @@ type ChannelAuthorizer = Pusher["config"]["channelAuthorizer"];
 type AjaxTransport = ReturnType<typeof Pusher.Runtime.getAuthorizers>["ajax"];
 type TransportOptions = Parameters<AjaxTransport>[2];
 type AuthorizationRequest = {abort(): void};
+type UserAuthenticationCallback = Parameters<Pusher["config"]["userAuthenticator"]>[1];
 type AuthorizationCallback = Parameters<ChannelAuthorizer>[1];
 type AuthorizationTransport = Pusher["connection"]["connection"];
 type SignInWaiters = {ready: boolean; callbacks: Set<() => void>};
@@ -92,15 +93,14 @@ const installUserAuthentication = (
         }, AUTHORIZATION_TIMEOUT_MS);
         cancelPending = cancel;
         const untrack = trackRequest(pending, transport, cancel);
-        const onResult: Parameters<typeof socket.config.userAuthenticator>[1] = (error, data) => {
+        const onResult: UserAuthenticationCallback = (error, data) => {
             if (cancelPending !== cancel) return;
             release();
             if (!isCurrent()) return;
             if (error) return callback(sanitizeAjaxError(error, "User authentication"), data);
-            if (typeof data?.auth !== "string" || typeof data.user_data !== "string") {
-                return callback(new Error("Invalid user authentication response"), null);
-            }
-            callback(null, data);
+            const response = normalizeUserAuthentication(data);
+            if (!response) return callback(new Error("Invalid user authentication response"), null);
+            callback(null, response);
         };
         try {
             const query = composeAuthorizationQuery(authentication, {socketId});
@@ -314,6 +314,17 @@ export const installAuthorization = (
             reset();
         }
     };
+};
+
+const normalizeUserAuthentication = (data: Parameters<UserAuthenticationCallback>[1]) => {
+    try {
+        const auth = data?.auth;
+        const userData = data?.user_data;
+        if (typeof auth !== "string" || typeof userData !== "string") return null;
+        return {auth, user_data: userData};
+    } catch {
+        return null;
+    }
 };
 
 type AuthorizationData = Parameters<AuthorizationCallback>[1];

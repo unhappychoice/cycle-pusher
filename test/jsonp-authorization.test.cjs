@@ -320,11 +320,13 @@ test("JSONP sign-in rejects a reserved endpoint callback before inserting a scri
     assert.deepEqual(Object.keys(window.Pusher.auth_callbacks), []);
 });
 
-for (const [outcome, error] of [
+for (const [outcome, error, throwingField] of [
     ["success"],
     ["error", "User authentication script failed to load"],
     ["missing callback", "JSONP user authentication failed"],
     ["invalid response", "Invalid user authentication response"],
+    ["throwing auth getter", "Invalid user authentication response", "auth"],
+    ["throwing user_data getter", "Invalid user authentication response", "user_data"],
     ["timeout", "User authentication timed out"],
     ["closed"],
     ["connecting"],
@@ -350,6 +352,11 @@ for (const [outcome, error] of [
             first = signinRequest();
         }
         switch (outcome) {
+            case "throwing auth getter":
+            case "throwing user_data getter":
+                first.callback({...signinData, get [throwingField]() { throw new Error(token); }});
+                t.mock.timers.tick(10_000);
+                break;
             case "success": first.callback(signinData); break;
             case "error": first.script.onerror(); break;
             case "missing callback": first.script.onload(); break;
@@ -382,6 +389,25 @@ for (const [outcome, error] of [
         second.callback(signinData);
         assert.deepEqual(retry.sendEvent.mock.calls.map(call => call.arguments), [["pusher:signin", signinData]]);
         assertClean(second);
+    });
+}
+
+for (const field of ["auth", "user_data"]) {
+    test(`JSONP sign-in delivers the validated ${field} without reading it again`, t => {
+        const {pusher} = signinClient(t);
+        const result = t.mock.fn();
+        pusher.config.userAuthenticator({socketId}, result);
+        const request = signinRequest();
+        let reads = 0;
+        request.callback({
+            ...signinData,
+            extra: token,
+            get [field]() { return ++reads === 1 ? signinData[field] : undefined; },
+        });
+
+        assert.deepEqual(result.mock.calls.map(call => call.arguments), [[null, signinData]]);
+        assert.equal(reads, 1);
+        assertClean(request);
     });
 }
 
