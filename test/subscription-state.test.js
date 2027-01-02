@@ -239,27 +239,58 @@ test("authorization failure is replayed with its original cause and a receive se
     assert.deepEqual(late.values, [failed, joining, ready]);
 });
 
-test("synchronous retries release processed states before delivery finishes", t => {
-    const authorize = (_, callback) => callback(new Error("Denied"), null);
+function retryFromFailedState(t) {
+    let attempts = 0;
+    const authorize = (_, callback) => callback(new Error(`Denied ${++attempts}`), null);
     const {pusher, source} = setup(t, {channelAuthorization: {customHandler: authorize}});
     const name = "private-room";
     pusher.connection.state = "connected";
     attachMockTransport(pusher.connection);
     const stream = source.selectSubscriptionState(name);
-    const retries = 1000;
-    let failures = 0;
-    let retained;
+    const states = [];
+    const finished = Promise.withResolvers();
+    const total = 1001;
+    let peakRetained = 0;
 
     stream.addListener({
         next: state => {
+            states.push(state.cause?.error ?? state.status);
+            peakRetained = Math.max(peakRetained, stream.pending?.size ?? 0);
             if (state.status !== "failed") return;
-            if (++failures <= retries) source.select(name, "message").addListener({});
-            else retained = [...stream.pending].filter(update => update.state !== state).length;
+            if (attempts < total) source.select(name, "message").addListener({});
+            else finished.resolve(peakRetained);
         }
     });
 
-    assert.equal(failures, retries + 1);
-    assert.equal(retained, 0);
+    return {source, stream, states, total, finished: finished.promise};
+}
+
+test("state retries yield to timers and release transitions in order", {timeout: 5000}, async t => {
+    const timer = delay(0);
+    const {stream, states, total, finished} = retryFromFailedState(t);
+    assert.deepEqual(states.slice(0, 2), ["joining", "Denied 1"]);
+    await timer;
+    assert.ok(states.length < total * 2);
+    const late = observe(stream);
+    const current = late.values[0];
+    assert.equal(current.status, "failed");
+
+    assert.ok((await finished) <= 1);
+    const expected = Array.from({length: total}, (_, index) => ["joining", `Denied ${index + 1}`]).flat();
+    assert.deepEqual(states, expected);
+    const replayed = late.values.map(state => state.cause?.error ?? state.status);
+    assert.deepEqual(replayed, expected.slice(expected.indexOf(current.cause.error)));
+});
+
+test("disposing cancels deferred subscription states", async t => {
+    const {source, stream, states} = retryFromFailedState(t);
+    const before = states.length;
+    const queue = stream.pending;
+    assert.ok(queue.size > 0);
+    source.dispose();
+    assert.equal(queue.size, 0);
+    await delay(0);
+    assert.equal(states.length, before);
 });
 
 test("replay records for authorization failures are released on removal or retry", t => {
