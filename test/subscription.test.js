@@ -2218,6 +2218,65 @@ function finishAuthorization(xhr, response) {
     xhr.onreadystatechange();
 }
 
+test("a rejected authorizer fails immediately and a successful retry ignores a later rejection", async t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    let attempts = 0;
+    const customHandler = async (_, callback) => {
+        if (++attempts === 1) throw new Error("token lookup failed");
+        callback(null, {auth: "test-signature"});
+        throw new Error("already authorized");
+    };
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const transport = completeHandshake(t, pusher.connection, "123.456");
+    const channel = "private-test";
+    const errors = [];
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+
+    await nextTurn();
+    assert.deepEqual(errors, [{type: "AuthError", error: "token lookup failed"}]);
+    assert.equal(pusher.channel(channel).subscriptionPending, false);
+    t.mock.timers.tick(10_000);
+    assert.equal(errors.length, 1);
+
+    source.select(channel, "message").addListener({next: assert.fail});
+    await nextTurn();
+    assert.equal(attempts, 2);
+    assert.equal(transport.send_event.mock.callCount(), 1);
+    transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.equal(pusher.channel(channel).subscribed, true);
+    assert.equal(errors.length, 1);
+});
+
+test("a rejected authorizer is ignored after the last listener leaves", async t => {
+    mockTeardownTimers(t);
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const {promise, reject} = Promise.withResolvers();
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: () => promise},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    completeHandshake(t, pusher.connection, "123.456");
+    const stream = source.select("private-test", "message");
+    const listener = {next: assert.fail};
+    stream.addListener(listener);
+    const emit = t.mock.method(pusher.channel("private-test"), "emit");
+    stream.removeListener(listener);
+    t.mock.timers.tick(1);
+    assert.equal(pusher.channel("private-test"), undefined);
+
+    reject(new Error("cancelled"));
+    await nextTurn();
+    assert.equal(emit.mock.callCount(), 0);
+});
+
 test("a throwing async authorization response getter fails immediately and allows a retry", async t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     t.mock.method(Pusher.prototype, "connect", () => {});
