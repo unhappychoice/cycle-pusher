@@ -75,6 +75,12 @@ selector stops and no queued sends or outbound retention hold it. A later
 listener then starts with a fresh snapshot. The stream completes when the driver
 is disposed.
 
+The driver delivers up to 100 authorization failure notifications per channel
+per turn. It retains up to 1,000 notifications per channel, including the one
+being delivered. At capacity, newer failures still update the subscription
+state, but their `pusher:subscription_error` events are dropped. Accepted events
+reach payload and metadata listeners in order.
+
 Use `ready` to enable sending. If the active transport closes, the subscription
 snapshot moves to `joining` immediately, even while Pusher still reports
 `connected`. Listeners that start during the reconnect delay receive `joining`
