@@ -2248,6 +2248,69 @@ test("a throwing async authorization response getter fails immediately and allow
     assert.equal(pusher.channel(channel).subscribed, true);
 });
 
+test("an async authorization error with no usable toString fails queued sends and allows a retry", async t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const callbacks = [];
+    const sink = Stream.create();
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler: (_, callback) => callbacks.push(callback)},
+    })(sink);
+    t.after(() => source.dispose());
+    const pusher = Pusher.instances.at(-1);
+    const transport = completeHandshake(t, pusher.connection, "123.456");
+    const channel = "private-test";
+    const payload = {channelName: channel, eventName: "client-message", data: "queued"};
+    const errors = [];
+    const sendErrors = [];
+    const states = [];
+    source.select(channel, "pusher:subscription_error").addListener({next: error => errors.push(error)});
+    source.selectSendErrors(channel).addListener({next: error => sendErrors.push(error)});
+    source.selectSubscriptionState(channel).addListener({next: state => states.push(state)});
+    sink.shamefullySendNext(payload);
+
+    await nextTurn();
+    const denied = Object.assign(new Error("denied"), {toString: null});
+    assert.doesNotThrow(() => callbacks[0](denied, null));
+    const cause = {type: "AuthError", error: "denied"};
+    assert.deepEqual(errors, [cause]);
+    assert.deepEqual(sendErrors, [{payload, reason: "subscription-error", cause}]);
+    assert.deepEqual(states, [{status: "joining"}, {status: "failed", cause}]);
+    const lateStates = [];
+    source.selectSubscriptionState(channel).addListener({next: state => lateStates.push(state.status)});
+    assert.deepEqual(lateStates, ["failed"]);
+    t.mock.timers.tick(10_000);
+    assert.equal(errors.length, 1);
+
+    source.select(channel, "message").addListener({next: assert.fail});
+    callbacks[1](null, {auth: "test-signature"});
+    transport.emit("message", {channel, event: "pusher_internal:subscription_succeeded", data: {}});
+    assert.deepEqual(lateStates, ["failed", "joining", "ready"]);
+    assert.equal(transport.send_event.mock.callCount(), 1);
+});
+
+test("custom authorization preserves the HTTP status when the SDK error cannot be stringified", t => {
+    t.mock.method(Pusher.prototype, "connect", () => {});
+    const requests = mockAuthorizationRequests(t);
+    const customHandler = (_, callback) => {
+        Pusher.Runtime.getAuthorizers().ajax(Pusher.Runtime, "", {endpoint: "/auth"}, "channel-authorization", error => {
+            callback(Object.assign(error, {message: "denied", toString: null}), null);
+        });
+    };
+    const source = makePusherDriver("test-key", {
+        cluster: "test",
+        channelAuthorization: {customHandler},
+    })(Stream.empty());
+    t.after(() => source.dispose());
+    completeHandshake(t, Pusher.instances.at(-1).connection, "123.456");
+    const errors = [];
+    source.select("private-test", "pusher:subscription_error").addListener({next: error => errors.push(error)});
+    Object.assign(requests[0], {readyState: 4, status: 403});
+    requests[0].onreadystatechange();
+    assert.deepEqual(errors, [{type: "AuthError", error: "denied", status: 403}]);
+});
+
 test("automatic subscriptions continue after an authorizer throws an unstringifiable value and allow a retry", (t) => {
     t.mock.method(Pusher.prototype, "connect", () => {});
     const socketId = "123.456";
