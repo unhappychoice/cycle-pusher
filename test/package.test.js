@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const {execFileSync} = require("node:child_process");
-const {cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} = require("node:fs");
-const {dirname, join, resolve} = require("node:path");
+const {cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} = require("node:fs");
+const {dirname, join, posix, resolve} = require("node:path");
 const {test} = require("node:test");
 const {dependencies, devDependencies, main, name, peerDependencies, types} = require("../package.json");
 
@@ -89,4 +89,17 @@ test("packs both entry points and exposes them to a consumer", (t) => {
         files: ["index.ts"]
     }));
     runNode(consumer, tsc, "--project", "tsconfig.json");
+});
+
+test("relative links in packaged Markdown resolve within the tarball", () => {
+    const [tarball] = JSON.parse(runNpm(root, "pack", "--offline", "--dry-run", "--ignore-scripts", "--json"));
+    const paths = new Set(tarball.files.map(file => file.path));
+    assert.deepEqual([...paths].filter(path => /^(example|test)\//.test(path)), []);
+
+    [...paths].filter(path => path.endsWith(".md")).forEach(path => {
+        const markdown = readFileSync(join(root, path), "utf8");
+        for (const [, target] of markdown.matchAll(/\]\((\.{1,2}\/[^)#]+)(?:#[^)]*)?\)/g)) {
+            assert.ok(paths.has(posix.join(posix.dirname(path), target)), `${path} links to missing ${target}`);
+        }
+    });
 });

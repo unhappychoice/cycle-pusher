@@ -552,7 +552,7 @@ replacing `/path/to/cycle-pusher` with the path to the built checkout.
 ### Run the bundled example
 
 The [getting-started guide](./docs/getting-started.md) walks through sending and
-receiving a client event in the [bundled example](./example). The example links
+receiving a client event in the [bundled example](https://github.com/unhappychoice/cycle-pusher/tree/master/example). The example links
 to the local `cycle-pusher` package. Follow the Pusher setup in [Usage](#usage) and
 update the app key, cluster, and authorization endpoint in `example/src/index.ts`.
 See [FAQ and troubleshooting](./docs/troubleshooting.md) for help with channel
