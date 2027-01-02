@@ -46,7 +46,6 @@ type SendNotification = SendError | Extract<SendFailure, {reason: "invalid-event
 export class MainPusherSource implements PusherSource {
     private connectionState$: MemoryStream<ConnectionState>;
     private readonly pending = new PendingSends();
-    private subscriptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private retainAfterTrigger = new Map<string, boolean>();
     private draining = new Set<string>();
     private remainingSends = SEND_BATCH_SIZE;
@@ -120,7 +119,6 @@ export class MainPusherSource implements PusherSource {
         this.connectionUnbind.forEach(unbind => unbind());
         this.connectionUnbind.clear();
         this.acknowledgements.reset();
-        this.clearSubscriptionTimers();
         this.pending.detachAll();
         const {receivers, memberStreams, outboundChannels} = this.channelState;
         const listeners = new Set<Listener<any>>();
@@ -507,30 +505,15 @@ export class MainPusherSource implements PusherSource {
         const channel = this.channelState.receivers.get(channelName)!.channel;
         const {state, connection} = this.pusher.connection;
         if (state !== "connected" || !connection || channel.subscribed) return;
-        if (this.subscriptionTimers.has(channelName)) return;
-
-        const timer = setTimeout(() => {
-            this.subscriptionTimers.delete(channelName);
+        this.pending.armDeadline(channelName, SUBSCRIPTION_WAIT_MS, () => {
             this.failQueuedSubscription(
                 channelName,
                 new Error("Channel subscription confirmation timed out")
             );
-        }, SUBSCRIPTION_WAIT_MS);
-        this.subscriptionTimers.set(channelName, timer);
-    }
-
-    private clearSubscriptionTimers(): void {
-        this.subscriptionTimers.forEach(timer => clearTimeout(timer));
-        this.subscriptionTimers.clear();
-    }
-
-    private clearSubscriptionTimer(channelName: string): void {
-        clearTimeout(this.subscriptionTimers.get(channelName));
-        this.subscriptionTimers.delete(channelName);
+        });
     }
 
     private failPending(state: string): void {
-        this.clearSubscriptionTimers();
         const pending = this.pending.detachAll();
         this.failures.batch(() => {
             pending.forEach(queue => this.enqueueFailures(queue, "connection-unavailable", state));
@@ -570,7 +553,7 @@ export class MainPusherSource implements PusherSource {
         )
             return;
 
-        this.clearSubscriptionTimer(channelName);
+        this.pending.suspendDeadline(channelName);
         this.draining.add(channelName);
         try {
             const batchSize = queued.length;
@@ -659,7 +642,6 @@ export class MainPusherSource implements PusherSource {
     }
 
     private failQueuedSubscription(channelName: string, cause: unknown, notify?: () => void): void {
-        this.clearSubscriptionTimer(channelName);
         const queued = this.pending.detach(channelName);
         this.failures.batch(() => {
             if (queued) this.enqueueFailures(queued, "subscription-error", cause);
@@ -767,7 +749,7 @@ export class MainPusherSource implements PusherSource {
         const resetChannels = (cause: "transport-closed" | "sdk-reset") => {
             stopWatchingTransport();
             this.acknowledgements.reset();
-            this.clearSubscriptionTimers();
+            this.pending.suspendDeadlines();
             if (cause === "sdk-reset") this.abandoned.reset();
             const rosterNotifications =
                 cause === "sdk-reset"

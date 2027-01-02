@@ -24,6 +24,26 @@ export class PendingSends {
         return this.queues.get(channelName);
     }
 
+    armDeadline(channelName: string, delay: number, onExpire: () => void): void {
+        const queue = this.queues.get(channelName);
+        if (!queue || queue.deadline !== undefined) return;
+
+        const timer = setTimeout(() => {
+            if (this.queues.get(channelName) !== queue || queue.deadline !== timer) return;
+            queue.deadline = undefined;
+            onExpire();
+        }, delay);
+        queue.deadline = timer;
+    }
+
+    suspendDeadline(channelName: string): void {
+        this.queues.get(channelName)?.suspendDeadline();
+    }
+
+    suspendDeadlines(): void {
+        this.queues.forEach(queue => queue.suspendDeadline());
+    }
+
     isDeferred(channelName: string): boolean {
         return this.deferred.has(channelName);
     }
@@ -67,6 +87,7 @@ export class PendingSends {
 
     detach(channelName: string): SendQueue<PayloadInput> | undefined {
         const queue = this.queues.get(channelName);
+        queue?.suspendDeadline();
         this.deferred.delete(channelName);
         this.queues.delete(channelName);
         this.count -= queue?.length ?? 0;
@@ -74,6 +95,7 @@ export class PendingSends {
     }
 
     detachAll(): Map<string, SendQueue<PayloadInput>> {
+        this.suspendDeadlines();
         const queues = this.queues;
         this.deferred.clear();
         this.queues = new Map();
@@ -115,4 +137,10 @@ export class SendQueue<T> {
 class PendingSendQueue extends SendQueue<PayloadInput> {
     deferredGeneration = 0;
     released = 0;
+    deadline: ReturnType<typeof setTimeout> | undefined;
+
+    suspendDeadline(): void {
+        clearTimeout(this.deadline);
+        this.deadline = undefined;
+    }
 }
