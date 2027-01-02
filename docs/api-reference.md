@@ -167,9 +167,15 @@ sink. Listen to a [receive selector](#receiving-events) or
 target channel. Listening only to `selectSendErrors(channelName)` leaves a new
 channel unregistered, so a valid `client-*` send fails with `channel-not-registered`.
 
-The driver queues payloads until the connection and channel subscription are
-ready. Use a `client-` event name on an authorized private or presence channel
-with Client Events enabled.
+Use a `client-` event name on a private or presence channel with Client Events
+enabled. While the channel is joining, the driver queues payloads until the
+connection and channel subscription are ready.
+
+If authorization fails and the connection stays open, the driver rejects new
+sends to that channel with `subscription-error` while its subscription state
+is `failed`. Sending does not retry authorization or queue the rejected payload.
+After you [retry authorization](./troubleshooting.md#a-private-or-presence-channel-fails-to-subscribe),
+wait for `ready` and send the payload again if it is still relevant.
 
 An accepted send keeps the channel subscribed after its last listener stops.
 Call `releaseOutboundChannel(channelName)` when leaving a room to clear that hold.
