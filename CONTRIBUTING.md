@@ -29,7 +29,7 @@ npm --prefix example run build
 ```
 
 Lint covers the library, example, tests, and VitePress configuration.
-Formatting checks cover the library source, the example's source, scripts,
+Formatting checks cover the library source, the example's HTML entry point, source, scripts,
 and tests, the VitePress configuration, YAML files under `.github/` (including
 workflows and Dependabot), and hand-written JSON files including
 `docs/package.json`. `npm run test:all`
