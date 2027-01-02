@@ -225,11 +225,8 @@ export class MainPusherSource implements PusherSource {
                 const callback = (data: any, metadata?: {user_id?: string | number}) => {
                     const recipients = pending.pop();
                     if (!recipients) return;
-                    if (
-                        isMemberEvent(eventName) &&
-                        (this.acknowledgements.isExpired(channel) || !isMember(data))
-                    )
-                        return;
+                    if (this.isExpiredEvent(channel, eventName)) return;
+                    if (isMemberEvent(eventName) && !isMember(data)) return;
                     const userId = metadata?.user_id;
                     this.dispatchMetadata(
                         recipients,
@@ -1049,6 +1046,10 @@ export class MainPusherSource implements PusherSource {
         );
     }
 
+    private isExpiredEvent(channel: Channel, eventName: string): boolean {
+        return eventName !== SUBSCRIPTION_ERROR && this.acknowledgements.isExpired(channel);
+    }
+
     private bindGlobal(channelName: string, receiver: ChannelReceivers): void {
         if (receiver.unbindGlobal) return;
         receiver.unbindOutbound?.();
@@ -1057,7 +1058,7 @@ export class MainPusherSource implements PusherSource {
         const callback = (eventName: string, data: any) => {
             // Pusher supplies metadata after global callbacks, innermost event first.
             receiver.metadataEvents.get(eventName)?.capture?.();
-            if (isMemberEvent(eventName) && this.acknowledgements.isExpired(channel)) return;
+            if (this.isExpiredEvent(channel, eventName)) return;
             const listeners = events.get(eventName);
             if (eventName === SUBSCRIPTION_ERROR) {
                 receiver.pendingError =
