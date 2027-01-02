@@ -30,7 +30,7 @@
   },
   "homepage": "https://github.com/unhappychoice/cycle-pusher#readme",
   "dependencies": {
-    "pusher-js": "^8.0.0"
+    "pusher-js": "^8.6.0"
   },
   "peerDependencies": {
     "@cycle/run": "5.x",
