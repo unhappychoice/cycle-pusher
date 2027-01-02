@@ -14,10 +14,19 @@ before you see the original failure. A state listener receives the current
 ```typescript
 sources.pusher.selectSubscriptionState(channelName).addListener({
     next: state => {
-        if (state.status === "failed") console.error(state.cause);
+        if (state.status !== "failed") return;
+        const {cause} = state;
+        const authError = typeof cause === "object" && cause !== null &&
+            "type" in cause && cause.type === "AuthError";
+        console.error("Subscription failed", {status: state.status, authError});
     }
 });
 ```
+
+Custom authorization errors can include credentials, endpoint URLs, or response
+bodies. The driver preserves the failure in `state.cause` for your application.
+Log only the subscription status and whether the failure is an `AuthError`, as
+shown above. Sanitize any additional details before logging them.
 
 Check the `channelAuthorization` settings and make sure the endpoint
 authorizes the actual channel name. If the component is
