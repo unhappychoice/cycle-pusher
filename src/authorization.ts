@@ -333,6 +333,8 @@ const normalizeChannelAuthorization = (
         if (channelData != null && !isValidPresenceChannelData(channelData)) {
             return new Error("Invalid presence authorization channel_data");
         }
+    } else if (channelData !== undefined && typeof channelData !== "string") {
+        return new Error("Invalid private authorization channel_data");
     }
     const auth = data?.auth;
     if (typeof auth !== "string")
